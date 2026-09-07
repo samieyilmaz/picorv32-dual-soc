@@ -1,0 +1,14 @@
+# ---- build output ----
+build/
+
+# ---- Vivado ----
+# Nothing under vivado/ is tracked. picorv.xpr is generated in full by
+# scripts/project.tcl, and Vivado creates its sidecar directories beside it.
+# Run "make project" to (re)build the IDE project.
+vivado/
+
+.Xil/
+*.jou
+*.log
+xsim.dir/
+*.pb
