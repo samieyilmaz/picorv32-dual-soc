@@ -47,10 +47,10 @@ $(OBJDIR):
 $(OBJDIR)/boot.o: boot.S | $(OBJDIR)
 	$(CC) $(ASFLAGS) -c -o $@ $<
 
-$(OBJDIR)/main.o: main.c | $(OBJDIR)
+$(OBJDIR)/main.o: main.c soc.h | $(OBJDIR)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
-$(OBJDIR)/main_sim.o: main.c | $(OBJDIR)
+$(OBJDIR)/main_sim.o: main.c soc.h | $(OBJDIR)
 	$(CC) $(CFLAGS) $(SIM_DEFS) -c -o $@ $<
 
 $(OBJDIR)/firmware.elf: $(OBJDIR)/boot.o $(OBJDIR)/main.o link.ld
@@ -75,9 +75,9 @@ $(OBJDIR)/%.dis: $(OBJDIR)/%.elf
 # Sanity report used by verification step 1.
 check: $(OBJDIR)/firmware.elf
 	@echo "--- symbols ---"
-	@$(NM) -n $< | grep -E '_start|_stext|_edata|_sbss|_ebss|_app_load_start|_stack_top|\bmain\b'
+	@$(NM) -n $< | grep -E '_start|_sdata|_edata|_sbss|_ebss|_data_load_start|_stack_top|\bmain\b'
 	@echo "--- sections ---"
-	@$(OBJDUMP) -h $< | grep -E 'Idx|\.boot|\.text|\.data|\.bss'
+	@$(OBJDUMP) -h $< | grep -E 'Idx|\.boot|\.text|\.rodata|\.data|\.bss'
 
 clean:
 	rm -rf $(OBJDIR)

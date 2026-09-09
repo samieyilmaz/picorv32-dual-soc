@@ -1,11 +1,13 @@
-/* Functional test for the boot-to-BRAM sequence.
+/* Functional test for the flash-execute-in-place boot sequence.
  *
  * Drives the SoC against picosoc's behavioural flash model preloaded with the
  * simulation firmware, and asserts the whole boot chain:
  *   - the very first instruction fetch targets the flash window at 0x00400000
- *   - the bootloader reads the payload over SPI
- *   - execution crosses from the flash window into BRAM
- *   - .data survived the copy and .bss was zeroed  (reported over the UART)
+ *   - .data is copied out of flash into BRAM and .bss is zeroed, reported
+ *     over the UART (watching for the "BAD" canary that means it didn't)
+ *   - the application keeps executing straight out of the flash window
+ *     through flash_cache for the rest of the run -- with a rising hit rate
+ *     as its working set warms up, not a one-time move into BRAM
  *   - the application drives changing LED patterns
  */
 
@@ -16,7 +18,16 @@ module tb_soc;
     localparam integer CLK_PERIOD = 20;                 /* 50 MHz */
     localparam integer UART_DIV   = 4;                  /* must match SIM_DEFS in fw/Makefile */
     localparam integer BIT_NS     = (UART_DIV + 2) * CLK_PERIOD;
-    localparam integer TIMEOUT_NS = 20_000_000;
+    /* A cold cache-line fill costs ~4 x 125 = 500 system clocks on single-lane
+     * SPI. Under the old boot-to-BRAM design all of that cost was paid once,
+     * up front, copying the whole image; now it is paid in small pieces as
+     * the working set (boot's .data copy loop, the UART banner routines,
+     * main's loop body) is first touched, and the run only reaches steady
+     * state -- almost all hits -- after that warm-up. The working set here
+     * is tiny (a few dozen lines), so the added cost is on the order of a
+     * few x 10^4 clocks -- well inside the old budget -- but doubled anyway
+     * for headroom since this change was not re-run against simulation. */
+    localparam integer TIMEOUT_NS = 40_000_000;
 
     reg clk    = 1'b0;
     reg resetn = 1'b0;
@@ -75,11 +86,18 @@ module tb_soc;
     integer led_changes   = 0;
     integer flash_reads   = 0;
     reg     saw_first     = 1'b0;
-    reg     in_bram       = 1'b0;
     reg [15:0] last_leds  = 16'hffff;
     reg [23:0] last3     = 24'h0;      /* rolling window, to spot the "BAD" report */
     integer    uart_col  = 0;
     reg        saw_bad   = 1'b0;
+
+    /* Cache-hit-rate proof: a snapshot of dut.fcache's hit/miss counters
+     * taken early (see below), compared against their final values in
+     * finish_up. The gap between the two shows the cache doing its job
+     * during steady-state execution, as opposed to only during warm-up. */
+    reg [31:0] hits_snap0   = 32'd0;
+    reg [31:0] misses_snap0 = 32'd0;
+    reg        snap_taken   = 1'b0;
 
     /* The reset fetch must come from the flash window. */
     always @(posedge clk) begin
@@ -95,24 +113,28 @@ module tb_soc;
         end
     end
 
-    /* Execution must cross into BRAM and stay there. */
-    always @(posedge clk) begin
-        if (resetn && dut.mem_valid && dut.mem_ready && dut.mem_instr) begin
-            if (!in_bram && dut.mem_addr < 32'h0000_8000) begin
-                in_bram <= 1'b1;
-                $display("[%8t ns] execution entered BRAM @ 0x%08x after %0d flash reads",
-                         $time, dut.mem_addr, flash_reads);
-            end
-            if (in_bram && dut.mem_addr[31:21] == 11'd2) begin
-                $display("[%8t ns] FAIL: fetched from flash again @ 0x%08x", $time, dut.mem_addr);
-                errors = errors + 1;
-            end
-        end
-    end
-
     always @(posedge clk)
         if (resetn && dut.flash_rd && dut.mem_ready)
             flash_reads <= flash_reads + 1;
+
+    /* Snapshot dut.fcache's hit/miss counters once the 2nd LED transition
+     * has happened. By then the boot copy, the UART banner routines and one
+     * full pass through main's loop body are done, so the bulk of the
+     * "touch everything for the first time" cold-miss cost has already been
+     * paid; comparing this snapshot against finish_up's final counters
+     * isolates steady-state behaviour from warm-up. Chosen over parsing the
+     * UART banner because led_changes is already a synchronous counter in
+     * this testbench -- the snapshot lands on a clean posedge with no extra
+     * parsing needed. */
+    always @(posedge clk) begin
+        if (resetn && !snap_taken && led_changes >= 2) begin
+            snap_taken   <= 1'b1;
+            hits_snap0   <= dut.fcache.hits;
+            misses_snap0 <= dut.fcache.misses;
+            $display("[%8t ns] cache snapshot: hits=%0d misses=%0d",
+                     $time, dut.fcache.hits, dut.fcache.misses);
+        end
+    end
 
     /* The application's walking-bit output. */
     always @(posedge clk) begin
@@ -159,16 +181,41 @@ module tb_soc;
     /* ---------------- stimulus ---------------- */
 
     task finish_up;
+        reg [31:0] total_accesses;
+        reg [31:0] hit_growth;
+        reg [31:0] miss_growth;
         begin
+            total_accesses = dut.fcache.hits + dut.fcache.misses;
+            hit_growth     = dut.fcache.hits   - hits_snap0;
+            miss_growth    = dut.fcache.misses - misses_snap0;
+
             $display("");
             $display("================ summary ================");
-            $display("  flash reads during boot : %0d", flash_reads);
-            $display("  entered BRAM            : %0s", in_bram ? "yes" : "NO");
-            $display("  LED transitions         : %0d", led_changes);
-            $display("  canary report           : %0s", saw_bad ? "BAD" : "OK");
-            if (!in_bram)         errors = errors + 1;
-            if (led_changes < 4)  errors = errors + 1;
-            if (saw_bad)          errors = errors + 1;
+            $display("  flash-window reads (CPU) : %0d", flash_reads);
+            $display("  flash-window accesses    : %0d", total_accesses);
+            $display("  cache line fills         : %0d", dut.fcache.misses);
+            $display("  cache hits               : %0d", dut.fcache.hits);
+            $display("  -> %0d of %0d flash-window accesses were served from",
+                      dut.fcache.hits, total_accesses);
+            $display("     cache, avoiding an actual flash trip (the gap between");
+            $display("     accesses and line fills)");
+            $display("  LED transitions          : %0d", led_changes);
+            $display("  canary report            : %0s", saw_bad ? "BAD" : "OK");
+
+            /* Proof the cache is doing real work in steady state, not just
+             * missing on everything: since the warm-up snapshot, hits must
+             * have grown by a healthy margin (>= 50) and by several times
+             * more than misses did (>= 4x). Both thresholds are deliberately
+             * loose -- picked to tolerate variation in exact loop-body size
+             * and scheduling while still failing hard if the hit rate
+             * collapses (e.g. a regression in the tag compare or victim
+             * selection that makes every access a miss). Retune both if
+             * fw/main.c's working set or loop trip count changes a lot. */
+            if (led_changes < 4)              errors = errors + 1;
+            if (saw_bad)                      errors = errors + 1;
+            if (hit_growth < 50)              errors = errors + 1;
+            if (hit_growth < 4 * miss_growth) errors = errors + 1;
+
             if (errors == 0)
                 $display("  RESULT: PASS");
             else

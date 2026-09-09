@@ -28,11 +28,17 @@ RTL     := $(ROOT)/rtl/vendor/picorv32.v   \
            $(ROOT)/rtl/vendor/spimemio.v   \
            $(ROOT)/rtl/vendor/simpleuart.v \
            $(ROOT)/rtl/bram.v              \
+           $(ROOT)/rtl/flash_cache.v       \
            $(ROOT)/rtl/soc.v
 
 SIMSRC  := $(RTL) $(ROOT)/sim/vendor/spiflash.v $(ROOT)/sim/tb_soc.v
 
-.PHONY: all project gui firmware sim bit mcs program check clean distclean
+# Standalone testbench for the flash cache alone, against a trivial
+# behavioural stand-in for spimemio (built into the testbench) -- no soc.v,
+# no firmware build.
+CACHESRC := $(ROOT)/rtl/flash_cache.v $(ROOT)/sim/tb_flash_cache.v
+
+.PHONY: all project gui firmware sim simcache bit mcs program check clean distclean
 
 all: firmware bit
 
@@ -65,6 +71,12 @@ sim:
 	cd $(SIMDIR) && $(XELAB) --nolog -debug typical tb_soc -s tb_soc_sim
 	cd $(SIMDIR) && $(XSIM) tb_soc_sim --nolog --runall \
 	    --testplusarg firmware=$(FWOUT)/firmware_sim.hex
+
+simcache:
+	@mkdir -p $(SIMDIR)
+	cd $(SIMDIR) && $(XVLOG) --nolog $(CACHESRC)
+	cd $(SIMDIR) && $(XELAB) --nolog -debug typical tb_flash_cache -s tb_flash_cache_sim
+	cd $(SIMDIR) && $(XSIM) tb_flash_cache_sim --nolog --runall
 
 # ---- hardware ---------------------------------------------------------------
 

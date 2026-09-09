@@ -1,12 +1,8 @@
 /* Application. Runs entirely from BRAM after boot.S copies it out of flash. */
 
 #include <stdint.h>
+#include "soc.h"
 
-#define LEDS       (*(volatile uint32_t *)0x02000000)
-#define UART_DIV   (*(volatile uint32_t *)0x03000000)
-#define UART_DATA  (*(volatile uint32_t *)0x03000004)
-
-#define SYS_CLK_HZ 50000000u
 #define BAUD       115200u
 
 /* Overridden by the simulation build: the hardware values are far too slow to

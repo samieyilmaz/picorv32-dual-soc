@@ -1,9 +1,11 @@
-/* 32 KB byte-write-enabled block RAM.
+/* 64 KB byte-write-enabled block RAM, holding .data/.bss and the stack.
  *
- * Deliberately left uninitialised: boot.S fills it from flash at every reset,
- * which is the whole point of the design. Coded to the UG901 byte-write
- * template so Vivado infers RAMB36 rather than distributed LUT RAM -- check
- * the synthesis log if utilisation looks wrong.
+ * .text/.rodata now execute in place out of flash_cache/flash and are never
+ * copied here; this array only ever holds runtime-writable state. Left
+ * uninitialised -- .data init values are copied in by startup code, .bss is
+ * cleared, and the stack needs no initial content. Coded to the UG901
+ * byte-write template so Vivado infers RAMB36 rather than distributed LUT
+ * RAM -- check the synthesis log if utilisation looks wrong.
  */
 
 module bram #(

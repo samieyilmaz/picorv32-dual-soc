@@ -12,6 +12,7 @@ read_verilog [list \
     $root/rtl/vendor/spimemio.v   \
     $root/rtl/vendor/simpleuart.v \
     $root/rtl/bram.v              \
+    $root/rtl/flash_cache.v       \
     $root/rtl/soc.v               \
     $root/rtl/top.v               ]
 

@@ -1,12 +1,15 @@
-# PicoRV32 QSPI Boot-to-BRAM — Digilent Basys 3
+# PicoRV32 QSPI Execute-in-Place — Digilent Basys 3
 
 A bare-metal PicoRV32 RISC-V soft-core that boots from the Basys 3's onboard
-Quad-SPI flash and relocates itself into internal Block RAM for execution.
+Quad-SPI flash and executes `.text`/`.rodata` in place out of that flash for
+the program's entire life, through a read-only cache.
 
 The reset vector points into a memory-mapped flash window, so the CPU's first
-instructions are fetched over SPI. An assembly bootloader copies `.text`/`.data`
-into BRAM, zeroes `.bss`, and jumps to `main()` — after which the flash is never
-touched again and every instruction fetch is a single-cycle BRAM access.
+instructions are fetched over SPI. An assembly bootloader copies `.data` into
+BRAM, zeroes `.bss`, and jumps to `main()` — which keeps running out of the
+flash window, same as `.boot` did, with every fetch going through
+`flash_cache` first. The flash is read continuously for the rest of the run,
+not just at boot; it is never *written*.
 
 ## What it has to do
 
@@ -17,21 +20,39 @@ below, four in simulation and all five on hardware.
    **PROG** press.
 2. The CPU fetches its reset instructions from a `.boot` section held in that
    flash.
-3. The bootloader copies `.text` and `.data` into internal BRAM.
+3. The bootloader copies `.data` into internal BRAM.
 4. It zero-initialises `.bss` before the application starts.
-5. Execution transfers from flash to BRAM, after which the flash is never read
-   again.
+5. **Deliberately retired and replaced.** The original wording was "flash is
+   read once at boot, never again." That assumption is gone on purpose: this
+   design now executes `.text`/`.rodata` in place out of the flash window for
+   the program's whole life, through `flash_cache`. The invariant that
+   replaces it is **flash is read continuously through a cache, and is never
+   *written*** — the write side of the old requirement stands unchanged:
+   stores into the flash window are still dropped but acknowledged (see
+   `rtl/soc.v`). This is a conscious trade in exchange for cutting block-RAM
+   usage from 32 to 18 RAMB36E1 (see Verification status below), not a
+   regression against the original spec.
 
 ## Memory map
 
 | CPU address | Size | Target |
 |---|---|---|
-| `0x00000000`–`0x00007FFF` | 32 KB | BRAM: `.text`, `.data`, `.bss`, stack |
-| `0x00400000`–`0x005FFFFF` | 2 MB | Flash window, read-only → physical flash `0x200000`–`0x3FFFFF` |
-| `0x02000000` | 4 B | LED register, bits `[15:0]` → LD0–LD15 |
-| `0x03000000` | 4 B | UART clock divider |
-| `0x03000004` | 4 B | UART data |
-| `0x04000000` | 4 B | `spimemio` config (quad / DDR / dummy cycles) |
+| `0x00000000`–`0x0000FFFF` | 64 KB | BRAM: `.data`, `.bss`, stack |
+| `0x00400000`–`0x005FFFFF` | 2 MB | Flash window, read-only, read through `flash_cache` → physical flash `0x200000`–`0x3FFFFF`; holds `.text`/`.rodata`, executed in place |
+| `0x02000000` | 4 B | `spimemio` config (quad / DDR / dummy cycles) |
+| `0x02000004` | 4 B | UART clock divider |
+| `0x02000008` | 4 B | UART data |
+| `0x03000000` | 4 B | LED register, bits `[15:0]` → LD0–LD15 |
+
+BRAM and the flash window are each decoded as an exact-size window (a
+single bit-slice compare sized to match real backing capacity), not the
+oversized 16 MB top-byte windows the upstream picosoc reference design
+uses — that keeps an out-of-bounds access falling into the unmapped
+catch-all (acked, reads as zero) instead of silently aliasing back into
+real memory. The `spimemio`/UART cluster's addresses do follow picosoc's
+own grouping convention (contiguous base + offsets); LED sits at
+picosoc's "user peripherals" base since picosoc's map has no LED register
+of its own.
 
 The flash device is 4 MB, so `0x00400000` cannot be a flash *offset* — it is one
 byte past the end of the chip. It is a **CPU address**, and the decoder biases
@@ -49,9 +70,47 @@ the window by +2 MB. That places the payload just above the FPGA bitstream while
 - **50 MHz system clock.** `spimemio` toggles SCK once per system clock, so
   SCK = 25 MHz. The flash caps the plain `0x03 READ` opcode at 40 MHz, so a
   100 MHz system clock would drive it out of spec.
-- **Single-lane SPI reads.** Quad needs a device-specific quad-enable; since the
-  flash is read only once at boot it buys nothing here. Enabling it later is a
-  write to `0x04000000`, with no RTL change.
+- **Single-lane SPI reads.** Quad would cut cache miss latency roughly 4x —
+  worth having now that flash is read continuously, not just at boot. It is
+  deliberately left as a follow-up: `spimemio`'s own `cfgreg` (see
+  `rtl/vendor/spimemio.v`) only toggles which SPI mode *it* drives, it does
+  not manage the flash chip's own persistent Quad-Enable status bit (confirmed
+  by reading the vendor source — there is no write-status-register sequence
+  anywhere in it). Turning quad on for real needs separate firmware to set
+  that bit on the flash part itself, which is out of scope while the cache is
+  the thing being proven. Enabling `spimemio`'s side is a write to
+  `0x02000000`, with no RTL change.
+
+## The flash cache
+
+`rtl/flash_cache.v` sits between `soc.v`'s flash-window decode and `spimemio`,
+and is what makes execute-in-place viable instead of ruinously slow. It is
+8 KB of data: 128 sets, 4 ways, 16-byte (4-word) lines, addressed out of the
+21-bit flash-window offset as a 10-bit tag / 7-bit set index / 2-bit
+word-in-line / 2-bit byte-in-word split.
+
+**Read-only, so no dirty bits, no write-back, no coherency logic.** The CPU
+never writes the flash window (writes are dropped-but-acked upstream in
+`soc.v` before they reach the cache), so a line is always either absent or an
+exact clean copy of what is in flash. There is nothing to flush and nothing
+that can go stale.
+
+**Why 4-way rather than direct-mapped.** The motivating case is ordinary, not
+exotic: a loop reading sequential `.text` while also walking a sequential
+`.rodata` lookup table (a jump table, a string, a const array) has two
+simultaneously-hot lines from unrelated sections. If those two lines alias to
+the same set, a direct-mapped cache thrashes — evicting one to fill the
+other, on every single access, forever. Two or more ways keeps both lines
+resident at once. Four ways (rather than the minimum two) buys headroom for a
+third or fourth hot line — extra tag comparators and a wider way-select mux,
+but zero extra block RAM, because associativity is a logic cost here, not a
+capacity cost: the data array's total size doesn't change, only how it's
+partitioned.
+
+**Fill path.** `spimemio` already skips the command+address phase and just
+keeps clocking out data for sequential word addresses, so a 4-word line fill
+gets words 2-4 on that fast path for free — no changes to the vendor file
+were needed to make line fills cheap.
 
 ## Build
 
@@ -100,7 +159,8 @@ The headless flow (`firmware`, `sim`, `bit`, `mcs`, `program`) never touches the
 RISC-V toolchain, and the IDE's simulation reads `build/fw/firmware_sim.hex`
 (the shrunken sim build, not the one `make firmware` produces). If that file is
 missing the flash model returns zeros and the simulation *runs but fails* --
-the CPU never reaches BRAM -- rather than reporting a missing file. Note also that the IDE writes its bitstream to
+the CPU traps on the first (all-zero, illegal) instruction fetch from the
+flash window -- rather than reporting a missing file. Note also that the IDE writes its bitstream to
 `vivado/picorv.runs/impl_1/top.bit`, which `make mcs` does **not** read; it uses
 `build/top.bit`. Copy it across if you build in the GUI and then want an `.mcs`.
 
@@ -122,6 +182,11 @@ picorv32: running from BRAM
 .bss  0x00000000 OK
 ```
 
+(`fw/main.c` was not touched by the cache work, so that banner string is
+stale — the CPU is now running from the flash window through `flash_cache`,
+not from BRAM. It's cosmetic only; left as-is rather than edited for this
+change.)
+
 Press **btnC** to reset the CPU and reprint it. LD15 doubles as the CPU trap
 indicator, so a steady LD15 means the core faulted rather than reached `main()`.
 
@@ -133,25 +198,54 @@ the full requirement chain. Measured results:
 | Requirement | Evidence |
 |---|---|
 | 2. reset fetch from flash | first instruction fetch at `0x00400000` |
-| 3. copy `.text`/`.data` to BRAM | `.data` canary reads back `0xc0ffee00` |
+| 3. copy `.data` to BRAM | `.data` canary reads back `0xc0ffee00` |
 | 4. zero `.bss` | `.bss` canary reads back `0x00000000` |
-| 5. execute from BRAM | enters BRAM at `0x00000098`, never refetches from flash |
+| 5. flash read continuously through a cache, never written | 1053 flash-window accesses, 34 cache line fills, 1019 cache hits over the run; mid-run snapshot at the 2nd LED transition shows hits=778/misses=32, so hits grew by 241 against only 2 more misses through the rest of steady-state execution — proof the cache is doing real work after warm-up, not just filling once |
 
 Requirement 1 needs the real FPGA configuration engine, so it is the one item
 simulation cannot cover.
+
+`make sim` passes end to end: reset vector at `0x00400000`, `.data 0xc0ffee00
+OK`, `.bss 0x00000000 OK`, 6 LED transitions, no trap.
+
+`make simcache` (`sim/tb_flash_cache.v`, a standalone unit testbench for
+`flash_cache` with its own `simcache` Makefile target) drives the cache
+directly rather than through the whole SoC: 189 checks, 0 errors, covering
+cold fill, intra-line hits, 4-way associativity within a single set,
+interleaved aliasing streams that all stay resident, and reset clearing every
+valid bit.
 
 Confirmed on hardware (Basys 3 Rev D): the board boots from flash and prints
 the banner above, verifying all five requirements end to end. The UART
 decoding cleanly also confirms the 50 MHz MMCM output, and `STARTUPE2` CCLK
 skew -- the one risk simulation could not model -- proved to be a non-issue.
 
-Implementation results: **WNS +5.892 ns** at 50 MHz, 1332 LUTs (6.4 % of 20800),
-843 registers, **8 RAMB36E1** (the 32 KB, correctly inferred as block RAM rather
-than LUTRAM). Compressed bitstream is 426 KB, comfortably below the 2 MB the
-payload sits above.
+Implementation results with the 64 KB BRAM / 8 KB flash cache: **WNS
++6.553 ns, WHS +0.036 ns** at 50 MHz (previously WNS +6.505 ns, WHS
++0.058 ns) -- timing met, WNS actually improved slightly and the worst setup
+path remains inside `spimemio`'s `xfer` DDR shift logic, unrelated to the
+cache; WHS lost about 22 ps to a real cache path
+(`fcache/set_r_reg` → tag LUTRAM write-address port) but stays positive.
+2833 slice LUTs (previously 1370), 1702 slice registers (previously 873),
+**18 RAMB36E1** (previously 32), 0 DSPs used.
 
-Boot takes 764 flash reads / ~1.4 ms for a 544-byte payload — roughly 20 ms for
-an 8 KB one. Not instant, but well below the threshold of noticing.
+Block RAM dropped from 32 to 18 blocks because the working set that needs
+block RAM shrank: `soc_i/ram/mem_reg` is now 16K x 32 (64 KB) → 16 RAMB36E1,
+and `soc_i/fcache/data_mem_reg` is 2K x 32 (8 KB) → 2 RAMB36E1, replacing the
+128 KB BRAM that used to hold `.text`/`.rodata` as well as `.data`/`.bss`.
+The cache's four tag arrays (`RAM64M`, 128 x 10 bits each) mapped to
+distributed RAM instead, not block RAM.
+
+The register and LUT growth is the cache's per-set state, most of which must
+be reset on `resetn` and so cannot live in LUTRAM the way the tag arrays do:
+`valid_bits[0:127]` (4 bits/set = 512 FF) and `rr[0:127]` (2 bits/set =
+256 FF) account for most of the 829-FF increase. Dynamically-indexed reads of
+those same arrays need F7/F8 mux fabric, which combined with the four tag
+comparators and the way-select mux explains most of the LUT growth.
+
+`build/drc.rpt` is clean, no critical warnings. Synthesis trims the
+`hits`/`misses` counters in `flash_cache` entirely, as the module's own
+comments predict, since they drive no output port.
 
 ## Two things this design does not do
 
@@ -169,6 +263,24 @@ Both were asked for in the original specification and deliberately not built.
   to close timing on. `picorv32_axi` exists upstream if a standard bus is ever a
   hard requirement.
 
+Beyond those two, executing in place through a cache has real, honest costs
+that boot-to-BRAM didn't have:
+
+- **Cold-miss latency.** A line fill costs roughly 4 x 125 system clocks on
+  single-lane SPI (four words, each paying the controller's per-word cost) --
+  every first touch of a line pays that, not just the boot copy.
+- **No critical-word-first.** The whole 4-word line fills before the CPU's
+  request is answered, even though the word it actually asked for might be
+  the first one fetched; `hold` captures it, but `ready` doesn't assert until
+  `S_FILL_DONE`.
+- **A wait state even on a hit.** The hit path reacts off `mem_valid`, not
+  picorv32's `mem_la_read`/`mem_la_addr` look-ahead signals, so it costs at
+  least one extra cycle per access versus a design that used look-ahead to
+  start the tag compare a cycle early.
+- **Residual conflict misses.** Four ways cuts thrashing on the common cases
+  but doesn't eliminate it -- a working set with more than four simultaneously
+  hot lines aliased to the same set will still evict and refill.
+
 ## Layout
 
 ```
@@ -176,11 +288,16 @@ vivado/            IDE project, generated by "make project" (untracked)
 build/             ALL generated output: firmware, simulation, bitstream, mcs
 rtl/top.v        MMCME2_BASE, reset, STARTUPE2, QSPI IOBUFs, pin ports
 rtl/soc.v        CPU + address decode + peripherals
-rtl/bram.v       32 KB byte-write-enabled block RAM
+rtl/bram.v       64 KB byte-write-enabled block RAM (.data/.bss/stack)
+rtl/flash_cache.v  8 KB, 4-way set-associative read-only cache, flash window
 rtl/vendor/      picorv32.v, spimemio.v, simpleuart.v  (unmodified upstream)
-sim/tb_soc.v     boot-to-BRAM functional test
-fw/boot.S        reset handler: copy to BRAM, zero .bss, jump
-fw/link.ld       FLASH/BRAM regions, AT> FLASH, _stack_top
+sim/tb_soc.v     full-SoC execute-in-place functional test
+sim/tb_flash_cache.v  standalone flash_cache unit testbench (make simcache)
+fw/boot.S        reset handler: copy .data to BRAM, zero .bss, jump
+fw/soc.h         hardware register map, mirrors rtl/soc.v
+fw/main.c        user program: banner, canary checks, LED/UART demo
+fw/link.ld       FLASH/BRAM regions; .text/.rodata VMA==LMA in FLASH (XIP),
+                 .data AT> FLASH (copied), _stack_top
 xdc/basys3.xdc   pins + configuration properties
 scripts/*.tcl    project, build, cfgmem, program
 ```

@@ -1,12 +1,23 @@
-/* PicoRV32 SoC: CPU + address decode + 32KB BRAM + QSPI flash reader + GPIO + UART.
+/* PicoRV32 SoC: CPU + address decode + 64KB BRAM + QSPI flash reader (cached,
+ * execute-in-place) + GPIO + UART.
  *
  * Memory map (CPU addresses):
- *   0x00000000-0x00007FFF  32 KB BRAM        .text/.data/.bss/stack
+ *   0x00000000-0x0000FFFF  64 KB BRAM        .data/.bss/stack
  *   0x00400000-0x005FFFFF  flash window, RO  -> physical flash 0x200000-0x3FFFFF
- *   0x02000000             LED register      bits [15:0] -> LD0..LD15
- *   0x03000000             UART clock divider
- *   0x03000004             UART data
- *   0x04000000             spimemio config   (quad/DDR/dummy-cycle enable)
+ *   0x02000000             spimemio config   (quad/DDR/dummy-cycle enable)
+ *   0x02000004             UART clock divider
+ *   0x02000008             UART data
+ *   0x03000000             LED register      bits [15:0] -> LD0..LD15
+ *
+ * The flash window is read through flash_cache, a read-only cache that sits
+ * in front of spimemio -- .text/.rodata execute in place straight out of
+ * flash forever, they are never copied into BRAM.
+ *
+ * spimemio/UART are grouped like the upstream picosoc reference map;
+ * LED sits at picosoc's "user peripherals" base since picosoc's own map has
+ * no LED register. BRAM/flash stay exact-size decodes (not picosoc's 16MB
+ * top-byte windows) so an out-of-bounds access still falls into
+ * unmapped_sel instead of aliasing back into real memory.
  *
  * The flash window is biased by +2MB so the payload sits above the FPGA
  * bitstream while the linker still sees the 0x00400000 origin the spec asks
@@ -44,7 +55,7 @@ module soc (
 
     picorv32 #(
         .PROGADDR_RESET   (32'h0040_0000),  /* reset vector: the flash window */
-        .STACKADDR        (32'h0000_8000),  /* top of BRAM; boot.S sets sp too */
+        .STACKADDR        (32'h0001_0000),  /* top of BRAM; boot.S sets sp too */
         .BARREL_SHIFTER   (1),
         .COMPRESSED_ISA   (0),
         .ENABLE_MUL       (0),
@@ -72,12 +83,12 @@ module soc (
 
     /* ---------------- address decode ---------------- */
 
-    wire bram_sel     = mem_valid && (mem_addr[31:15] == 17'd0);
+    wire bram_sel     = mem_valid && (mem_addr[31:16] == 16'd0);
     wire flash_sel    = mem_valid && (mem_addr[31:21] == 11'd2);
-    wire led_sel      = mem_valid && (mem_addr == 32'h0200_0000);
-    wire uart_div_sel = mem_valid && (mem_addr == 32'h0300_0000);
-    wire uart_dat_sel = mem_valid && (mem_addr == 32'h0300_0004);
-    wire spicfg_sel   = mem_valid && (mem_addr == 32'h0400_0000);
+    wire spicfg_sel   = mem_valid && (mem_addr == 32'h0200_0000);
+    wire uart_div_sel = mem_valid && (mem_addr == 32'h0200_0004);
+    wire uart_dat_sel = mem_valid && (mem_addr == 32'h0200_0008);
+    wire led_sel      = mem_valid && (mem_addr == 32'h0300_0000);
 
     /* Anything unmapped is still acknowledged. Without this a stray access
      * stalls the core forever and looks identical to a dead clock. */
@@ -89,7 +100,7 @@ module soc (
     wire [31:0] bram_rdata;
     reg         bram_ready;
 
-    bram #(.WORDS(8192)) ram (
+    bram #(.WORDS(16384)) ram (
         .clk   (clk),
         .sel   (bram_sel),
         .addr  (mem_addr),
@@ -103,23 +114,44 @@ module soc (
         else         bram_ready <= bram_sel && !bram_ready;
     end
 
-    /* ---------------- QSPI flash (read-only) ---------------- */
+    /* ---------------- QSPI flash (read-only, cached) ---------------- */
 
-    /* Reads go to the controller; writes into the flash window are dropped but
-     * still acknowledged, so a stray store cannot hang the core. */
+    /* Reads go to the cache, which fetches from the controller on a miss;
+     * writes into the flash window are dropped but still acknowledged, so a
+     * stray store cannot hang the core. The cache never sees writes. */
     wire        flash_rd = flash_sel && !is_write;
     wire        flash_ready;
     wire [31:0] flash_rdata;
     wire [31:0] spicfg_do;
 
+    wire        fc_sp_valid;
+    wire        fc_sp_ready;
+    wire [20:0] fc_sp_addr;
+    wire [31:0] fc_sp_rdata;
+
+    flash_cache fcache (
+        .clk     (clk),
+        .resetn  (resetn),
+
+        .valid   (flash_rd),
+        .ready   (flash_ready),
+        .addr    (mem_addr[20:0]),
+        .rdata   (flash_rdata),
+
+        .sp_valid (fc_sp_valid),
+        .sp_ready (fc_sp_ready),
+        .sp_addr  (fc_sp_addr),
+        .sp_rdata (fc_sp_rdata)
+    );
+
     spimemio flash (
         .clk    (clk),
         .resetn (resetn),
-        .valid  (flash_rd),
-        .ready  (flash_ready),
+        .valid  (fc_sp_valid),
+        .ready  (fc_sp_ready),
         /* +2MB bias: CPU 0x00400000 -> physical flash offset 0x00200000 */
-        .addr   ({3'b001, mem_addr[20:0]}),
-        .rdata  (flash_rdata),
+        .addr   ({3'b001, fc_sp_addr}),
+        .rdata  (fc_sp_rdata),
 
         .flash_csb    (flash_csb),
         .flash_clk    (flash_clk),
