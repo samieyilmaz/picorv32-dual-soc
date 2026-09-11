@@ -43,6 +43,8 @@ below, four in simulation and all five on hardware.
 | `0x02000004` | 4 B | UART clock divider |
 | `0x02000008` | 4 B | UART data |
 | `0x03000000` | 4 B | LED register, bits `[15:0]` → LD0–LD15 |
+| `0x03000010` | 16 B | `SWITCH` register block (`DATA`/`CFG`/`PEND`), IRQ 3 |
+| `0x03000020` | 16 B | `BUTTON` register block (`DATA`/`CFG`/`PEND`), IRQ 4 |
 
 BRAM and the flash window are each decoded as an exact-size window (a
 single bit-slice compare sized to match real backing capacity), not the
@@ -57,11 +59,53 @@ of its own.
 The flash device is 4 MB, so `0x00400000` cannot be a flash *offset* — it is one
 byte past the end of the chip. It is a **CPU address**, and the decoder biases
 the window by +2 MB. That places the payload just above the FPGA bitstream while
-`fw/link.ld` keeps a clean `0x00400000` origin.
+`fw/device/picorv_soc/linker/picorv_soc.ld` keeps a clean `0x00400000` origin.
 
 **Three places hold that 2 MB offset and must move together:** the bias in
-`rtl/soc.v`, `FLASH` in `fw/link.ld`, and `FLASH_OFFSET` in the top `Makefile`
+`rtl/soc.v`, `FLASH` in `fw/device/picorv_soc/linker/picorv_soc.ld`, and `FLASH_OFFSET` in the top `Makefile`
 (passed through to `scripts/mcs.tcl`).
+
+### Switches and buttons
+
+`SWITCH` (16 pins, IRQ 3) and `BUTTON` (4 pins, IRQ 4) are two instances of
+the same `rtl/gpio_in.v` block, decoded exactly like the other peripherals:
+each is 16 bytes, unused offsets read 0 and ignore writes, and no register
+has a read side effect.
+
+| Offset | Name | Access | Meaning |
+|---|---|---|---|
+| `+0x0` | `DATA` | RO | debounced pin levels, 1 = on / pressed |
+| `+0x4` | `CFG` | RW | 2 bits per pin: `CFG[2n]` = rising enable, `CFG[2n+1]` = falling enable — `00` off, `01` rising, `10` falling, `11` both |
+| `+0x8` | `PEND` | RW1C | sticky per-pin edge flag, set on whichever edge `CFG` selects; write 1 to clear |
+
+A block's `irq` output is `|PEND` — a level held until firmware clears it.
+`SWITCH` bit *n* is switch *n*; `BUTTON` bit 0 = U, 1 = L, 2 = R, 3 = D. btnC
+is not one of these bits — it stays the CPU reset, wired directly in
+`rtl/top.v`, never routed through `gpio_in`.
+
+Pins (Basys 3 master XDC, all LVCMOS33, active-high): `sw[0]`…`sw[15]` →
+V17 V16 W16 W17 W15 V15 W14 W13 V2 T3 T2 R3 W2 U1 T1 R2; `btnU btnL btnR
+btnD` → T18 W19 T17 U17.
+
+Both blocks debounce in hardware rather than in firmware: each pin runs
+through a 2-FF synchroniser and is then resampled every 10 ms (`SAMPLE_CYCLES`
+at 50 MHz). Only that sampling edge can change `DATA` or set a `PEND` bit, so
+a bounce burst shorter than one sample period collapses to at most one
+recorded transition; it does not filter a real noise glitch that happens to
+land on the sample instant.
+
+picorv32's external IRQ lines latch by default (`LATCHED_IRQ`): the core
+clears the serviced bits on entry and then immediately ORs the live `irq`
+input back in, so a level that is still high at that instant is re-latched
+before the handler ever runs, producing one spurious dispatch per real event.
+`rtl/soc.v` sets `.LATCHED_IRQ(32'h0000_0007)` so only the core-internal
+bits 0–2 (timer/ebreak/bus error, genuinely one-cycle events) keep that
+latching behaviour; bits 3–31, including `SWITCH` (3) and `BUTTON` (4), are
+true level-sensitive inputs that drop out of `irq_pending` the instant their
+source clears. The consequence for firmware: a handler **must** clear the
+`PEND` bits it services before returning. On a level line an uncleared bit
+doesn't produce a stray extra interrupt, it keeps the line asserted forever —
+the core re-enters the same handler immediately after `retirq`.
 
 ## Configuration
 
@@ -117,8 +161,10 @@ were needed to make line fills cheap.
 ```
 make project    # (re)populate the Vivado GUI project vivado/picorv.xpr
 make gui        # open that project in the Vivado IDE
-make firmware   # RISC-V payload         -> build/fw/firmware.{elf,bin,hex,dis}
+make firmware   # RISC-V payload (APP=<name> selects fw/apps/<name>, default blink)
+                #                         -> build/fw/firmware.{elf,bin,hex,dis}
 make sim        # functional test in xsim
+make simgpio    # standalone rtl/gpio_in.v unit test in xsim
 make bit        # synth + impl           -> build/top.bit
 make mcs        # bitstream + payload    -> build/top.mcs
 make program    # write flash over JTAG
@@ -126,6 +172,13 @@ make program    # write flash over JTAG
 
 Requires Vivado and the RISC-V GCC bundled with it; override `VIVADO_DIR` (top
 `Makefile`) and `TOOLCHAIN` (`fw/Makefile`) if yours live elsewhere.
+
+`APP` picks which `fw/apps/<name>/` program becomes `firmware.elf` (default
+`blink`); it's a normal make variable, passed straight through by `firmware`,
+so e.g. `make mcs program APP=switches` flashes the switches demo without
+touching either Makefile. `make simgpio` mirrors `make simcache` (below): a
+standalone testbench (`sim/tb_gpio_in.v`) that drives `rtl/gpio_in.v`
+directly, independent of the full SoC and of any firmware build.
 
 **Every generated file lands in `build/` or `vivado/`; the repository root and
 the source directories stay clean.** `make clean` removes the firmware and
@@ -173,21 +226,17 @@ make bit mcs program
 Then set **JP1 to QSPI** and press **PROG** (or run `boot_hw_device` over JTAG
 to trigger the same reconfiguration without touching the board).
 
-The LEDs then walk a single bit across LD0-LD15, and the UART prints a banner
-at 115200 8N1 on the FTDI's `if01` interface (usually `/dev/ttyUSB1`):
+The LEDs then walk a single bit across LD0-LD15, one step per 20 ms timer
+interrupt.
 
-```
-picorv32: running from BRAM
-.data 0xc0ffee00 OK
-.bss  0x00000000 OK
-```
+With `APP=switches` (`fw/apps/switches/main.c`) the board instead mirrors
+the 16 slide switches onto LD0-LD15 live. btnU inverts the LED pattern on
+press, btnD inverts it back on release, and btnL inverts it only while held
+down. btnR is deliberately left un-interrupted (`CFG` = `GPIOIN_EDGE_NONE`):
+`main()` polls its `DATA` bit instead, blanking all the LEDs while it is
+held, to demonstrate the polled path alongside the interrupt-driven one.
 
-(`fw/main.c` was not touched by the cache work, so that banner string is
-stale — the CPU is now running from the flash window through `flash_cache`,
-not from BRAM. It's cosmetic only; left as-is rather than edited for this
-change.)
-
-Press **btnC** to reset the CPU and reprint it. LD15 doubles as the CPU trap
+Press **btnC** to reset the CPU. LD15 doubles as the CPU trap
 indicator, so a steady LD15 means the core faulted rather than reached `main()`.
 
 ## Verification status
@@ -290,17 +339,43 @@ rtl/top.v        MMCME2_BASE, reset, STARTUPE2, QSPI IOBUFs, pin ports
 rtl/soc.v        CPU + address decode + peripherals
 rtl/bram.v       64 KB byte-write-enabled block RAM (.data/.bss/stack)
 rtl/flash_cache.v  8 KB, 4-way set-associative read-only cache, flash window
+rtl/gpio_in.v    debounced, edge-interruptible input block (SWITCH, BUTTON)
 rtl/vendor/      picorv32.v, spimemio.v, simpleuart.v  (unmodified upstream)
 sim/tb_soc.v     full-SoC execute-in-place functional test
 sim/tb_flash_cache.v  standalone flash_cache unit testbench (make simcache)
-fw/boot.S        reset handler: copy .data to BRAM, zero .bss, jump
-fw/soc.h         hardware register map, mirrors rtl/soc.v
-fw/main.c        user program: banner, canary checks, LED/UART demo
-fw/link.ld       FLASH/BRAM regions; .text/.rodata VMA==LMA in FLASH (XIP),
-                 .data AT> FLASH (copied), _stack_top
+sim/tb_gpio_in.v standalone gpio_in unit testbench (make simgpio)
+fw/device/core/core_picorv32.h
+                 CPU layer: custom IRQ instructions, IRQ_EnableIRQ,
+                 IRQ_SetVector, Timer_Config, __RAMFUNC
+fw/device/picorv_soc/include/picorv_soc.h
+                 device header: IRQn_Type, UART/GPIO/SPIMEM registers
+fw/device/picorv_soc/source/startup_picorv_soc.S
+                 Reset_Handler (header + .data copy, .bss zero, SystemInit,
+                 main) and the IRQ entry stub at PROGADDR_IRQ
+fw/device/picorv_soc/source/irq_picorv_soc.c
+                 vector table, weak *_IRQHandler defaults, dispatcher
+fw/device/picorv_soc/source/system_picorv_soc.c
+                 SystemInit, SystemCoreClock
+fw/device/picorv_soc/linker/picorv_soc.ld
+                 IRQ header in BRAM, .boot at PROGADDR_RESET, XIP
+                 .text/.rodata, .data AT> FLASH (copied), IRQ stack
+fw/drivers/uart.[ch]  UART output helpers
+fw/drivers/gpio_in.h  header-only driver for the SWITCH/BUTTON blocks
+fw/apps/blink/   default program: timer-IRQ LED walk
+fw/apps/switches/  switch->LED mirror + button demo (make mcs program APP=switches)
 xdc/basys3.xdc   pins + configuration properties
 scripts/*.tcl    project, build, cfgmem, program
 ```
+
+**Adding a program.** Create `fw/apps/<name>/` and include `picorv_soc.h`
+(and `uart.h`/`gpio_in.h` if needed) -- every directory under `apps/` is
+discovered automatically and built as `$(OBJDIR)/<name>.elf`, so no
+`fw/Makefile` line is needed; `APP=<name>` (default `blink`) then picks which
+one becomes `firmware.elf`. Interrupts bind the CMSIS way: define
+`Timer_IRQHandler` (or `Ebreak_IRQHandler`, `BusError_IRQHandler`,
+`Switch_IRQHandler`, `Button_IRQHandler`, `IRQ5_IRQHandler`..`IRQ31_IRQHandler`)
+to override the weak default, mark it `__RAMFUNC` to run it from BRAM, and
+unmask the line with `IRQ_EnableIRQ()`.
 
 `rtl/vendor/` and `sim/vendor/` are unmodified files from
 [YosysHQ/picorv32](https://github.com/YosysHQ/picorv32) (ISC licensed).

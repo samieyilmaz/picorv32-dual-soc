@@ -12,6 +12,13 @@ module top (
     input  wire        clk100,          /* W5, 100 MHz oscillator */
     input  wire        btnC,            /* U18, reset */
 
+    input  wire [15:0] sw,              /* V17 V16 W16 W17 W15 V15 W14 W13
+                                          * V2  T3  T2  R3  W2  U1  T1  R2 */
+    input  wire        btnU,            /* T18 */
+    input  wire        btnL,            /* W19 */
+    input  wire        btnR,            /* T17 */
+    input  wire        btnD,            /* U17 */
+
     output wire [15:0] led,             /* LD0..LD15 */
 
     output wire        RsTx,            /* A18 */
@@ -91,6 +98,8 @@ module top (
         .resetn (resetn),
         .trap   (trap),
         .leds   (soc_leds),
+        .sw     (sw),
+        .btn    ({btnD, btnR, btnL, btnU}),
         .ser_tx (RsTx),
         .ser_rx (RsRx),
 

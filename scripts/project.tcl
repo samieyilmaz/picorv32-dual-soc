@@ -35,12 +35,14 @@ set rtl_files [list \
     $root/rtl/vendor/simpleuart.v \
     $root/rtl/bram.v              \
     $root/rtl/flash_cache.v       \
+    $root/rtl/gpio_in.v           \
     $root/rtl/soc.v               \
     $root/rtl/top.v               ]
 
 set sim_files [list \
     $root/sim/vendor/spiflash.v \
-    $root/sim/tb_soc.v          ]
+    $root/sim/tb_soc.v          \
+    $root/sim/tb_gpio_in.v      ]
 
 set xdc_files [list $root/xdc/basys3.xdc]
 

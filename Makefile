@@ -2,8 +2,9 @@
 #
 #   make project    (re)populate the Vivado GUI project vivado/picorv.xpr
 #   make gui        open that project in the Vivado IDE
-#   make firmware   build the RISC-V payload
+#   make firmware   build the RISC-V payload (APP=<name> selects fw/apps/<name>)
 #   make sim        run the boot-to-BRAM functional test in xsim
+#   make simgpio    run the standalone gpio_in unit test in xsim
 #   make bit        synthesise, implement, write build/top.bit
 #   make mcs        pack bitstream + payload into build/top.mcs
 #   make program    write the flash over JTAG (JP1 must be set to QSPI)
@@ -15,8 +16,12 @@ XELAB      ?= $(VIVADO_DIR)/bin/xelab
 XSIM       ?= $(VIVADO_DIR)/bin/xsim
 
 # Physical flash offset of the payload. Must stay in step with the +2MB window
-# bias in rtl/soc.v and the FLASH origin in fw/link.ld.
+# bias in rtl/soc.v and the FLASH origin in fw/device/picorv_soc/linker/picorv_soc.ld.
 FLASH_OFFSET ?= 0x200000
+
+# Which fw/apps/<name>/ program firmware.elf is built from. "make mcs program
+# APP=switches" flashes a different app without touching this Makefile.
+APP ?= blink
 
 ROOT    := $(CURDIR)
 BUILD   := $(ROOT)/build
@@ -29,6 +34,7 @@ RTL     := $(ROOT)/rtl/vendor/picorv32.v   \
            $(ROOT)/rtl/vendor/simpleuart.v \
            $(ROOT)/rtl/bram.v              \
            $(ROOT)/rtl/flash_cache.v       \
+           $(ROOT)/rtl/gpio_in.v           \
            $(ROOT)/rtl/soc.v
 
 SIMSRC  := $(RTL) $(ROOT)/sim/vendor/spiflash.v $(ROOT)/sim/tb_soc.v
@@ -38,7 +44,11 @@ SIMSRC  := $(RTL) $(ROOT)/sim/vendor/spiflash.v $(ROOT)/sim/tb_soc.v
 # no firmware build.
 CACHESRC := $(ROOT)/rtl/flash_cache.v $(ROOT)/sim/tb_flash_cache.v
 
-.PHONY: all project gui firmware sim simcache bit mcs program check clean distclean
+# Standalone testbench for the switch/button GPIO input block alone -- no
+# soc.v, no firmware build.
+GPIOSRC := $(ROOT)/rtl/gpio_in.v $(ROOT)/sim/tb_gpio_in.v
+
+.PHONY: all project gui firmware sim simcache simgpio bit mcs program check clean distclean
 
 all: firmware bit
 
@@ -57,7 +67,7 @@ $(VIVDIR)/picorv.xpr:
 	$(MAKE) project
 
 firmware:
-	$(MAKE) -C fw FLASH_OFFSET=$(FLASH_OFFSET) OBJDIR=$(FWOUT)
+	$(MAKE) -C fw FLASH_OFFSET=$(FLASH_OFFSET) OBJDIR=$(FWOUT) APP=$(APP)
 
 check:
 	$(MAKE) -C fw check OBJDIR=$(FWOUT)
@@ -77,6 +87,12 @@ simcache:
 	cd $(SIMDIR) && $(XVLOG) --nolog $(CACHESRC)
 	cd $(SIMDIR) && $(XELAB) --nolog -debug typical tb_flash_cache -s tb_flash_cache_sim
 	cd $(SIMDIR) && $(XSIM) tb_flash_cache_sim --nolog --runall
+
+simgpio:
+	@mkdir -p $(SIMDIR)
+	cd $(SIMDIR) && $(XVLOG) --nolog $(GPIOSRC)
+	cd $(SIMDIR) && $(XELAB) --nolog -debug typical tb_gpio_in -s tb_gpio_in_sim
+	cd $(SIMDIR) && $(XSIM) tb_gpio_in_sim --nolog --runall
 
 # ---- hardware ---------------------------------------------------------------
 

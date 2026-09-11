@@ -1,14 +1,19 @@
-/* Functional test for the flash-execute-in-place boot sequence.
+/* Functional test for the flash-execute-in-place boot sequence and the
+ * vectored-IRQ plan.
  *
  * Drives the SoC against picosoc's behavioural flash model preloaded with the
  * simulation firmware, and asserts the whole boot chain:
- *   - the very first instruction fetch targets the flash window at 0x00400000
+ *   - the very first instruction fetch targets the reset vector .boot at
+ *     0x00401000 in the flash window (PROGADDR_RESET in rtl/soc.v)
  *   - .data is copied out of flash into BRAM and .bss is zeroed, reported
  *     over the UART (watching for the "BAD" canary that means it didn't)
  *   - the application keeps executing straight out of the flash window
  *     through flash_cache for the rest of the run -- with a rising hit rate
  *     as its working set warms up, not a one-time move into BRAM
  *   - the application drives changing LED patterns
+ *   - every IRQ enters through PROGADDR_IRQ (0x00000080, the .itcm stub in
+ *     BRAM); the timer handler re-arms the one-shot, so there must be
+ *     several dispatch entries over the run
  */
 
 `timescale 1ns / 1ps
@@ -52,6 +57,8 @@ module tb_soc;
         .resetn (resetn),
         .trap   (trap),
         .leds   (leds),
+        .sw     (16'b0),
+        .btn    (4'b0),
         .ser_tx (ser_tx),
         .ser_rx (ser_rx),
 
@@ -91,6 +98,12 @@ module tb_soc;
     integer    uart_col  = 0;
     reg        saw_bad   = 1'b0;
 
+    /* IRQ dispatch proof: PROGADDR_IRQ is 0x00000080, the .itcm entry stub
+     * in BRAM, and the core vectors through exactly that address on every
+     * interrupt -- count completed instruction fetches there. */
+    integer irq_entries = 0;
+    reg     saw_irq_entry = 1'b0;
+
     /* Cache-hit-rate proof: a snapshot of dut.fcache's hit/miss counters
      * taken early (see below), compared against their final values in
      * finish_up. The gap between the two shows the cache doing its job
@@ -99,16 +112,32 @@ module tb_soc;
     reg [31:0] misses_snap0 = 32'd0;
     reg        snap_taken   = 1'b0;
 
-    /* The reset fetch must come from the flash window. */
+    /* The reset fetch must come from the .boot section: the reset vector
+     * PROGADDR_RESET in rtl/soc.v, pinned at 0x00401000 by
+     * fw/device/picorv_soc/linker/picorv_soc.ld. */
     always @(posedge clk) begin
         if (resetn && dut.mem_valid && dut.mem_ready && dut.mem_instr && !saw_first) begin
             saw_first <= 1'b1;
             $display("[%8t ns] first instruction fetch @ 0x%08x", $time, dut.mem_addr);
-            if (dut.mem_addr !== 32'h0040_0000) begin
-                $display("  FAIL: expected reset vector 0x00400000");
+            if (dut.mem_addr !== 32'h0040_1000) begin
+                $display("  FAIL: expected reset vector 0x00401000 (.boot, PROGADDR_RESET)");
                 errors = errors + 1;
             end else begin
-                $display("  PASS: reset vector is in the flash window");
+                $display("  PASS: reset vector is .boot at 0x00401000");
+            end
+        end
+    end
+
+    /* One completed fetch at 0x80 == one IRQ dispatched through the BRAM
+     * entry stub. The first one gets a timestamp; the total feeds the
+     * check in finish_up (>= 3: the timer handler re-arms the one-shot). */
+    always @(posedge clk) begin
+        if (resetn && dut.mem_valid && dut.mem_ready && dut.mem_instr &&
+            dut.mem_addr == 32'h0000_0080) begin
+            irq_entries <= irq_entries + 1;
+            if (!saw_irq_entry) begin
+                saw_irq_entry <= 1'b1;
+                $display("[%8t ns] first IRQ dispatch entry @ 0x00000080", $time);
             end
         end
     end
@@ -200,6 +229,7 @@ module tb_soc;
             $display("     cache, avoiding an actual flash trip (the gap between");
             $display("     accesses and line fills)");
             $display("  LED transitions          : %0d", led_changes);
+            $display("  IRQ dispatch entries @ 0x80 : %0d", irq_entries);
             $display("  canary report            : %0s", saw_bad ? "BAD" : "OK");
 
             /* Proof the cache is doing real work in steady state, not just
@@ -210,11 +240,16 @@ module tb_soc;
              * and scheduling while still failing hard if the hit rate
              * collapses (e.g. a regression in the tag compare or victim
              * selection that makes every access a miss). Retune both if
-             * fw/main.c's working set or loop trip count changes a lot. */
+             * fw/apps/blink's working set or loop trip count changes a lot. */
             if (led_changes < 4)              errors = errors + 1;
             if (saw_bad)                      errors = errors + 1;
             if (hit_growth < 50)              errors = errors + 1;
             if (hit_growth < 4 * miss_growth) errors = errors + 1;
+
+            /* The dispatcher runs from BRAM (0x80, never through the
+             * flash path) and the timer handler re-arms the one-shot,
+             * so a healthy run dispatches repeatedly. */
+            if (irq_entries < 3)              errors = errors + 1;
 
             if (errors == 0)
                 $display("  RESULT: PASS");
