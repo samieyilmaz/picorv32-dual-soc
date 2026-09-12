@@ -1,5 +1,5 @@
 /* Startup code for the UART bootloader -- the boot ROM's counterpart of
- * fw/device/picorv_soc/source/startup_picorv_soc.S, entered directly at
+ * fw/sdk/picorv_soc/source/startup_picorv_soc.S, entered directly at
  * PROGADDR_RESET = 0x1FFF0000 (bootloader.ld pins _start there).
  *
  * Far simpler than the app's Reset_Handler: no IRQ vector table to shadow,

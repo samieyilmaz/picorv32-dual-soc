@@ -32,7 +32,7 @@ module tb_soc #(
 ) ();
 
     localparam integer CLK_PERIOD = 20;                 /* 50 MHz */
-    localparam integer UART_DIV   = 4;                  /* must match SIM_DEFS in fw/Makefile */
+    localparam integer UART_DIV   = 4;                  /* must match SIM_DEFS in fw/CMakeLists.txt */
     localparam integer BIT_NS     = (UART_DIV + 2) * CLK_PERIOD;
     /* A cold cache-line fill costs ~4 x 125 = 500 system clocks on single-lane
      * SPI. Under the old boot-to-BRAM design all of that cost was paid once,

@@ -31,8 +31,8 @@
  * The address decode below (in_region() plus the BASE/BITS localparams under
  * "address decode") is the authoritative, synthesised version of this table
  * -- if the two ever disagree, the localparams win. The firmware side of that
- * agreement (fw/device/picorv_soc/include/picorv_soc.h) is enforced
- * mechanically by "make -C fw check-map", not by this comment.
+ * agreement (fw/sdk/picorv_soc/include/picorv_soc.h) is enforced
+ * mechanically by "cmake --build build/fw --target check-map", not by this comment.
  *
  * Peripheral bases are spaced 1 KB apart, but each peripheral still decodes
  * only its real registers (4 B for a single register, 16 B for a register
@@ -66,7 +66,7 @@
  * itself is the FLASH_PHYS_BASE parameter below; every other place that needs
  * to agree with it (scripts/mcs.tcl, the two Makefiles, fw/boot/boot.c, this
  * file's own FLASH_BASE localparam vs. the linker script's FLASH origin) is
- * cross-checked mechanically by "make -C fw check-flash" rather than by prose
+ * cross-checked mechanically by "cmake --build build/fw --target check-flash" rather than by prose
  * -- see that target for the full list.
  */
 
@@ -76,12 +76,11 @@ module soc #(
     /* Physical flash offset the CPU's 2 MB flash window (FLASH_BASE below)
      * is biased to -- see the file header comment. Named here (rather than
      * left as the bare {3'b001, ...} concatenation this replaces) so the
-     * value has one Verilog-side home; check-flash (fw/Makefile) verifies
+     * value has one Verilog-side home; check-flash (fw/CMakeLists.txt) verifies
      * this default against scripts/mcs.tcl, both Makefiles' FLASH_OFFSET,
-     * and the linker script. Left at its default everywhere real: the GUI
-     * project flow (scripts/project.tcl) and scripts/build.tcl instantiate
-     * `top`/`soc` with no generics for this, so they only ever get the
-     * value below.
+     * and the linker script. Left at its default everywhere real:
+     * scripts/build.tcl instantiates `top`/`soc` with no generics for this,
+     * so it only ever gets the value below.
      */
     parameter [31:0]  FLASH_PHYS_BASE    = 32'h0020_0000
 ) (
@@ -126,7 +125,7 @@ module soc #(
      * are given as log2(bytes): BITS = 2 means a 4-byte (one word) region.
      *
      * Every base is a plain literal rather than a "GROUP + offset"
-     * expression, for two reasons: "make -C fw check-map" greps these values
+     * expression, for two reasons: "cmake --build build/fw --target check-map" greps these values
      * straight out of this file to cross-check picorv_soc.h, and there is no
      * bus group here to name honestly -- the grouping is a familiar address
      * spacing, noted in the comments, not a hierarchy (see the file header).
@@ -192,7 +191,7 @@ module soc #(
 
     picorv32 #(
         .PROGADDR_RESET   (PROGADDR_RESET_L),  /* boot ROM; the bootloader jumps to the app's .boot at 0x0800_1000 */
-        .PROGADDR_IRQ     (PROGADDR_IRQ_L),    /* .itcm in BRAM; must match fw/device/picorv_soc/linker/picorv_soc.ld */
+        .PROGADDR_IRQ     (PROGADDR_IRQ_L),    /* .itcm in BRAM; must match fw/sdk/picorv_soc/linker/picorv_soc.ld */
         .STACKADDR        (STACKADDR_L),       /* top of BRAM; Reset_Handler sets sp too */
         .BARREL_SHIFTER   (1),
         .COMPRESSED_ISA   (0),
@@ -333,7 +332,7 @@ module soc #(
      * base+window must not run past the 4 MB device -- both are exactly the
      * conditions that make "+" and "|" interchangeable just below. Elaborated
      * once, so a hand-edited default here is caught even before check-flash
-     * (fw/Makefile) gets a chance to cross-check it against everything else. */
+     * (fw/CMakeLists.txt) gets a chance to cross-check it against everything else. */
     initial begin
         if (FLASH_PHYS_BASE[20:0] != 21'b0)
             $error("soc: FLASH_PHYS_BASE (0x%08h) is not 2MB-aligned", FLASH_PHYS_BASE);

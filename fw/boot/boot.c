@@ -51,12 +51,12 @@
  * +2 MB bias to a physical flash address is the same one rtl/soc.v's
  * FLASH_PHYS_BASE parameter applies to the memory-mapped window.
  *
- * FLASH_PHYS_BASE is normally supplied by fw/Makefile (BOOT_DEFS, derived
- * from FLASH_OFFSET) so this file restates nothing; the literal below is
- * only a fallback for a standalone "make -C fw" with no -D at all, mirroring
- * how BOOT_WAIT_CYCLES/FRAME_IDLE_CYCLES above are handled. "make -C fw
- * check-flash" cross-checks the real value against rtl/soc.v, scripts/mcs.tcl
- * and the linker script. */
+ * FLASH_PHYS_BASE is normally supplied by fw/CMakeLists.txt (BOOT_DEFS,
+ * derived from FLASH_OFFSET) so this file restates nothing; the literal below
+ * is only a fallback for a standalone "cmake -S fw -B build/fw" with no -D at
+ * all, mirroring how BOOT_WAIT_CYCLES/FRAME_IDLE_CYCLES above are handled.
+ * "cmake --build build/fw --target check-flash" cross-checks the real value
+ * against rtl/soc.v, scripts/mcs.tcl and the linker script. */
 #ifndef FLASH_PHYS_BASE
 #define FLASH_PHYS_BASE  0x00200000u
 #endif

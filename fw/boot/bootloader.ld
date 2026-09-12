@@ -1,6 +1,6 @@
 /* UART in-system-programmer bootloader, baked into the bitstream as an
  * initialised boot ROM (rtl/bootrom.v, BOOTROM_INIT <- this build's
- * bootloader.hex). See fw/device/picorv_soc/linker/picorv_soc.ld for the
+ * bootloader.hex). See fw/sdk/picorv_soc/linker/picorv_soc.ld for the
  * app's linker script; this one is deliberately much simpler -- no IRQ
  * vector table (the bootloader never unmasks IRQs), no flash window (all
  * flash access is bitbanged through SPIMEM->CFG, never the memory-mapped

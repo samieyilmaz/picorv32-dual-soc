@@ -1,7 +1,7 @@
-/* Device header for the PicoRV32 SoC in rtl/soc.v -- the counterpart of a
- * CMSIS <device>.h, and the one header a program includes. Mirrors the
- * memory map decoded in rtl/soc.v; "make -C fw check-map" verifies that
- * mechanically on every firmware build, with rtl/soc.v as the authority.
+/* Device header for the PicoRV32 SoC in rtl/soc.v -- the one header a
+ * program includes. Mirrors the memory map decoded in rtl/soc.v; "cmake
+ * --build build/fw --target check-map" verifies that mechanically on every
+ * firmware build, with rtl/soc.v as the authority.
  */
 
 #ifndef PICORV_SOC_H
@@ -157,7 +157,7 @@ typedef struct {
 #define SPIMEM_CFG_DI1  (1u << 1)   /* MISO: bit 1 of the live io_di readback */
 
 /* CPU address of the app image's Reset_Handler (the .boot pin in
- * fw/device/picorv_soc/linker/picorv_soc.ld, inside the flash window).
+ * fw/sdk/picorv_soc/linker/picorv_soc.ld, inside the flash window).
  * The bootloader (fw/boot/boot.c) jumps here after a successful 'G' or
  * an unsynced timeout. Not the CPU's reset vector -- that is BOOTROM_BASE,
  * the boot ROM. check-irq ties this to firmware.elf's Reset_Handler. */

@@ -3,11 +3,11 @@
  * assembly entry stub).
  *
  * PicoRV32 has a single hardware vector (PROGADDR_IRQ): on an interrupt the
- * core jumps to one fixed address, so the per-source dispatch that an ARM
- * NVIC does in hardware is done here in software, through a table of
- * handler pointers.
+ * core jumps to one fixed address, so the per-source dispatch a hardware
+ * interrupt controller would otherwise do is done here in software, through
+ * a table of handler pointers.
  *
- * Handlers are bound CMSIS-style: every table entry names a weak
+ * Handlers are bound by name: every table entry names a weak
  * <Name>_IRQHandler aliased to a default, and a program overrides one just
  * by defining a function of that name. IRQ_SetVector() rebinds at runtime.
  * The aliases must live in this file: an alias has to name a symbol defined

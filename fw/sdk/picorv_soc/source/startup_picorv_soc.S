@@ -1,6 +1,5 @@
-/* Startup code for the PicoRV32 SoC -- the counterpart of a CMSIS
- * startup_<device>.S. Two entry points, both fixed by rtl/soc.v parameters
- * and pinned by picorv_soc.ld:
+/* Startup code for the PicoRV32 SoC. Two entry points, both fixed by
+ * rtl/soc.v parameters and pinned by picorv_soc.ld:
  *
  *   Reset_Handler  APP_ENTRY_ADDR = 0x08001000   .boot, XIP from flash
  *   _irq_stub      PROGADDR_IRQ   = 0x20000080   .itcm.entry, BRAM

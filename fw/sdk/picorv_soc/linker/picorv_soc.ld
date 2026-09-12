@@ -43,8 +43,9 @@
  * The FLASH origin below is a CPU address. rtl/soc.v biases the flash window
  * by +2MB (its FLASH_PHYS_BASE parameter), so CPU 0x08000000 reads physical
  * flash offset 0x00200000 -- which is where scripts/mcs.tcl places the
- * payload, above the FPGA bitstream. "make -C fw check-flash" cross-checks
- * this FLASH origin against rtl/soc.v's FLASH_BASE localparam (and the rest
+ * payload, above the FPGA bitstream. "cmake --build build/fw --target
+ * check-flash" cross-checks this FLASH origin against rtl/soc.v's FLASH_BASE
+ * localparam (and the rest
  * of the +2MB bias's copies) mechanically, rather than by this comment alone.
  */
 

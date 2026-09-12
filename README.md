@@ -69,8 +69,9 @@ uses — that keeps an out-of-bounds access falling into the unmapped
 catch-all (acked, reads as zero) instead of silently aliasing back into
 real memory.
 
-The firmware side of this table (`fw/device/picorv_soc/include/picorv_soc.h`)
-is checked against it on every firmware build: `make -C fw check-map` greps
+The firmware side of this table (`fw/sdk/picorv_soc/include/picorv_soc.h`)
+is checked against it on every firmware build: `cmake --build build/fw
+--target check-map` greps
 each base out of `rtl/soc.v`'s decode table and fails the build if the header's
 macro disagrees. `check-irq` and `check-flash` (below) cover the vectors and
 the flash bias the same way; `rtl/soc.v` additionally asserts at elaboration
@@ -102,11 +103,11 @@ in `soc.v` as `BUSFAULT` (`0xE000ED00`), closes that gap: it sits beside
 anywhere in the map, not just the guard band — recording the address and
 whether it was a write and/or an instruction fetch, then raising IRQ 5.
 `unmapped_sel` itself is unchanged (still acks immediately, still reads zero);
-the recorder only observes it. "First" matters the same way ARM's
-`BFAR`/`BFARVALID` do: a second stray access before the first is serviced only
-sets an overflow bit and leaves the original address alone, because the first
-one is the one with diagnostic value. See "Bus fault recorder" below for the
-register layout, and `fw/device/picorv_soc/source/irq_picorv_soc.c`'s
+the recorder only observes it. "First" matters because a second stray access
+before the first is serviced only sets an overflow bit and leaves the
+original address alone -- the first one is the one with diagnostic value.
+See "Bus fault recorder" below for the register layout, and
+`fw/sdk/picorv_soc/source/irq_picorv_soc.c`'s
 `Fault_Handler` for how a program reports it (address, read/write/fetch, and
 the overflow flag) over UART before parking.
 
@@ -126,20 +127,20 @@ LED register of its own.
 The flash device is 4 MB, so the CPU address `0x08000000` cannot be a flash
 *offset* — it is a **CPU address**, and the decoder biases the window by +2 MB
 to physical flash `0x200000`. That places the payload just above the FPGA
-bitstream while `fw/device/picorv_soc/linker/picorv_soc.ld` keeps a clean
+bitstream while `fw/sdk/picorv_soc/linker/picorv_soc.ld` keeps a clean
 `0x08000000` origin.
 
 **Several places hold that 2 MB offset, or a value locked to it, and must
 agree:** the `FLASH_PHYS_BASE` parameter in `rtl/soc.v` (named now, not the
 bare bit-concatenation it used to be), `FLASH_OFFSET` in both the top
-`Makefile` and `fw/Makefile` (the former passes it to the latter, and to
+`Makefile` and `fw/CMakeLists.txt` (the former passes it to the latter, and to
 `scripts/mcs.tcl`'s default `offset`), `FLASH_PHYS_BASE` in `fw/boot/boot.c`
-(the bootloader's app-region base — derived from `fw/Makefile`'s
+(the bootloader's app-region base — derived from `fw/CMakeLists.txt`'s
 `FLASH_OFFSET` via a `-D`, not restated as a literal), and the CPU-side pair
 `FLASH_BASE` in `rtl/soc.v` / `FLASH` in
-`fw/device/picorv_soc/linker/picorv_soc.ld`, which must equal each other.
-These no longer have to be trusted to "move together" by eye: `make -C fw
-check-flash` — wired into the firmware build's `all` target next to
+`fw/sdk/picorv_soc/linker/picorv_soc.ld`, which must equal each other.
+These no longer have to be trusted to "move together" by eye: the firmware
+build's `check` target — wired into it next to
 `check-irq` — greps every one of them out of its source file and fails the
 build with the exact values on both sides the moment two disagree.
 `rtl/soc.v` also asserts at elaboration time that its own `FLASH_PHYS_BASE`
@@ -235,10 +236,10 @@ every other peripheral: a 16-byte exact-size window at the top of the map:
 
 `irq` is `|PEND`, same as `gpio_in`. **First fault wins:** while bit 0 is set,
 a further fault only sets the overflow bit and leaves `ADDR`/`INFO` alone —
-the ARM `BFAR`/`BFARVALID` pattern, because the first stray access is the one
-worth knowing about, not whichever one happened to land last. Set-wins-over-
-clear applies here exactly as it does to `gpio_in`'s `PEND`: a fault landing
-the same cycle software writes the W1C clear is not lost.
+the first stray access is the one worth knowing about, not whichever one
+happened to land last. Set-wins-over-clear applies here exactly as it does to
+`gpio_in`'s `PEND`: a fault landing the same cycle software writes the W1C
+clear is not lost.
 
 The one thing this block depends on that `gpio_in` does not: its `fault`
 input must be asserted for **exactly one clock per faulting transaction**, or
@@ -251,7 +252,7 @@ consequence directly: a single fault leaves the overflow bit clear.
 
 `BUSFAULT->PEND` is sticky across the bootloader-to-app jump and is
 deliberately **not** cleared by `SystemInit()` — see the comment there
-(`fw/device/picorv_soc/source/system_picorv_soc.c`): a fault the boot ROM
+(`fw/sdk/picorv_soc/source/system_picorv_soc.c`): a fault the boot ROM
 caused is real information an app should see, not something to paper over.
 `make simisp` confirms the bootloader itself causes zero unmapped accesses,
 so this never fires in practice.
@@ -308,9 +309,7 @@ were needed to make line fills cheap.
 ## Build
 
 ```
-make project    # (re)populate the Vivado GUI project vivado/picorv.xpr
-make gui        # open that project in the Vivado IDE
-make firmware   # RISC-V payload (APP=<name> selects fw/apps/<name>, default blink)
+make firmware   # RISC-V payload (APP=<name> selects fw/examples/<name>, default blink)
                 #                         -> build/fw/firmware.{elf,bin,hex,dis}
 make bootloader # boot ROM image          -> build/fw/bootloader.{elf,bin,hex,dis}
 make sim        # functional test in xsim (boot ROM -> app)
@@ -324,9 +323,10 @@ make isp        # rewrite just the app over UART (PORT=/dev/ttyUSB1)
 ```
 
 Requires Vivado and the RISC-V GCC bundled with it; override `VIVADO_DIR` (top
-`Makefile`) and `TOOLCHAIN` (`fw/Makefile`) if yours live elsewhere.
+`Makefile`) and `TOOLCHAIN_DIR` (`fw/sdk/picorv-sdk-toolchain.cmake`) if yours
+live elsewhere.
 
-`APP` picks which `fw/apps/<name>/` program becomes `firmware.elf` (default
+`APP` picks which `fw/examples/<name>/` program becomes `firmware.elf` (default
 `blink`); it's a normal make variable, passed straight through by `firmware`,
 so e.g. `make mcs program APP=switches` flashes the switches demo without
 touching either Makefile. `make simgpio` mirrors `make simcache` (below): a
@@ -335,42 +335,9 @@ directly, independent of the full SoC and of any firmware build. `make
 simbusfault` is the same pattern again, for `rtl/busfault.v`
 (`sim/tb_busfault.v`).
 
-**Every generated file lands in `build/` or `vivado/`; the repository root and
-the source directories stay clean.** `make clean` removes the firmware and
-simulation output; `make distclean` removes both directories entirely.
-
-**Nothing under `vivado/` is tracked** -- `scripts/project.tcl` generates the
-whole IDE project, so a fresh clone has no `vivado/` directory at all. To use
-the IDE, build it first:
-
-```
-make gui        # creates vivado/picorv.xpr if needed, then opens the IDE
-```
-
-Use `make gui` rather than launching Vivado by hand: it runs the IDE from inside
-`vivado/`, so Vivado's `.Xil` scratch directory lands there instead of in the
-repository root.
-
-The project reads the same `rtl/`, `sim/` and `xdc/` files that
-`scripts/build.tcl` does, so the GUI and headless flows cannot drift apart.
-Edit the file lists in `scripts/project.tcl`, not the IDE's Sources pane:
-`make project` clears and re-adds every fileset, so changes made in the GUI are
-discarded on the next run. The project lives in `vivado/` rather than the root
-because Vivado always creates
-`<project_dir>/<name>.{cache,hw,runs,sim,ip_user_files}` beside the `.xpr` and
-offers no way to relocate them.
-
-The headless flow (`firmware`, `sim`, `bit`, `mcs`, `program`) never touches the
-`.xpr` and works without it.
-
-**Run `make sim` once before simulating in the GUI.** The IDE does not run the
-RISC-V toolchain, and the IDE's simulation reads `build/fw/firmware_sim.hex`
-(the shrunken sim build, not the one `make firmware` produces). If that file is
-missing the flash model returns zeros and the simulation *runs but fails* --
-the CPU traps on the first (all-zero, illegal) instruction fetch from the
-flash window -- rather than reporting a missing file. Note also that the IDE writes its bitstream to
-`vivado/picorv.runs/impl_1/top.bit`, which `make mcs` does **not** read; it uses
-`build/top.bit`. Copy it across if you build in the GUI and then want an `.mcs`.
+**Every generated file lands in `build/`; the repository root and the source
+directories stay clean.** `make clean` removes the firmware and simulation
+output; `make distclean` removes it entirely.
 
 ### Programming the flash
 
@@ -384,7 +351,7 @@ to trigger the same reconfiguration without touching the board).
 After the bootloader's 2 s window the LEDs walk a single bit across LD0-LD15,
 one step per 20 ms timer interrupt.
 
-With `APP=switches` (`fw/apps/switches/main.c`) the board instead mirrors
+With `APP=switches` (`fw/examples/switches/main.c`) the board instead mirrors
 the 16 slide switches onto LD0-LD15 live. btnU inverts the LED pattern on
 press, btnD inverts it back on release, and btnL inverts it only while held
 down. btnR is deliberately left un-interrupted (`CFG` = `GPIOIN_EDGE_NONE`):
@@ -618,7 +585,6 @@ that boot-to-BRAM didn't have:
 ## Layout
 
 ```
-vivado/            IDE project, generated by "make project" (untracked)
 build/             ALL generated output: firmware, simulation, bitstream, mcs
 rtl/top.v        MMCME2_BASE, reset, STARTUPE2, QSPI IOBUFs, pin ports
 rtl/soc.v        CPU + address decode + peripherals
@@ -635,37 +601,37 @@ sim/tb_gpio_in.v standalone gpio_in unit testbench (make simgpio)
 sim/tb_busfault.v standalone busfault unit testbench (make simbusfault)
 sim/spiflash_rw.v  writable single-lane flash model (erase/program)
 sim/tb_isp.v     end-to-end UART programming testbench (make simisp)
-fw/device/core/core_picorv32.h
+fw/sdk/core/core_picorv32.h
                  CPU layer: custom IRQ instructions, IRQ_EnableIRQ,
                  IRQ_SetVector, Timer_Config, __RAMFUNC
-fw/device/picorv_soc/include/picorv_soc.h
+fw/sdk/picorv_soc/include/picorv_soc.h
                  device header: IRQn_Type, UART/GPIO/SPIMEM registers
-fw/device/picorv_soc/source/startup_picorv_soc.S
+fw/sdk/picorv_soc/source/startup_picorv_soc.S
                  Reset_Handler (header + .data copy, .bss zero, SystemInit,
                  main) and the IRQ entry stub at PROGADDR_IRQ
-fw/device/picorv_soc/source/irq_picorv_soc.c
+fw/sdk/picorv_soc/source/irq_picorv_soc.c
                  vector table, weak *_IRQHandler defaults, dispatcher
-fw/device/picorv_soc/source/system_picorv_soc.c
+fw/sdk/picorv_soc/source/system_picorv_soc.c
                  SystemInit, SystemCoreClock
-fw/device/picorv_soc/linker/picorv_soc.ld
+fw/sdk/picorv_soc/linker/picorv_soc.ld
                  IRQ header in BRAM, .boot at APP_ENTRY_ADDR, XIP
                  .text/.rodata, .data AT> FLASH (copied), IRQ stack
-fw/drivers/uart.[ch]  UART output helpers
-fw/drivers/gpio_in.h  header-only driver for the SWITCH/BUTTON blocks
+fw/sdk/drivers/uart.[ch]  UART output helpers
+fw/sdk/drivers/gpio_in.h  header-only driver for the SWITCH/BUTTON blocks
 fw/boot/         ISP bootloader (boot ROM): startup, bitbang SPI flash
                  driver, UART protocol, own linker script
-fw/apps/blink/   default program: timer-IRQ LED walk
-fw/apps/switches/  switch->LED mirror + button demo (make mcs program APP=switches)
+fw/examples/blink/     default program: timer-IRQ LED walk
+fw/examples/switches/  switch->LED mirror + button demo (make mcs program APP=switches)
 xdc/basys3.xdc   pins + configuration properties
 scripts/*.tcl    project, build, cfgmem, program
 scripts/isp.py   PC upload tool for the bootloader (make isp)
 ```
 
-**Adding a program.** Create `fw/apps/<name>/` and include `picorv_soc.h`
-(and `uart.h`/`gpio_in.h` if needed) -- every directory under `apps/` is
-discovered automatically and built as `$(OBJDIR)/<name>.elf`, so no
-`fw/Makefile` line is needed; `APP=<name>` (default `blink`) then picks which
-one becomes `firmware.elf`. Interrupts bind the CMSIS way: define
+**Adding a program.** Create `fw/examples/<name>/` and include `picorv_soc.h`
+(and `uart.h`/`gpio_in.h` if needed) -- every directory under `examples/` is
+discovered automatically and built as `app_<name>`, so no
+`fw/CMakeLists.txt` line is needed; `APP=<name>` (default `blink`) then picks which
+one becomes `firmware.elf`. Interrupts bind by name: define
 `Timer_IRQHandler` (or `Ebreak_IRQHandler`, `BusError_IRQHandler`,
 `Switch_IRQHandler`, `Button_IRQHandler`, `BusFault_IRQHandler`,
 `IRQ6_IRQHandler`..`IRQ31_IRQHandler`)
@@ -710,11 +676,13 @@ entry under that name -- it is folded into `mx25l3273f-spi-x1_x2_x4` as a
 revisions shipped a Spansion S25FL032P. Check the marking on the chip rather
 than assuming either.
 
-**The bootloader's UART divider is a build flag, not a default.** `fw/Makefile`
+**The bootloader's UART divider is a build flag, not a default.**
+`fw/CMakeLists.txt`
 passes `-DUART_DIV_VAL=48u` (1 Mbaud) to the bootloader build. Without it
-`drivers/uart.h` falls back to its 115200 divider, so the board listens at a
-rate `scripts/isp.py` never uses and sync times out with no other symptom --
+`fw/sdk/drivers/uart.h` falls back to its 115200 divider, so the board
+listens at a rate `scripts/isp.py` never uses and sync times out with no
+other symptom --
 the bootloader is running fine, just deaf. Simulation cannot catch this:
 `bootloader_sim` sets its own divider. The bootloader objects therefore depend
-on `fw/Makefile` itself, because a changed `-D` alone leaves the old object in
+on `fw/CMakeLists.txt` itself, because a changed `-D` alone leaves the old object in
 place -- which is exactly how this survived a rebuild once.

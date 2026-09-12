@@ -1,5 +1,5 @@
-/* System configuration for the PicoRV32 SoC -- the counterpart of a CMSIS
- * system_<device>.c.
+/* System configuration for the PicoRV32 SoC: SystemCoreClock and the
+ * default (weak, empty) SystemInit().
  */
 
 #include "picorv_soc.h"

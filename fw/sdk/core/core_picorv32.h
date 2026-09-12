@@ -1,8 +1,8 @@
-/* Core access layer for the PicoRV32 CPU -- the counterpart of a CMSIS
- * core_cmX.h. It knows the core (its custom IRQ instructions, the 32-line
- * IRQ mask, the built-in one-shot timer) but nothing about the SoC around
- * it. Do not include it directly: include the device header (picorv_soc.h),
- * which defines IRQn_Type first and then pulls this in.
+/* Core access layer for the PicoRV32 CPU. It knows the core (its custom IRQ
+ * instructions, the 32-line IRQ mask, the built-in one-shot timer) but
+ * nothing about the SoC around it. Do not include it directly: include the
+ * device header (picorv_soc.h), which defines IRQn_Type first and then
+ * pulls this in.
  *
  * The custom instructions (getq, setq, retirq, maskirq, waitirq, timer) all
  * live in the CUSTOM0 opcode (0x0b) with funct3 = 0; the funct7 field
@@ -89,7 +89,7 @@ static inline uint32_t __picorv32_getq0(void)
  * where a cold cache-line fill costs ~500 clocks. */
 #define __RAMFUNC __attribute__((section(".itcm"), noinline))
 
-/* ---- interrupt control (NVIC-style) -------------------------------------- */
+/* ---- interrupt control ----------------------------------------------- */
 
 typedef void (*IRQHandler_t)(void);
 
@@ -141,12 +141,11 @@ static inline IRQn_Type IRQ_GetActive(void)
     return (IRQn_Type)__irq_active;
 }
 
-/* ---- built-in timer (SysTick-style) -------------------------------------- */
+/* ---- built-in timer ---------------------------------------------------- */
 
-/* Raise Timer_IRQn after `cycles` clock cycles. Unlike SysTick this is a
- * ONE-SHOT countdown (rtl/vendor/picorv32.v:1917-1919): the handler must
- * call it again to get a periodic tick. Returns the count that was still
- * remaining. */
+/* Raise Timer_IRQn after `cycles` clock cycles. This is a ONE-SHOT countdown
+ * (rtl/vendor/picorv32.v:1917-1919): the handler must call it again to get a
+ * periodic tick. Returns the count that was still remaining. */
 static inline uint32_t Timer_Config(uint32_t cycles)
 {
     return __picorv32_timer(cycles);

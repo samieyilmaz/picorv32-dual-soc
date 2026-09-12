@@ -4,10 +4,10 @@
  * strobes this block, which latches the first one and raises an interrupt.
  * Register map and rationale: README.md, "Bus fault recorder".
  *
- * First-fault-wins, the ARM BFAR/BFARVALID pattern: the address with
- * diagnostic value is the FIRST stray access, not whatever happened to
- * arrive last, so a second fault that lands while PEND[0] is still set only
- * bumps the PEND[1] overflow bit and leaves ADDR/INFO untouched.
+ * First-fault-wins: the address with diagnostic value is the FIRST stray
+ * access, not whatever happened to arrive last, so a second fault that lands
+ * while PEND[0] is still set only bumps the PEND[1] overflow bit and leaves
+ * ADDR/INFO untouched.
  *
  * `fault` is a bus-timing contract, not something this module verifies
  * itself: the caller (soc.v) must present it high for exactly one clock per

@@ -40,7 +40,7 @@ module tb_isp #(
 ) ();
 
     localparam integer CLK_PERIOD = 20;                 /* 50 MHz */
-    localparam integer UART_DIV   = 48;                 /* must match bootloader_sim in fw/Makefile */
+    localparam integer UART_DIV   = 48;                 /* must match bootloader_sim in fw/CMakeLists.txt */
     localparam integer BIT_NS     = (UART_DIV + 2) * CLK_PERIOD;   /* 1000 ns/bit */
 
     localparam integer BOOT_WAIT_CYCLES     = 50000;    /* bootloader_sim SIM_DEFS */
