@@ -34,15 +34,20 @@ set rtl_files [list \
     $root/rtl/vendor/spimemio.v   \
     $root/rtl/vendor/simpleuart.v \
     $root/rtl/bram.v              \
+    $root/rtl/bootrom.v           \
     $root/rtl/flash_cache.v       \
     $root/rtl/gpio_in.v           \
+    $root/rtl/busfault.v          \
     $root/rtl/soc.v               \
     $root/rtl/top.v               ]
 
 set sim_files [list \
     $root/sim/vendor/spiflash.v \
+    $root/sim/spiflash_rw.v     \
     $root/sim/tb_soc.v          \
-    $root/sim/tb_gpio_in.v      ]
+    $root/sim/tb_gpio_in.v      \
+    $root/sim/tb_busfault.v     \
+    $root/sim/tb_isp.v          ]
 
 set xdc_files [list $root/xdc/basys3.xdc]
 
@@ -76,10 +81,24 @@ add_files -fileset sim_1     -norecurse $sim_files
 set_property top top    [get_filesets sources_1]
 set_property top tb_soc [get_filesets sim_1]
 
-# The flash model takes its image through a plusarg. Relative to xsim's run
-# directory (vivado/picorv.sim/sim_1/behav/xsim) so the .xpr stays portable --
-# that is five levels below the repo root. Run "make sim" first; the GUI does
-# not build the firmware, and a wrong path here fails silently as an empty flash.
+# BOOTROM_INIT is a string generic -- Vivado infers the string type from a
+# plain NAME=value, so no embedded quotes belong here; a literal quote
+# character would land inside the path and break $readmemh.
+#
+# sources_1 (synth_1) builds the real hardware image; relative to the
+# synth_1 run directory (vivado/picorv.runs/synth_1), three levels below the
+# repo root.
+set_property generic {BOOTROM_INIT=../../../build/fw/bootloader.hex} \
+             [get_filesets sources_1]
+
+# The flash model takes its image through a plusarg, and sim_1 takes the
+# shrunken sim bootloader through this same generic. Both are relative to
+# xsim's run directory (vivado/picorv.sim/sim_1/behav/xsim) so the .xpr stays
+# portable -- that is five levels below the repo root. Run "make sim" first;
+# the GUI does not build the firmware, and a wrong path here fails silently
+# as an empty flash/ROM.
+set_property generic {BOOTROM_INIT=../../../../../build/fw/bootloader_sim.hex} \
+             [get_filesets sim_1]
 set_property -name {xsim.simulate.xsim.more_options} \
              -value {-testplusarg firmware=../../../../../build/fw/firmware_sim.hex} \
              -objects [get_filesets sim_1]

@@ -8,7 +8,9 @@
 
 `default_nettype none
 
-module top (
+module top #(
+    parameter BOOTROM_INIT = ""         /* rtl/bootrom.v $readmemh image */
+) (
     input  wire        clk100,          /* W5, 100 MHz oscillator */
     input  wire        btnC,            /* U18, reset */
 
@@ -93,7 +95,9 @@ module top (
     wire flash_io0_do, flash_io1_do, flash_io2_do, flash_io3_do;
     wire flash_io0_di, flash_io1_di, flash_io2_di, flash_io3_di;
 
-    soc soc_i (
+    soc #(
+        .BOOTROM_INIT (BOOTROM_INIT)
+    ) soc_i (
         .clk    (clk),
         .resetn (resetn),
         .trap   (trap),

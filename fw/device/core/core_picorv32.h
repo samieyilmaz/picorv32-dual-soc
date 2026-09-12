@@ -54,6 +54,23 @@ static inline uint32_t __picorv32_waitirq(void)
     return pending;
 }
 
+/* rd = cycle counter. This is the plain (non-custom) RISC-V "rdcycle"
+ * pseudo-instruction -- csrrs rd, 0xC00, x0 -- which plain rv32i binutils
+ * has no mnemonic for either, since picorv32 implements no standard CSRs
+ * except this one counter (ENABLE_COUNTERS=1, rtl/vendor/picorv32.v:1079):
+ * opcode SYSTEM (0x73), funct3 CSRRS (2), rs1 = x0, csr = 0xC00. The CSR
+ * address rides in the .insn i immediate field, which packs it as a signed
+ * 12-bit value -- 0xC00 two's-complement is -1024, not 0xC00 itself. Used
+ * by fw/boot/boot.c for the host wait window and its timeouts; not needed
+ * anywhere else, hence no assembler-macro counterpart. */
+static inline uint32_t __picorv32_rdcycle(void)
+{
+    uint32_t cyc;
+    __asm__ volatile (".insn i 0x73, 2, %0, x0, -1024"
+                      : "=r"(cyc));
+    return cyc;
+}
+
 /* rd = q0 -- the interrupted PC, i.e. the IRQ return address.  Only
  * meaningful inside an interrupt handler. */
 static inline uint32_t __picorv32_getq0(void)

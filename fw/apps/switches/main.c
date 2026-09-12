@@ -82,6 +82,7 @@ int main(void)
 
     IRQ_EnableIRQ(Switch_IRQn);
     IRQ_EnableIRQ(Button_IRQn);
+    IRQ_EnableIRQ(BusFault_IRQn);
 
     /* btnR has no IRQ: poll DATA and only touch the LEDs -- and only
      * take the IRQ-masked section below -- when its state actually

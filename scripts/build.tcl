@@ -12,14 +12,25 @@ read_verilog [list \
     $root/rtl/vendor/spimemio.v   \
     $root/rtl/vendor/simpleuart.v \
     $root/rtl/bram.v              \
+    $root/rtl/bootrom.v           \
     $root/rtl/flash_cache.v       \
     $root/rtl/gpio_in.v           \
+    $root/rtl/busfault.v          \
     $root/rtl/soc.v               \
     $root/rtl/top.v               ]
 
 read_xdc $root/xdc/basys3.xdc
 
-synth_design -top top -part $part
+# BOOTROM_INIT is a string generic -- Vivado infers the string type on its own
+# from a plain NAME=value; adding literal quote characters around the path
+# here would put them IN the string and break $readmemh in synthesis.
+set bootrom_hex $outdir/fw/bootloader.hex
+if {![file exists $bootrom_hex]} {
+    puts "ERROR: $bootrom_hex not found -- run 'make bootloader' first"
+    exit 1
+}
+
+synth_design -top top -part $part -generic BOOTROM_INIT=$bootrom_hex
 write_checkpoint -force $outdir/post_synth.dcp
 report_utilization -file $outdir/utilization_synth.rpt
 

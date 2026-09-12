@@ -1,7 +1,9 @@
 # Pack the bitstream and the firmware payload into a single flash image.
 #
-# The payload offset MUST match the +2MB bias in rtl/soc.v and the FLASH origin
-# in fw/device/picorv_soc/linker/picorv_soc.ld. Override with: vivado -mode batch -source scripts/mcs.tcl -tclargs <offset>
+# The payload offset MUST match the +2MB bias in rtl/soc.v (FLASH_PHYS_BASE)
+# and the FLASH origin in fw/device/picorv_soc/linker/picorv_soc.ld --
+# "make -C fw check-flash" enforces this mechanically, rather than leaving it
+# to this comment. Override with: vivado -mode batch -source scripts/mcs.tcl -tclargs <offset>
 
 set root   [file normalize [file join [file dirname [info script]] ..]]
 set outdir $root/build

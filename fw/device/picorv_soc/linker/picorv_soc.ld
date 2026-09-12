@@ -1,11 +1,15 @@
 /* PicoRV32 QSPI execute-in-place, Digilent Basys 3
  *
- * Memory map (addresses must match rtl/soc.v):
+ * Memory map (addresses must match rtl/soc.v) -- see the header comment
+ * in rtl/soc.v for the full table and its rationale.
  *
- *   BRAM 0x00000000 .. 0x00000FFF: 4 KB interrupt header, shadowed.
- *     .isr_vector  VMA 0x00000000 -- 32-word jump table the dispatcher
+ *   Nothing at all is decoded below the flash window in rtl/soc.v, so the
+ *   bottom 128 MB (0x00000000 .. 0x07FFFFFF) is a NULL guard band.
+ *
+ *   BRAM 0x20000000 .. 0x20000FFF: 4 KB interrupt header, shadowed.
+ *     .isr_vector  VMA 0x20000000 -- 32-word jump table the dispatcher
  *                  vectors through (_sivt/_eivt bound it).
- *     .itcm        VMA 0x00000080 == PROGADDR_IRQ -- IRQ entry stub
+ *     .itcm        VMA 0x20000080 == PROGADDR_IRQ -- IRQ entry stub
  *                  (.itcm.entry, placed first) plus __RAMFUNC code that
  *                  must run from BRAM while the flash pipeline drains.
  *     Both have their VMA in BRAM (so the CPU enters them directly) but
@@ -14,17 +18,21 @@
  *     stub into BRAM with one loop before enabling IRQs.
  *
  *   .data/.bss are copied/zeroed into BRAM above the header (.data pinned
- *     at 0x00001000). A dedicated 1 KB IRQ stack is reserved at the end of
+ *     at 0x20001000). A dedicated 1 KB IRQ stack is reserved at the end of
  *     .bss, beyond _ebss so Reset_Handler's zero loop skips it; the asm
  *     stub loads _irq_stack_top into sp.
  *
- *   FLASH 0x00401000 == PROGADDR_RESET: .boot pinned here, then .text and
+ *   FLASH 0x08001000 == APP_ENTRY_ADDR: .boot pinned here, then .text and
  *     .rodata execute in place (VMA == LMA) through the read-only cache --
  *     flash is never copied for code except the shadowed header. .data is
  *     copied down into BRAM (VMA in BRAM, LMA in flash via AT>), .bss is
  *     zeroed there. .itcm must precede .boot/.text in SECTIONS so the
  *     flash region allocator emits the shadow header image first, ahead
  *     of the XIP code.
+ *
+ *     Note this is the APP's entry, not the CPU's reset vector: since the
+ *     boot ROM landed, PROGADDR_RESET points at 0x1FFF0000 (fw/boot/
+ *     bootloader.ld) and the bootloader jumps here.
  *
  * KEEP() is load-bearing for .isr_vector/.itcm/.boot: the firmware links
  * with -ffunction-sections/--gc-sections and the CPU reaches the reset
@@ -33,8 +41,11 @@
  * garbage.
  *
  * The FLASH origin below is a CPU address. rtl/soc.v biases the flash window
- * by +2MB, so CPU 0x00400000 reads physical flash offset 0x00200000 -- which
- * is where scripts/mcs.tcl places the payload, above the FPGA bitstream.
+ * by +2MB (its FLASH_PHYS_BASE parameter), so CPU 0x08000000 reads physical
+ * flash offset 0x00200000 -- which is where scripts/mcs.tcl places the
+ * payload, above the FPGA bitstream. "make -C fw check-flash" cross-checks
+ * this FLASH origin against rtl/soc.v's FLASH_BASE localparam (and the rest
+ * of the +2MB bias's copies) mechanically, rather than by this comment alone.
  */
 
 OUTPUT_ARCH("riscv")
@@ -42,17 +53,17 @@ ENTRY(Reset_Handler)
 
 MEMORY
 {
-  BRAM  (rw) : ORIGIN = 0x00000000, LENGTH = 64K
-  FLASH (rx) : ORIGIN = 0x00400000, LENGTH = 2M
+  BRAM  (rw) : ORIGIN = 0x20000000, LENGTH = 64K
+  FLASH (rx) : ORIGIN = 0x08000000, LENGTH = 2M
 }
 
 _stack_top = ORIGIN(BRAM) + LENGTH(BRAM);
 
 SECTIONS
 {
-  /* Interrupt vector table: exactly 32 words at BRAM 0, shadowed into
-   * flash at _ivt_load_start. */
-  .isr_vector 0x00000000 : ALIGN(4)
+  /* Interrupt vector table: exactly 32 words at the BRAM base, shadowed
+   * into flash at _ivt_load_start. */
+  .isr_vector 0x20000000 : ALIGN(4)
   {
     _sivt = .;
     KEEP(*(.isr_vector))
@@ -77,8 +88,8 @@ SECTIONS
   _ivt_load_start = LOADADDR(.isr_vector);
 
   /* Reset handler: runs from flash, so VMA == LMA, pinned at
-   * PROGADDR_RESET. */
-  .boot 0x00401000 : ALIGN(4)
+   * APP_ENTRY_ADDR. */
+  .boot 0x08001000 : ALIGN(4)
   {
     KEEP(*(.boot))
     KEEP(*(.boot.*))
@@ -101,9 +112,9 @@ SECTIONS
     . = ALIGN(4);
   } > FLASH
 
-  /* Pinned above the 4K header so all of 0x0 .. 0xFFF stays reserved for
-   * .isr_vector + .itcm even when .itcm is small. */
-  .data 0x00001000 : ALIGN(4)
+  /* Pinned above the 4K header so all of 0x20000000 .. 0x20000FFF stays
+   * reserved for .isr_vector + .itcm even when .itcm is small. */
+  .data 0x20001000 : ALIGN(4)
   {
     _sdata = .;
     __global_pointer$ = . + 0x800;
@@ -143,11 +154,11 @@ ASSERT(_ebss  <= ORIGIN(BRAM) + LENGTH(BRAM), "ERROR: .bss overflows BRAM")
 ASSERT((_edata - _sdata) % 4 == 0, "ERROR: .data is not word-sized")
 
 /* Interrupt hard guards: the layout must match rtl/soc.v exactly. */
-ASSERT(_sivt == 0x00000000,           "ERROR: vector table must start at BRAM 0")
+ASSERT(_sivt == 0x20000000,           "ERROR: vector table must start at the BRAM base")
 ASSERT(_eivt - _sivt == 128,          "ERROR: vector table must be exactly 32 words")
-ASSERT(ADDR(.itcm) == 0x00000080,     "ERROR: .itcm VMA != PROGADDR_IRQ in rtl/soc.v")
-ASSERT(_irq_stub == 0x00000080,       "ERROR: _irq_stub is not first in .itcm (PROGADDR_IRQ)")
-ASSERT(LOADADDR(.boot) == 0x00401000, "ERROR: .boot LMA != PROGADDR_RESET in rtl/soc.v")
+ASSERT(ADDR(.itcm) == 0x20000080,     "ERROR: .itcm VMA != PROGADDR_IRQ in rtl/soc.v")
+ASSERT(_irq_stub == 0x20000080,       "ERROR: _irq_stub is not first in .itcm (PROGADDR_IRQ)")
+ASSERT(LOADADDR(.boot) == 0x08001000, "ERROR: .boot LMA != APP_ENTRY_ADDR in picorv_soc.h")
 ASSERT(_eitcm - _sivt <= 0x1000,      "ERROR: .isr_vector + .itcm overflow the 4K header")
 ASSERT(LOADADDR(.itcm) == _ivt_load_start + 128, "ERROR: table+.itcm not contiguous in flash -- Reset_Handler copies both with one loop")
 ASSERT(_irq_stack_top <= _stack_top,  "ERROR: .bss + IRQ stack collide with the main stack")

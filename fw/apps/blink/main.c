@@ -29,6 +29,7 @@ int main(void)
     IRQ_EnableIRQ(Timer_IRQn);
     IRQ_EnableIRQ(Ebreak_IRQn);
     IRQ_EnableIRQ(BusError_IRQn);
+    IRQ_EnableIRQ(BusFault_IRQn);
 
     /* Arm the one-shot: the handler re-arms it every tick. */
     Timer_Config(TICK_CYCLES);

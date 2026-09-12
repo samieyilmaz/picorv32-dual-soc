@@ -1,17 +1,38 @@
 /* Device header for the PicoRV32 SoC in rtl/soc.v -- the counterpart of a
  * CMSIS <device>.h, and the one header a program includes. Mirrors the
- * memory map decoded in rtl/soc.v -- keep the two in sync.
+ * memory map decoded in rtl/soc.v; "make -C fw check-map" verifies that
+ * mechanically on every firmware build, with rtl/soc.v as the authority.
  */
 
 #ifndef PICORV_SOC_H
 #define PICORV_SOC_H
 
-/* Base addresses: unsuffixed so the startup assembly can use them too. */
-#define SPIMEM_BASE   0x02000000
-#define UART_BASE     0x02000004
-#define GPIO_BASE     0x03000000
-#define SWITCH_BASE   0x03000010
-#define BUTTON_BASE   0x03000020
+/* Region bases. Deliberately unsuffixed, and built only out of other
+ * unsuffixed constants, so the startup assembly can use them too:
+ * startup_picorv_soc.S does "li t0, GPIO_BASE", and GNU as does not
+ * understand a C integer suffix. */
+#define FLASH_BASE    0x08000000    /* XIP window; phys 0x200000, biased in rtl/soc.v  */
+#define BOOTROM_BASE  0x1FFF0000    /* boot ROM, PROGADDR_RESET -- the ISP bootloader  */
+#define BRAM_BASE     0x20000000    /* rtl/bram.v: .isr_vector/.itcm, .data/.bss/stack */
+#define PERIPH_BASE   0x40000000
+
+/* Peripherals, spaced 1 KB apart.
+ *
+ * Spacing is not decoding: rtl/soc.v still decodes only the real registers
+ * of each block, so an unimplemented offset inside a 1 KB slot raises
+ * BusFault_IRQn (IRQ 5) rather than reading zero. UART is the standing
+ * example -- only DIV (+0x0) and DATA (+0x4) exist; +0x8 is reserved for a
+ * future STATUS register and is deliberately left undecoded. */
+#define UART_BASE     (PERIPH_BASE + 0x00000000)
+#define GPIO_BASE     (PERIPH_BASE + 0x00020000)   /* LED output register */
+#define SWITCH_BASE   (PERIPH_BASE + 0x00020400)
+#define BUTTON_BASE   (PERIPH_BASE + 0x00020800)
+#define SPIMEM_BASE   (PERIPH_BASE + 0x00023C00)   /* flash controller config */
+
+/* The bus-fault recorder (rtl/busfault.v): an ordinary peripheral on the
+ * same flat bus as everything above, with the three registers of its own
+ * layout below. */
+#define BUSFAULT_BASE 0xE000ED00
 
 #ifndef __ASSEMBLER__
 
@@ -21,15 +42,27 @@
 
 /* Interrupt numbers == bit positions in the core's mask/pending words.
  * 0-2 are core-internal (rtl/vendor/picorv32.v localparams irq_timer,
- * irq_ebreak, irq_buserror); 3-31 are cpu_irq[31:3] in rtl/soc.v. 3 and 4
- * are wired to the gpio_in blocks below; 5-31 are still tied off. */
+ * irq_ebreak, irq_buserror); 3-31 are cpu_irq[31:3] in rtl/soc.v. 3, 4 and 5
+ * are wired to the gpio_in blocks and the bus-fault recorder below; 6-31 are
+ * still tied off. */
 typedef enum {
     Timer_IRQn    = 0,  /* built-in one-shot timer         */
     Ebreak_IRQn   = 1,  /* EBREAK / illegal instruction    */
-    BusError_IRQn = 2,  /* misaligned / bus error          */
+    /* The core's OWN misalign/bus-error fault (CATCH_MISALIGN, picorv32.v
+     * irq_buserror) -- an address the CPU itself refused to present on the
+     * bus, e.g. a misaligned load/store. NOT the same thing as
+     * BusFault_IRQn below: that one is an address the bus accepted and
+     * presented, but which decoded to nowhere. Similar names, different
+     * layers -- do not confuse them when writing a handler. */
+    BusError_IRQn = 2,  /* misaligned / bus error (core-internal)   */
     Switch_IRQn   = 3,  /* SWITCH gpio_in: |PEND            */
     Button_IRQn   = 4,  /* BUTTON gpio_in: |PEND            */
-    IRQ5_IRQn     = 5,
+    /* An access that reached the bus and was NOT claimed by any decoded
+     * peripheral (rtl/busfault.v, rtl/soc.v unmapped_sel) -- e.g. a load,
+     * store or call through a NULL/wild pointer landing in the guard band
+     * below FLASH_BASE, or any other stray address. See BusError_IRQn
+     * above for how this differs from the core's own fault line. */
+    BusFault_IRQn = 5,  /* BUSFAULT recorder: |PEND          */
     IRQ6_IRQn     = 6,
     IRQ7_IRQn     = 7,
     IRQ8_IRQn     = 8,
@@ -60,19 +93,23 @@ typedef enum {
 
 /* Peripheral registers. */
 typedef struct {
-    volatile uint32_t CFG;      /* 0x02000000  quad/DDR/dummy-cycle enable */
+    volatile uint32_t CFG;      /* SPIMEM_BASE  quad/DDR/dummy-cycle enable */
 } SPIMEM_TypeDef;
 
+/* +0x8 (STATUS) is reserved but intentionally not part of this struct: it is
+ * not decoded in rtl/soc.v, so a read or write there raises BusFault_IRQn
+ * (IRQ 5) rather than silently returning zero. Add it here only once soc.v
+ * actually decodes it. */
 typedef struct {
-    volatile uint32_t DIV;      /* 0x02000004  clock divider, SYS_CLK_HZ / baud */
-    volatile uint32_t DATA;     /* 0x02000008  write: transmit one byte */
+    volatile uint32_t DIV;      /* +0x0  clock divider, SYS_CLK_HZ / baud */
+    volatile uint32_t DATA;     /* +0x4  write: transmit one byte */
 } UART_TypeDef;
 
 typedef struct {
-    volatile uint32_t OUT;      /* 0x03000000  bits [15:0] -> LD0..LD15 */
+    volatile uint32_t OUT;      /* GPIO_BASE  bits [15:0] -> LD0..LD15 */
 } GPIO_TypeDef;
 
-/* SWITCH (0x03000010, 16 pins) and BUTTON (0x03000020, 4 pins): two
+/* SWITCH (16 pins) and BUTTON (4 pins): two
  * instances of the same gpio_in block. DATA is the debounced level, CFG
  * holds 2 bits per pin (see GPIOIN_EDGE_* below), PEND is a sticky
  * write-1-to-clear edge flag whose OR drives the block's IRQ line. The
@@ -84,11 +121,47 @@ typedef struct {
     volatile uint32_t PEND;     /* +0x8  RW1C   sticky edge flag per pin */
 } GPIOIN_TypeDef;
 
+/* BUSFAULT: latches the first bus access that landed on no
+ * decoded peripheral (rtl/busfault.v). ADDR/INFO hold that first access
+ * only -- see BUSFAULT_PEND_OVFL below for what happens to a second one.
+ * The block's IRQ line is level-sensitive (rtl/soc.v LATCHED_IRQ), same as
+ * SWITCH/BUTTON: a handler must clear PEND before returning. */
+typedef struct {
+    volatile uint32_t ADDR;     /* +0x0  RO     the faulting address */
+    volatile uint32_t INFO;     /* +0x4  RO     BUSFAULT_INFO_* flags for that access */
+    volatile uint32_t PEND;     /* +0x8  RW1C   BUSFAULT_PEND_* sticky flags */
+} BUSFAULT_TypeDef;
+
 #define SPIMEM        ((SPIMEM_TypeDef *)SPIMEM_BASE)
 #define UART          ((UART_TypeDef *)UART_BASE)
 #define GPIO          ((GPIO_TypeDef *)GPIO_BASE)
 #define SWITCH        ((GPIOIN_TypeDef *)SWITCH_BASE)
 #define BUTTON        ((GPIOIN_TypeDef *)BUTTON_BASE)
+#define BUSFAULT      ((BUSFAULT_TypeDef *)BUSFAULT_BASE)
+
+/* SPIMEM->CFG bit layout (rtl/vendor/spimemio.v cfgreg_do/config_* regs).
+ * Bit 31 (EN) picks the mode: 1 = spimemio drives the bus itself (normal,
+ * memory-mapped XIP through the flash window); 0 = "bitbang" -- software
+ * drives csb/clk/do directly and cfgreg_do reads back the live io_di pins
+ * in bits [3:0]. fw/boot/flash_spi.c is the only user: it never touches
+ * the flash window (FLASH_BASE, 2 MB) and instead bitbangs single-lane
+ * SPI mode 0 through this register (IO0 = MOSI, IO1 = MISO), so it can
+ * erase/program the app region without spimemio's own XIP state machine --
+ * or the flash_cache in front of it -- ever seeing a write. Every write to
+ * CFG also asserts spimemio's softreset; harmless while EN=0. */
+#define SPIMEM_CFG_EN   (1u << 31)  /* 1 = spimemio memory-mapped mode, 0 = bitbang */
+#define SPIMEM_CFG_OE0  (1u << 8)   /* drive IO0 (MOSI) as an output */
+#define SPIMEM_CFG_CSB  (1u << 5)   /* chip select, active low: 0 = selected */
+#define SPIMEM_CFG_CLK  (1u << 4)   /* SPI clock; idles low in mode 0 */
+#define SPIMEM_CFG_DO0  (1u << 0)   /* MOSI data bit, valid while OE0 is set */
+#define SPIMEM_CFG_DI1  (1u << 1)   /* MISO: bit 1 of the live io_di readback */
+
+/* CPU address of the app image's Reset_Handler (the .boot pin in
+ * fw/device/picorv_soc/linker/picorv_soc.ld, inside the flash window).
+ * The bootloader (fw/boot/boot.c) jumps here after a successful 'G' or
+ * an unsynced timeout. Not the CPU's reset vector -- that is BOOTROM_BASE,
+ * the boot ROM. check-irq ties this to firmware.elf's Reset_Handler. */
+#define APP_ENTRY_ADDR  (FLASH_BASE + 0x1000)
 
 /* BUTTON bit assignment: bit 0 = U, 1 = L, 2 = R, 3 = D. */
 #define BTN_U         (1u << 0)
@@ -102,14 +175,23 @@ typedef struct {
 #define GPIOIN_EDGE_FALLING 2u
 #define GPIOIN_EDGE_BOTH    3u
 
+/* BUSFAULT->INFO bit layout: which kind of access faulted. */
+#define BUSFAULT_INFO_WRITE (1u << 0)  /* the access was a write (mem_wstrb != 0) */
+#define BUSFAULT_INFO_INSTR (1u << 1)  /* the access was an instruction fetch */
+
+/* BUSFAULT->PEND bit layout (RW1C). */
+#define BUSFAULT_PEND_FAULT (1u << 0)  /* a fault is recorded; ADDR/INFO are valid */
+#define BUSFAULT_PEND_OVFL  (1u << 1)  /* another fault arrived while FAULT was set (ADDR/INFO NOT updated for it) */
+
 /* Handlers the vector table binds by name. Each is weak in
- * irq_picorv_soc.c; a program overrides one by defining it. IRQ5..IRQ31
+ * irq_picorv_soc.c; a program overrides one by defining it. IRQ6..IRQ31
  * follow the same IRQ<n>_IRQHandler pattern. */
 void Timer_IRQHandler(void);
 void Ebreak_IRQHandler(void);
 void BusError_IRQHandler(void);
 void Switch_IRQHandler(void);
 void Button_IRQHandler(void);
+void BusFault_IRQHandler(void);
 
 /* The defaults those weak names alias: Default_Handler counts and returns,
  * Fault_Handler reports over the UART and parks. */

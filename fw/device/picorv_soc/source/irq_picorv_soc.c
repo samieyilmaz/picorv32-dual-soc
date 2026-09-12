@@ -92,6 +92,27 @@ __RAMFUNC void Fault_Handler(void)
     fault_puts(", pc after fault 0x");
     fault_puthex(__picorv32_getq0());
     fault_puts("\n");
+
+    /* BusFault_IRQn carries extra, decodable information the other fault
+     * lines don't: which address it was and what kind of access it was.
+     * BUSFAULT->PEND is read-only here (this handler never returns, so
+     * there is no need to clear it -- see the loop below), and the block
+     * itself is always ready with no read side effects, so this cannot
+     * itself fault. */
+    if (IRQ_GetActive() == BusFault_IRQn) {
+        uint32_t info = BUSFAULT->INFO;
+        uint32_t pend = BUSFAULT->PEND;
+
+        fault_puts("    busfault addr 0x");
+        fault_puthex(BUSFAULT->ADDR);
+        fault_puts(", ");
+        fault_puts((info & BUSFAULT_INFO_INSTR) ? "instruction fetch" :
+                    (info & BUSFAULT_INFO_WRITE) ? "write" : "read");
+        if (pend & BUSFAULT_PEND_OVFL)
+            fault_puts(" (+ more faults dropped, overflow)");
+        fault_puts("\n");
+    }
+
     for (;;)
         ;
 }
@@ -105,7 +126,10 @@ void Ebreak_IRQHandler(void)   WEAK_ALIAS(Fault_Handler);
 void BusError_IRQHandler(void) WEAK_ALIAS(Fault_Handler);
 void Switch_IRQHandler(void)   WEAK_ALIAS(Default_Handler);
 void Button_IRQHandler(void)   WEAK_ALIAS(Default_Handler);
-void IRQ5_IRQHandler(void)     WEAK_ALIAS(Default_Handler);
+/* Fault_Handler, not Default_Handler: a stray pointer landing on no
+ * decoded peripheral is exactly the kind of bug Default_Handler's silent
+ * count-and-return would hide. It should be loud. */
+void BusFault_IRQHandler(void) WEAK_ALIAS(Fault_Handler);
 void IRQ6_IRQHandler(void)     WEAK_ALIAS(Default_Handler);
 void IRQ7_IRQHandler(void)     WEAK_ALIAS(Default_Handler);
 void IRQ8_IRQHandler(void)     WEAK_ALIAS(Default_Handler);
@@ -136,15 +160,17 @@ void IRQ31_IRQHandler(void)    WEAK_ALIAS(Default_Handler);
 /* ---- vector table ------------------------------------------------------------ */
 
 /* Non-const: it lives in BRAM and IRQ_SetVector() writes it. KEEP()ed by
- * the linker script, which also asserts it is exactly 32 words at 0. */
+ * the linker script, which also asserts it is exactly 32 words at the BRAM
+ * base (0x20000000 -- everything below 0x08000000, address 0 included,
+ * is the unmapped NULL guard band). */
 IRQHandler_t __VECTOR_TABLE[32] __attribute__((section(".isr_vector"), used)) = {
     Timer_IRQHandler,       /*  0  built-in timer               */
     Ebreak_IRQHandler,      /*  1  EBREAK / illegal instruction */
     BusError_IRQHandler,    /*  2  misaligned / bus error       */
     Switch_IRQHandler,      /*  3  SWITCH gpio_in: |PEND        */
     Button_IRQHandler,      /*  4  BUTTON gpio_in: |PEND        */
-    IRQ5_IRQHandler,        /*  5..31  cpu_irq[31:3], tied off  */
-    IRQ6_IRQHandler,
+    BusFault_IRQHandler,    /*  5  BUSFAULT recorder: |PEND     */
+    IRQ6_IRQHandler,        /*  6..31  cpu_irq[31:6], tied off  */
     IRQ7_IRQHandler,
     IRQ8_IRQHandler,
     IRQ9_IRQHandler,

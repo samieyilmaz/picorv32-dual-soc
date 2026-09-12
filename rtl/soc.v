@@ -2,34 +2,88 @@
  * execute-in-place) + GPIO + UART.
  *
  * Memory map (CPU addresses):
- *   0x00000000-0x00000FFF  4 KB BRAM header  .isr_vector (32 words) + .itcm dispatcher,
- *                                            copied from flash at boot; PROGADDR_IRQ = 0x80
- *   0x00001000-0x0000FFFF  60 KB BRAM        .data/.bss/stack
- *   0x00400000-0x005FFFFF  flash window, RO  -> physical flash 0x200000-0x3FFFFF
- *   0x02000000             spimemio config   (quad/DDR/dummy-cycle enable)
- *   0x02000004             UART clock divider
- *   0x02000008             UART data
- *   0x03000000             LED register      bits [15:0] -> LD0..LD15
- *   0x03000010             SWITCH gpio_in    16 slide switches, IRQ 3 (rtl/gpio_in.v)
- *   0x03000020             BUTTON gpio_in    btnU/L/R/D, IRQ 4 (rtl/gpio_in.v)
+ *
+ *   0x00000000-0x07FFFFFF  unmapped          NULL guard band -- nothing is decoded
+ *                                            below the flash window, so a null-pointer
+ *                                            access falls into unmapped_sel instead of
+ *                                            corrupting memory
+ *   0x08000000-0x081FFFFF  flash window, RO  -> physical flash 0x200000-0x3FFFFF;
+ *                                            .text/.rodata execute in place
+ *   0x08001000             app entry         .boot -- where the bootloader jumps
+ *   0x1FFF0000-0x1FFF1FFF  8 KB boot ROM, RO writes dropped but acked; PROGADDR_RESET
+ *                                            = 0x1FFF0000, runs first on every reset;
+ *                                            the UART ISP bootloader (rtl/bootrom.v)
+ *   0x20000000-0x20000FFF  4 KB BRAM header  .isr_vector (32 words) + .itcm dispatcher,
+ *                                            copied from flash at boot;
+ *                                            PROGADDR_IRQ = 0x20000080
+ *   0x20001000-0x2000FFFF  60 KB BRAM        .data/.bss/stack
+ *   0x40000000             UART clock divider
+ *   0x40000004             UART data
+ *   0x40000008             reserved (STATUS) -- deliberately NOT decoded, see below
+ *   0x40020000             LED register      bits [15:0] -> LD0..LD15
+ *   0x40020400             SWITCH gpio_in    16 slide switches, IRQ 3 (rtl/gpio_in.v)
+ *   0x40020800             BUTTON gpio_in    btnU/L/R/D, IRQ 4 (rtl/gpio_in.v)
+ *   0x40023C00             spimemio config   quad/DDR/dummy-cycle enable -- ours IS the
+ *                                            flash controller's config register
+ *   0xE000ED00             BUSFAULT          first unmapped bus access, IRQ 5
+ *                                            (rtl/busfault.v)
+ *
+ * The address decode below (in_region() plus the BASE/BITS localparams under
+ * "address decode") is the authoritative, synthesised version of this table
+ * -- if the two ever disagree, the localparams win. The firmware side of that
+ * agreement (fw/device/picorv_soc/include/picorv_soc.h) is enforced
+ * mechanically by "make -C fw check-map", not by this comment.
+ *
+ * Peripheral bases are spaced 1 KB apart, but each peripheral still decodes
+ * only its real registers (4 B for a single register, 16 B for a register
+ * block) rather than a full 1 KB slot. An unimplemented offset inside a slot
+ * therefore still falls through to unmapped_sel and is recorded by BUSFAULT
+ * instead of quietly reading zero -- see UART_BASE below.
  *
  * The flash window is read through flash_cache, a read-only cache that sits
  * in front of spimemio -- .text/.rodata execute in place straight out of
  * flash forever, they are never copied into BRAM.
  *
- * spimemio/UART are grouped like the upstream picosoc reference map;
- * LED sits at picosoc's "user peripherals" base since picosoc's own map has
- * no LED register. BRAM/flash stay exact-size decodes (not picosoc's 16MB
- * top-byte windows) so an out-of-bounds access still falls into
- * unmapped_sel instead of aliasing back into real memory.
+ * Nothing at all is decoded below the flash window, so the bottom 128 MB is a
+ * NULL guard band. The vector table used to live at address 0, which made a
+ * null store silently overwrite it; now a null store is dropped by
+ * unmapped_sel, a null read returns 0, and a call through a null function
+ * pointer fetches 0x00000000 -- an illegal instruction, caught by
+ * CATCH_ILLINSN below and reported as IRQ 1 (or as `trap` if IRQs are still
+ * masked). BUSFAULT records all three.
+ *
+ * Every peripheral but BUSFAULT sits in one region under 0x40000000. The
+ * previous map inherited picosoc's split across 0x0200_xxxx and 0x0300_xxxx,
+ * which grouped nothing: UART shared spimemio's block (packed at +4/+8, with
+ * no room to grow), while the LED and the gpio_in blocks lived a whole region
+ * away. UART now has its own base with room above it. BRAM, flash and the
+ * boot ROM stay exact-size decodes (not picosoc's 16MB top-byte windows) so
+ * an out-of-bounds access still falls into unmapped_sel instead of aliasing
+ * back into real memory.
  *
  * The flash window is biased by +2MB so the payload sits above the FPGA
- * bitstream while the linker still sees the 0x00400000 origin the spec asks
- * for. See scripts/mcs.tcl -- the two offsets must move together.
+ * bitstream while the linker still sees the 0x08000000 origin. The bias
+ * itself is the FLASH_PHYS_BASE parameter below; every other place that needs
+ * to agree with it (scripts/mcs.tcl, the two Makefiles, fw/boot/boot.c, this
+ * file's own FLASH_BASE localparam vs. the linker script's FLASH origin) is
+ * cross-checked mechanically by "make -C fw check-flash" rather than by prose
+ * -- see that target for the full list.
  */
 
 module soc #(
-    parameter integer GPIO_SAMPLE_CYCLES = 500000  /* 10 ms at 50 MHz; see rtl/gpio_in.v */
+    parameter integer GPIO_SAMPLE_CYCLES = 500000, /* 10 ms at 50 MHz; see rtl/gpio_in.v */
+    parameter         BOOTROM_INIT       = "",     /* rtl/bootrom.v $readmemh image */
+    /* Physical flash offset the CPU's 2 MB flash window (FLASH_BASE below)
+     * is biased to -- see the file header comment. Named here (rather than
+     * left as the bare {3'b001, ...} concatenation this replaces) so the
+     * value has one Verilog-side home; check-flash (fw/Makefile) verifies
+     * this default against scripts/mcs.tcl, both Makefiles' FLASH_OFFSET,
+     * and the linker script. Left at its default everywhere real: the GUI
+     * project flow (scripts/project.tcl) and scripts/build.tcl instantiate
+     * `top`/`soc` with no generics for this, so they only ever get the
+     * value below.
+     */
+    parameter [31:0]  FLASH_PHYS_BASE    = 32'h0020_0000
 ) (
     input         clk,
     input         resetn,
@@ -52,7 +106,72 @@ module soc #(
     input         flash_io0_di, flash_io1_di, flash_io2_di, flash_io3_di
 );
 
+    /* ---------------- address map ---------------- */
+
+    /* One region compare for the whole map: true when `addr` lies inside the
+     * naturally-aligned region of 2**bits bytes starting at `base`. Both base
+     * and bits are elaboration-time constants, so this folds to the same
+     * handful of address-bit comparisons the hand-written slices were. */
+    function automatic in_region;
+        input [31:0] addr;
+        input [31:0] base;
+        input integer bits;
+        begin
+            in_region = (addr >> bits) == (base >> bits);
+        end
+    endfunction
+
+    /* Base/size for every decoded region -- see the memory map in the file
+     * header comment above, which this table must stay in sync with. Sizes
+     * are given as log2(bytes): BITS = 2 means a 4-byte (one word) region.
+     *
+     * Every base is a plain literal rather than a "GROUP + offset"
+     * expression, for two reasons: "make -C fw check-map" greps these values
+     * straight out of this file to cross-check picorv_soc.h, and there is no
+     * bus group here to name honestly -- the grouping is a familiar address
+     * spacing, noted in the comments, not a hierarchy (see the file header).
+     *
+     * SPICFG, LED and each of UART's two decoded registers are single 32-bit
+     * registers, so BITS = 2 makes in_region() compare addr[31:2] rather than
+     * the exact-match on the full address the hand-written decode used.
+     * picorv32 has CATCH_MISALIGN enabled, so it never presents a misaligned
+     * address on this bus -- every access here is naturally word-aligned
+     * already, and the two forms select exactly the same addresses.
+     *
+     * Peripheral bases are 1 KB apart but decoded exact-size: an offset
+     * inside a slot that no BITS window covers falls through to
+     * unmapped_sel/BUSFAULT rather than reading zero. That is deliberate --
+     * do not widen a peripheral's BITS to "round it up" to its slot. */
+
+    /* Memory regions. BRAM is rtl/bram.v, the boot ROM is rtl/bootrom.v. */
+    localparam [31:0] FLASH_BASE    = 32'h0800_0000;  localparam integer FLASH_BITS    = 21;  /*  2 MB  */
+    localparam [31:0] BOOTROM_BASE  = 32'h1FFF_0000;  localparam integer BOOTROM_BITS  = 13;  /*  8 KB  */
+    localparam [31:0] BRAM_BASE     = 32'h2000_0000;  localparam integer BRAM_BITS     = 16;  /* 64 KB  */
+
+    /* Peripherals. UART is at the peripheral base; the LED and the two
+     * gpio_in blocks follow 1 KB apart from 0x4002_0000; SPICFG tops the
+     * group. Only DIV (UART_BASE+0x0) and DATA (UART_BASE+0x4)
+     * are decoded below; +0x8 is reserved for a future STATUS register and is
+     * deliberately left OUT of the decode, so an access there falls through
+     * to unmapped_sel/BUSFAULT (IRQ 5) instead of silently reading zero --
+     * do not "fix" that by adding a third sel. */
+    localparam [31:0] UART_BASE     = 32'h4000_0000;  localparam integer UART_BITS     =  2;  /*  4 B   */
+    localparam [31:0] LED_BASE      = 32'h4002_0000;  localparam integer LED_BITS      =  2;  /*  4 B   */
+    localparam [31:0] SW_BASE       = 32'h4002_0400;  localparam integer SW_BITS       =  4;  /* 16 B   */
+    localparam [31:0] BTN_BASE      = 32'h4002_0800;  localparam integer BTN_BITS      =  4;  /* 16 B   */
+    localparam [31:0] SPICFG_BASE   = 32'h4002_3C00;  localparam integer SPICFG_BITS   =  2;  /*  4 B   */
+
+    localparam [31:0] BUSFAULT_BASE = 32'hE000_ED00;  localparam integer BUSFAULT_BITS =  4;  /* 16 B   */
+
     /* ---------------- CPU ---------------- */
+
+    /* The three addresses the core boots/vectors/stacks from, named once so
+     * the picorv32 instantiation below and the elaboration guards further
+     * down cannot drift apart: both read these, so an edit to one is either
+     * mirrored or caught. */
+    localparam [31:0] PROGADDR_RESET_L = 32'h1FFF_0000;
+    localparam [31:0] PROGADDR_IRQ_L   = 32'h2000_0080;
+    localparam [31:0] STACKADDR_L      = 32'h2001_0000;
 
     wire        mem_valid;
     wire        mem_instr;
@@ -63,17 +182,18 @@ module soc #(
     reg  [31:0] mem_rdata;
 
     /* Bits [2:0] are core-internal (timer / fault / bus error) and are never
-     * driven here. Bit 3 is SWITCH's irq (|PEND), bit 4 is BUTTON's; both are
-     * levels that a PEND write clears, never one-cycle pulses -- see the note
-     * on lost events in the dispatcher. Bits [31:5] are still tied off, the
-     * hook for future peripheral sources. */
-    wire        sw_irq, btn_irq;
-    wire [31:0] cpu_irq = {27'b0, btn_irq, sw_irq, 3'b0};
+     * driven here. Bit 3 is SWITCH's irq (|PEND), bit 4 is BUTTON's, bit 5 is
+     * BUSFAULT's (rtl/busfault.v: |PEND there too); all three are levels that
+     * a PEND write clears, never one-cycle pulses -- see the note on lost
+     * events in the dispatcher. Bits [31:6] are still tied off, the hook for
+     * future peripheral sources. */
+    wire        sw_irq, btn_irq, busfault_irq;
+    wire [31:0] cpu_irq = {26'b0, busfault_irq, btn_irq, sw_irq, 3'b0};
 
     picorv32 #(
-        .PROGADDR_RESET   (32'h0040_1000),  /* .boot; must match fw/device/picorv_soc/linker/picorv_soc.ld */
-        .PROGADDR_IRQ     (32'h0000_0080),  /* .itcm in BRAM; must match fw/device/picorv_soc/linker/picorv_soc.ld */
-        .STACKADDR        (32'h0001_0000),  /* top of BRAM; Reset_Handler sets sp too */
+        .PROGADDR_RESET   (PROGADDR_RESET_L),  /* boot ROM; the bootloader jumps to the app's .boot at 0x0800_1000 */
+        .PROGADDR_IRQ     (PROGADDR_IRQ_L),    /* .itcm in BRAM; must match fw/device/picorv_soc/linker/picorv_soc.ld */
+        .STACKADDR        (STACKADDR_L),       /* top of BRAM; Reset_Handler sets sp too */
         .BARREL_SHIFTER   (1),
         .COMPRESSED_ISA   (0),
         .ENABLE_MUL       (0),
@@ -114,20 +234,27 @@ module soc #(
 
     /* ---------------- address decode ---------------- */
 
-    wire bram_sel     = mem_valid && (mem_addr[31:16] == 16'd0);
-    wire flash_sel    = mem_valid && (mem_addr[31:21] == 11'd2);
-    wire spicfg_sel   = mem_valid && (mem_addr == 32'h0200_0000);
-    wire uart_div_sel = mem_valid && (mem_addr == 32'h0200_0004);
-    wire uart_dat_sel = mem_valid && (mem_addr == 32'h0200_0008);
-    wire led_sel      = mem_valid && (mem_addr == 32'h0300_0000);
-    wire sw_sel       = mem_valid && (mem_addr[31:4] == 28'h0300001);
-    wire btn_sel      = mem_valid && (mem_addr[31:4] == 28'h0300002);
+    wire bram_sel     = mem_valid && in_region(mem_addr, BRAM_BASE,     BRAM_BITS);
+    wire bootrom_sel  = mem_valid && in_region(mem_addr, BOOTROM_BASE,  BOOTROM_BITS);
+    wire flash_sel    = mem_valid && in_region(mem_addr, FLASH_BASE,    FLASH_BITS);
+    wire spicfg_sel   = mem_valid && in_region(mem_addr, SPICFG_BASE,   SPICFG_BITS);
+    /* UART_BASE + 0x8 (STATUS) is intentionally not given a sel here -- see
+     * the comment on UART_BASE above. It falls through to unmapped_sel. */
+    wire uart_div_sel = mem_valid && in_region(mem_addr, UART_BASE + 32'h0, UART_BITS);
+    wire uart_dat_sel = mem_valid && in_region(mem_addr, UART_BASE + 32'h4, UART_BITS);
+    wire led_sel      = mem_valid && in_region(mem_addr, LED_BASE,      LED_BITS);
+    wire sw_sel       = mem_valid && in_region(mem_addr, SW_BASE,       SW_BITS);
+    wire btn_sel      = mem_valid && in_region(mem_addr, BTN_BASE,      BTN_BITS);
+    wire busfault_sel = mem_valid && in_region(mem_addr, BUSFAULT_BASE, BUSFAULT_BITS);
 
     /* Anything unmapped is still acknowledged. Without this a stray access
-     * stalls the core forever and looks identical to a dead clock. */
-    wire unmapped_sel = mem_valid && !bram_sel && !flash_sel && !led_sel &&
-                        !uart_div_sel && !uart_dat_sel && !spicfg_sel &&
-                        !sw_sel && !btn_sel;
+     * stalls the core forever and looks identical to a dead clock.
+     *
+     * busfault_sel MUST be in this exclusion list: without it, reading the
+     * fault recorder's own registers would itself fault. */
+    wire unmapped_sel = mem_valid && !bram_sel && !bootrom_sel && !flash_sel &&
+                        !led_sel && !uart_div_sel && !uart_dat_sel &&
+                        !spicfg_sel && !sw_sel && !btn_sel && !busfault_sel;
 
     /* ---------------- BRAM ---------------- */
 
@@ -146,6 +273,26 @@ module soc #(
     always @(posedge clk) begin
         if (!resetn) bram_ready <= 1'b0;
         else         bram_ready <= bram_sel && !bram_ready;
+    end
+
+    /* ---------------- boot ROM ---------------- */
+
+    /* Read-only: writes into the boot ROM window are dropped but still
+     * acknowledged immediately in the read mux below, mirroring the flash
+     * window. Only reads use the registered ready. */
+    wire [31:0] bootrom_rdata;
+    reg         bootrom_ready;
+
+    bootrom #(.BOOTROM_INIT(BOOTROM_INIT)) brom (
+        .clk   (clk),
+        .sel   (bootrom_sel),
+        .addr  (mem_addr),
+        .rdata (bootrom_rdata)
+    );
+
+    always @(posedge clk) begin
+        if (!resetn) bootrom_ready <= 1'b0;
+        else         bootrom_ready <= bootrom_sel && !is_write && !bootrom_ready;
     end
 
     /* ---------------- QSPI flash (read-only, cached) ---------------- */
@@ -178,13 +325,55 @@ module soc #(
         .sp_rdata (fc_sp_rdata)
     );
 
+    /* 4 MB QSPI flash device on the Basys 3 -- scripts/mcs.tcl's "-size 4".
+     * Only used by the elaboration-time guard below. */
+    localparam [31:0] FLASH_DEVICE_BYTES = 32'h0040_0000;
+
+    /* FLASH_PHYS_BASE must be aligned to the 2 MB window (FLASH_BITS), and
+     * base+window must not run past the 4 MB device -- both are exactly the
+     * conditions that make "+" and "|" interchangeable just below. Elaborated
+     * once, so a hand-edited default here is caught even before check-flash
+     * (fw/Makefile) gets a chance to cross-check it against everything else. */
+    initial begin
+        if (FLASH_PHYS_BASE[20:0] != 21'b0)
+            $error("soc: FLASH_PHYS_BASE (0x%08h) is not 2MB-aligned", FLASH_PHYS_BASE);
+        if (FLASH_PHYS_BASE + (32'h1 << FLASH_BITS) > FLASH_DEVICE_BYTES)
+            $error("soc: FLASH_PHYS_BASE (0x%08h) + window (0x%08h) overflows the 4MB flash device",
+                   FLASH_PHYS_BASE, (32'h1 << FLASH_BITS));
+    end
+
+    /* The three picorv32 parameters above are addresses INTO the regions in
+     * the decode table, so an edit to one that is not mirrored in the other
+     * is the failure this design cannot survive: the core would reset, vector
+     * or stack into the unmapped catch-all and read zeros forever. The
+     * firmware side of each is already checked (check-irq compares
+     * PROGADDR_RESET/PROGADDR_IRQ against the two ELFs, and picorv_soc.ld
+     * asserts its own layout), but nothing tied them to the regions here.
+     * Elaborated once, alongside the flash guards above. */
+    initial begin
+        if (!in_region(PROGADDR_RESET_L, BOOTROM_BASE, BOOTROM_BITS))
+            $error("soc: PROGADDR_RESET (0x%08h) is outside the boot ROM region (0x%08h, %0d bits)",
+                   PROGADDR_RESET_L, BOOTROM_BASE, BOOTROM_BITS);
+        if (!in_region(PROGADDR_IRQ_L, BRAM_BASE, BRAM_BITS))
+            $error("soc: PROGADDR_IRQ (0x%08h) is outside the BRAM region (0x%08h, %0d bits)",
+                   PROGADDR_IRQ_L, BRAM_BASE, BRAM_BITS);
+        if (STACKADDR_L != BRAM_BASE + (32'h1 << BRAM_BITS))
+            $error("soc: STACKADDR (0x%08h) is not the top of the BRAM region (0x%08h)",
+                   STACKADDR_L, BRAM_BASE + (32'h1 << BRAM_BITS));
+    end
+
     spimemio flash (
         .clk    (clk),
         .resetn (resetn),
         .valid  (fc_sp_valid),
         .ready  (fc_sp_ready),
-        /* +2MB bias: CPU 0x00400000 -> physical flash offset 0x00200000 */
-        .addr   ({3'b001, fc_sp_addr}),
+        /* Physical flash address = FLASH_PHYS_BASE + the CPU-relative
+         * flash-window offset. FLASH_PHYS_BASE is 2MB-aligned (guarded
+         * above) and fc_sp_addr is always < 2MB, so a bitwise OR would give
+         * the identical result here -- "+" is used because it reads as
+         * "base plus offset" without asking the reader to first confirm the
+         * two operands' bit ranges never overlap. */
+        .addr   (FLASH_PHYS_BASE[23:0] + {3'b000, fc_sp_addr}),
         .rdata  (fc_sp_rdata),
 
         .flash_csb    (flash_csb),
@@ -250,8 +439,63 @@ module soc #(
         .irq    (btn_irq)
     );
 
+    /* ---------------- bus fault recorder ---------------- */
+
+    /* The strobe busfault.v latches on. Qualified with the SoC's own
+     * mem_ready -- combinational, from the case statement below, despite
+     * being declared `reg` -- rather than the raw unmapped_sel decode, so it
+     * fires on the cycle the faulting transfer actually retires: the general
+     * condition for "this transaction is done" on this bus is mem_valid &&
+     * mem_ready, and that is exactly what this is (unmapped_sel already
+     * implies mem_valid).
+     *
+     * On the unmapped path mem_ready is a constant 1, so today this reduces
+     * to unmapped_sel itself; the qualification is kept because it is the
+     * condition that stays correct if that path ever gains a wait state.
+     *
+     * Why that is exactly one cycle, not "probably" one cycle: picorv32's
+     * mem_valid is a registered output (rtl/vendor/picorv32.v, `output reg
+     * mem_valid`), set going into a transfer and cleared synchronously the
+     * cycle mem_xfer = mem_valid && mem_ready is observed true
+     * (picorv32.v:570,607,625) -- never combinationally, never held an
+     * extra cycle "just in case". mem_addr is likewise only updated at the
+     * start of a transfer (mem_la_read/mem_la_write), so it cannot change
+     * out from under an outstanding one. Since unmapped_sel's mem_ready is
+     * itself pure combinational function of mem_valid and the (stable-for-
+     * the-transfer) address decode, mem_valid && mem_ready for THIS
+     * transaction can be true for one cycle at most: the very cycle it
+     * first goes true, mem_valid is scheduled to drop on the next posedge.
+     * There is no wait state here for the core to sit in a second time.
+     * sim/tb_busfault.v proves the consequence directly: a single faulting
+     * access leaves PEND[1] (overflow) clear. */
+    wire fault_strobe = unmapped_sel && mem_ready;
+    wire [31:0] busfault_rdata;
+
+    busfault faultrec (
+        .clk            (clk),
+        .resetn         (resetn),
+
+        .fault          (fault_strobe),
+        .fault_addr     (mem_addr),
+        .fault_is_write (is_write),
+        .fault_is_instr (mem_instr),
+
+        .sel    (busfault_sel),
+        .addr   (mem_addr[3:0]),
+        .wstrb  (mem_wstrb),
+        .wdata  (mem_wdata),
+        .rdata  (busfault_rdata),
+        .irq    (busfault_irq)
+    );
+
     /* ---------------- UART ---------------- */
 
+    /* simpleuart itself only ever had DIV and DATA -- there is no STATUS
+     * port to wire up here. reg_div_we/reg_dat_we/reg_dat_re are kept as two
+     * separate selects (uart_div_sel, uart_dat_sel) rather than merged into
+     * one uart_sel, because their handshakes differ: reg_dat_wait gates
+     * mem_ready for DATA only, DIV is always single-cycle. UART_BASE+0x8
+     * (STATUS) has no sel at all -- see the UART_BASE comment above. */
     wire [31:0] uart_div_do;
     wire [31:0] uart_dat_do;
     wire        uart_dat_wait;
@@ -284,6 +528,11 @@ module soc #(
                 mem_ready = 1'b1;
                 mem_rdata = bram_rdata;
             end
+            bootrom_sel: begin
+                /* writes are acked immediately, reads wait on the registered port */
+                mem_ready = is_write ? 1'b1 : bootrom_ready;
+                mem_rdata = bootrom_rdata;
+            end
             flash_sel: begin
                 /* writes are acked immediately, reads wait on the controller */
                 mem_ready = is_write ? 1'b1 : flash_ready;
@@ -300,6 +549,10 @@ module soc #(
             btn_sel: begin
                 mem_ready = 1'b1;
                 mem_rdata = btn_rdata;
+            end
+            busfault_sel: begin
+                mem_ready = 1'b1;
+                mem_rdata = busfault_rdata;
             end
             uart_div_sel: begin
                 mem_ready = 1'b1;

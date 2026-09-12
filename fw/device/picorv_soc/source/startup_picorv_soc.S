@@ -2,8 +2,8 @@
  * startup_<device>.S. Two entry points, both fixed by rtl/soc.v parameters
  * and pinned by picorv_soc.ld:
  *
- *   Reset_Handler  PROGADDR_RESET = 0x00401000   .boot, XIP from flash
- *   _irq_stub      PROGADDR_IRQ   = 0x00000080   .itcm.entry, BRAM
+ *   Reset_Handler  APP_ENTRY_ADDR = 0x08001000   .boot, XIP from flash
+ *   _irq_stub      PROGADDR_IRQ   = 0x20000080   .itcm.entry, BRAM
  *
  * The vector table, default handlers and C dispatcher are in
  * irq_picorv_soc.c.

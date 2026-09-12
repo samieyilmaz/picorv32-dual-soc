@@ -28,4 +28,18 @@ void uart_puts(const char *s);
 void uart_puthex(uint32_t v);   /* 8 lowercase hex digits, no "0x" */
 void uart_putdec(uint32_t v);
 
+/* Non-blocking receive: -1 if no byte is waiting, else the byte 0..255.
+ * simpleuart's reg_dat_do reads back all-ones when its 1-byte RX buffer is
+ * empty (rtl/vendor/simpleuart.v: "recv_buf_valid ? recv_buf_data : ~0"),
+ * which a real received byte can never equal since it is zero-extended
+ * from 8 bits -- so the all-ones read is an unambiguous "empty" sentinel.
+ * Reading consumes the byte (recv_buf_valid clears on reg_dat_re). Inline
+ * for the same reason as uart_init(): fw/boot/boot.c polls this in tight
+ * loops where call overhead matters. */
+static inline int uart_getc(void)
+{
+    uint32_t d = UART->DATA;
+    return (d == 0xFFFFFFFFu) ? -1 : (int)d;
+}
+
 #endif /* UART_H */
