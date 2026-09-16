@@ -33,7 +33,7 @@
 // rtl/vendor/spimemio.v talks to flash after reset (0xFF, then 0xAB, then
 // 0x03 + 24-bit address with continuous sequential reads) and how the
 // bootloader bitbangs it by hand at slow, irregular rates. Commands: FF,
-// AB, B9, 9F, 05, 06, 04, 03, 02, 20, D8. Status register bit layout and
+// AB, B9, 9F, 05, 06, 04, 03, 02, 20, D8, C7. Status register bit layout and
 // busy/write-enable-latch timing follow a generic Macronix-style part
 // closely enough for the bootloader's polling loop to exercise real
 // transitions.
@@ -129,6 +129,14 @@ module spiflash_rw #(
 			base = base_addr[21:0] & ~(size - 1);
 			for (i = 0; i < size; i = i + 1)
 				memory[base + i] = 8'hFF;
+		end
+	endtask
+
+	task do_erase_all;
+		integer i;
+		begin
+			for (i = 0; i < 4*1024*1024; i = i + 1)
+				memory[i] = 8'hFF;
 		end
 	endtask
 
@@ -249,6 +257,16 @@ module spiflash_rw #(
 						do_erase(spi_addr, 4096);
 					else
 						do_erase(spi_addr, 65536);
+					erase_count = erase_count + 1;
+					WEL = 0;
+					WIP = 1;
+					busy_countdown = (BUSY_POLLS > 0) ? BUSY_POLLS - 1 : 0;
+				end
+
+				// CHIP ERASE (C7h): no address operand; wipes the whole
+				// device on CS rise, same WEL/WIP handshake as above.
+				if (spi_cmd == 8'hC7 && cmd_wel) begin
+					do_erase_all;
 					erase_count = erase_count + 1;
 					WEL = 0;
 					WIP = 1;

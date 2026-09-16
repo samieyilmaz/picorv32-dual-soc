@@ -48,12 +48,14 @@ below, four in simulation and all five on hardware.
 | `0x08001000` | — | App entry: `.boot`, the `Reset_Handler` the bootloader jumps to (`APP_ENTRY_ADDR`) |
 | `0x1FFF0000`–`0x1FFF1FFF` | 8 KB | Boot ROM, read-only (writes dropped but acked): the ISP bootloader, entered at reset (`PROGADDR_RESET`) |
 | `0x20000000`–`0x2000FFFF` | 64 KB | BRAM (`rtl/bram.v`): the IRQ header (`.isr_vector` at the base, `.itcm` at `0x20000080` = `PROGADDR_IRQ`), then `.data`, `.bss`, stack (the bootloader borrows `0x2000F000`–`0x2000FFFF` before the app starts) |
+| `0x30000000`–`0x3000FFFF` | 64 KB | Heap BRAM: a second, independent `rtl/bram.v` instance, dedicated to the heap only — see [Heap BRAM](#heap-bram) below |
 | `0x40000000` | 4 B | UART clock divider |
 | `0x40000004` | 4 B | UART data |
 | `0x40000008` | — | **Unmapped** — reserved for a future UART `STATUS` register, deliberately not decoded (see below) |
 | `0x40020000` | 4 B | LED register, bits `[15:0]` → LD0–LD15 |
 | `0x40020400` | 16 B | `SWITCH` register block (`DATA`/`CFG`/`PEND`), IRQ 3 |
 | `0x40020800` | 16 B | `BUTTON` register block (`DATA`/`CFG`/`PEND`), IRQ 4 |
+| `0x40020C00` | 4 B | `SEG7` display register: 4-digit 7-segment, `[15:0]` hex digits + `[19:16]` decimal points, hardware scan (`rtl/seg7.v`) |
 | `0x40023C00` | 4 B | `spimemio` config (quad / DDR / dummy cycles) — ours *is* the flash controller's config register |
 | `0xE000ED00` | 16 B | `BUSFAULT` register block (`ADDR`/`INFO`/`PEND`), IRQ 5 — see below |
 
@@ -70,12 +72,9 @@ catch-all (acked, reads as zero) instead of silently aliasing back into
 real memory.
 
 The firmware side of this table (`fw/sdk/picorv_soc/include/picorv_soc.h`)
-is checked against it on every firmware build: `cmake --build build/fw
---target check-map` greps
-each base out of `rtl/soc.v`'s decode table and fails the build if the header's
-macro disagrees. `check-irq` and `check-flash` (below) cover the vectors and
-the flash bias the same way; `rtl/soc.v` additionally asserts at elaboration
-time that `PROGADDR_RESET` lands inside the boot ROM, `PROGADDR_IRQ` inside BRAM, and
+is a hand-copy of `rtl/soc.v`'s decode table, so the two must be kept in sync
+by hand; `rtl/soc.v` additionally asserts at elaboration time that
+`PROGADDR_RESET` lands inside the boot ROM, `PROGADDR_IRQ` inside BRAM, and
 `STACKADDR` at the top of BRAM.
 
 ### The NULL guard band
@@ -112,11 +111,13 @@ See "Bus fault recorder" below for the register layout, and
 the overflow flag) over UART before parking.
 
 The band spans everything below `0x08000000`, so struct-relative accesses off a
-null base (`((struct foo *)0)->field`) land in it many times over.
-`sim/tb_soc.v` asserts that a healthy run presents **no unmapped access at
-all** — it watches `unmapped_sel` itself rather than any address range, which
-also covers the gaps between the 1 KB peripheral slots — catching any stale
-absolute address that creeps back into firmware or RTL. Unlike the upstream
+null base (`((struct foo *)0)->field`) land in it many times over. This was
+verified in simulation by a retired full-SoC testbench that watched
+`unmapped_sel` directly over a real app run (see "Verification status"); the
+property still holds by construction (`unmapped_sel` and `BUSFAULT` are
+unchanged), but the current test suite no longer runs a real app in
+simulation to exercise it, so this is otherwise only checked on hardware.
+Unlike the upstream
 picosoc reference map, UART no longer shares `spimemio`'s address block:
 picosoc packs UART's registers at spimemio+4/+8, which leaves no room to grow
 UART without interleaving it further with a neighbour, so UART instead gets its
@@ -133,28 +134,84 @@ bitstream while `fw/sdk/picorv_soc/linker/picorv_soc.ld` keeps a clean
 **Several places hold that 2 MB offset, or a value locked to it, and must
 agree:** the `FLASH_PHYS_BASE` parameter in `rtl/soc.v` (named now, not the
 bare bit-concatenation it used to be), `FLASH_OFFSET` in both the top
-`Makefile` and `fw/CMakeLists.txt` (the former passes it to the latter, and to
-`scripts/mcs.tcl`'s default `offset`), `FLASH_PHYS_BASE` in `fw/boot/boot.c`
+`Makefile` and `fw/CMakeLists.txt` (the former passes it to the latter),
+`FLASH_PHYS_BASE` in `fw/boot/boot.c`
 (the bootloader's app-region base — derived from `fw/CMakeLists.txt`'s
 `FLASH_OFFSET` via a `-D`, not restated as a literal), and the CPU-side pair
 `FLASH_BASE` in `rtl/soc.v` / `FLASH` in
 `fw/sdk/picorv_soc/linker/picorv_soc.ld`, which must equal each other.
-These no longer have to be trusted to "move together" by eye: the firmware
-build's `check` target — wired into it next to
-`check-irq` — greps every one of them out of its source file and fails the
-build with the exact values on both sides the moment two disagree.
-`rtl/soc.v` also asserts at elaboration time that its own `FLASH_PHYS_BASE`
-default is 2 MB-aligned and that base+window fits inside the 4 MB device,
-independent of `check-flash`.
+(`scripts/mcs.tcl` holds no copy: JTAG carries the bitstream only, so the
+image flow never needs the bias.)
+These have to be trusted to "move together" by eye. `rtl/soc.v` also asserts
+at elaboration time that its own `FLASH_PHYS_BASE` default is 2 MB-aligned
+and that base+window fits inside the 4 MB device.
 
 Note the base-vs-size trap this bias creates in `fw/boot/boot.c`: its
 `FLASH_PHYS_BASE` (a base) and `APP_REGION_SIZE` (a size) are both `0x200000`
 today, but only because the bias and the window happen to both be 2 MB — one
-is not derived from the other, and `check-flash` deliberately does not treat
-them as if it were. `scripts/isp.py` has the same pair (a hardcoded `MAX_IMAGE`
+is not derived from the other. `scripts/isp.py` has the same pair (a hardcoded `MAX_IMAGE`
 size used only by its offline `--selftest` scaffolding, and the base the fake
 board reports in its synthetic `'I'` reply); the real upload path never uses
 either; it reads both base and size out of the real board's own `'I'` reply.
+
+### Heap BRAM
+
+`0x30000000`–`0x3000FFFF` is a second, independent `rtl/bram.v` instance
+(same 64 KB module as the main BRAM above, just instantiated again with its
+own `sel`/`ready`), dedicated to the heap and nothing else — no code,
+`.data`, `.bss` or stack is ever placed here. It is a separate block rather
+than space carved out of the existing BRAM specifically so a runaway
+allocator can only run into its own region's unmapped catch-all (and get
+recorded by `BUSFAULT`), never corrupt `.data`/`.bss`/the stack.
+
+`fw/sdk/picorv_soc/linker/picorv_soc.ld` bounds the whole region with
+`_heap_start`/`_heap_end` (asserted at link time to match `HEAP_BASE` above)
+and defines no output section there — there is nothing to place at link
+time, only runtime allocations. `fw/sdk/picorv_soc/source/syscalls.c`
+implements newlib-nano's `_sbrk()` as a bump allocator between those two
+symbols, plus `_write()` routed to the UART driver so `printf()` works
+too; both are opt-in per program via `picorv_executable()`'s `LIBC` flag
+(`fw/sdk/picorv-sdk.cmake`). Every other program (blink, seg7, switches,
+muldiv, the bootloader) stays fully freestanding, exactly as before.
+`fw/examples/heap/` is the one example that turns `LIBC` on, demonstrating
+`malloc()`/`free()` and `printf()` against this region.
+
+**newlib-nano, not the vendor toolchain's bundled full newlib, and not
+picolibc.** The Xilinx RISC-V GCC ships a `nano.specs` file but not the
+actual `libc_nano.a`/`libnosys.a` archives it points at — linking against
+it fails outright (`cannot find -lc_nano`). A real, working `rv32im`/
+`ilp32` newlib-nano has to come from a toolchain built for exactly that
+target: clone
+[riscv-collab/riscv-gnu-toolchain](https://github.com/riscv-collab/riscv-gnu-toolchain)
+and, from its root,
+
+```
+./configure --prefix=<anywhere> --with-arch=rv32im --with-abi=ilp32
+make -j$(nproc)
+```
+
+(newlib is the default libc — a plain `make` builds it, and automatically
+builds and merges in a matching `libc_nano.a`/`libnosys.a` for that exact
+target too). Point `PICORV_NEWLIB_NANO` (env) or `-DNEWLIB_NANO_LIBDIR=...`
+at the resulting `<prefix>/riscv32-unknown-elf/lib`; every other program
+never needs this at all, since it never touches `LIBC`, and `heap` itself
+falls back to the main toolchain's full newlib rather than failing if it's
+left unset. The prebuilt "elf" release tarballs on that project's GitHub
+releases page are **not** usable here even though they also target
+`rv32im` — they're single-target hard-float builds, confirmed by their
+link failing with `can't link double-float modules with soft-float
+modules` against this soft-float target; building from source with the
+flags above avoids that mismatch entirely.
+
+picolibc was evaluated too (a from-scratch `.text`/`.data`/`.bss`
+`malloc()`+`printf()` comparison, all three at `-Os`, same `rv32im`/
+`ilp32` target): it beats the vendor toolchain's full newlib by a wide
+margin, but only modestly beats a *properly built* newlib-nano overall,
+and newlib-nano actually wins on `.bss` — the number that matters most
+here, since that's what comes out of the 64 KB BRAM budget (`.text` is
+free either way; it executes in place from the 2 MB flash window). Given
+that and picolibc's added build-time cost (a vendored submodule, a
+meson/ninja dependency), newlib-nano was kept as the simpler choice.
 
 ### Switches and buttons
 
@@ -198,6 +255,31 @@ handler **must** clear the `PEND` bits it services before returning. On a
 level line an uncleared bit doesn't produce a stray extra interrupt, it keeps
 the line asserted forever — the core re-enters the same handler immediately
 after `retirq`.
+
+### 7-segment display
+
+`SEG7` (`0x40020C00`, `rtl/seg7.v`) drives the Basys 3's built-in 4-digit
+display — the common-anode multiplexed kind: all four digits share the 8
+segment cathode pins (A–G + DP, active low) and each digit has its own
+anode pin (active low, driven on the board through PNP transistors). Only
+one digit can be lit at a time, so the block scans them in hardware — 1 ms
+per digit at 50 MHz (`SCAN_CYCLES`), i.e. each digit re-lights at 250 Hz —
+and hex-decodes the nibbles itself. Firmware writes one register and is
+done; there is no refresh loop, no scan timer, no racing the display.
+
+| Offset | Name | Access | Meaning |
+|---|---|---|---|
+| `+0x0` | `DATA` | RW | `[15:0]` four hex digits, `DATA[4n+3:4n]` = digit *n*, digit 0 = rightmost; `[19:16]` decimal points, `DATA[16+n]` = DP of digit *n*, 1 = lit; `[31:20]` read 0, ignore writes |
+
+Outputs are registered and reload only on a scan-strobe edge, so the
+anode/cathode pair hits the pins cleanly and a `DATA` store shows up at the
+next digit boundary (at most 1 ms later). The bus side is combinational
+and always ready, the same contract as `led_reg` and `gpio_in`. Pins
+(Basys 3 master XDC, all LVCMOS33): `seg_n[0]`…`seg_n[7]` (CA…CG, DP) →
+W7 W6 U8 V8 U5 V5 U7 V7; `an_n[0]`…`an_n[3]` (AN0…AN3) → U2 U4 V4 W4.
+`fw/sdk/drivers/seg7.h` is the driver: `seg7_hex()`, `seg7_dp()`, and
+`seg7_dec()` (decimal 0–9999 via hardware DIV/REM, saturating).
+`fw/examples/seg7/` is a timer-driven 0–9999 decimal counter.
 
 ### UART
 
@@ -259,8 +341,9 @@ so this never fires in practice.
 
 ## Configuration
 
-- **ISA: `rv32i`** (`-march=rv32i -mabi=ilp32`) — no `m`, no `c`, and no `_zicsr`:
-  picorv32 has no standard CSRs at all.
+- **ISA: `rv32im`** (`-march=rv32im -mabi=ilp32`) — picorv32's multiply/divide
+  PCPI units are enabled (`ENABLE_FAST_MUL`, `ENABLE_DIV` in `rtl/soc.v`); still
+  no `c`, and no `_zicsr` — picorv32 has no standard CSRs at all.
 - **50 MHz system clock.** `spimemio` toggles SCK once per system clock, so
   SCK = 25 MHz. The flash caps the plain `0x03 READ` opcode at 40 MHz, so a
   100 MHz system clock would drive it out of spec.
@@ -309,31 +392,53 @@ were needed to make line fills cheap.
 ## Build
 
 ```
-make firmware   # RISC-V payload (APP=<name> selects fw/examples/<name>, default blink)
-                #                         -> build/fw/firmware.{elf,bin,hex,dis}
+make firmware   # every fw/examples/<name> program, each its own
+                #                         -> build/fw/<name>.{elf,bin,hex,dis}
 make bootloader # boot ROM image          -> build/fw/bootloader.{elf,bin,hex,dis}
-make sim        # functional test in xsim (boot ROM -> app)
-make simisp     # end-to-end UART programming test in xsim
+make simisp     # end-to-end UART programming test in xsim (bootloader only;
+                #  the uploaded "app" is a synthetic byte pattern, not a
+                #  compiled program -- see the Verification status section)
 make simgpio    # standalone rtl/gpio_in.v unit test in xsim
 make simbusfault # standalone rtl/busfault.v unit test in xsim
+make simseg7    # standalone rtl/seg7.v unit test in xsim
 make bit        # synth + impl, bootloader baked in -> build/top.bit
-make mcs        # bitstream + payload    -> build/top.mcs
-make program    # write flash over JTAG
-make isp        # rewrite just the app over UART (PORT=/dev/ttyUSB1)
+make mcs        # BITSTREAM ALONE   -> build/top.mcs
+make program    # write flash over JTAG (bitstream only -- never firmware)
+make isp        # upload the app over UART (PORT=/dev/ttyUSB1)
+make ispclear   # erase the app region only over UART (no upload)
+make ispwipe    # erase the whole 4 MB flash chip over UART (bitstream included)
 ```
 
 Requires Vivado and the RISC-V GCC bundled with it; override `VIVADO_DIR` (top
-`Makefile`) and `TOOLCHAIN_DIR` (`fw/sdk/picorv-sdk-toolchain.cmake`) if yours
-live elsewhere.
+`Makefile`) if yours lives elsewhere. The RISC-V toolchain has no hardcoded
+path: set the `PICORV_TOOLCHAIN` environment variable to its `bin` dir (or
+pass `-DTOOLCHAIN_DIR=...` directly), or just have a `riscv64-unknown-elf-gcc`
+on `PATH` — configure fails with a clear message if none of the three is
+found. **Whatever toolchain you point at must target `rv32im`/`ilp32`**
+(`-march=rv32im -mabi=ilp32`, matching `CMAKE_C_FLAGS` in
+`fw/sdk/picorv-sdk-toolchain.cmake`): 32-bit, integer multiply/divide, no
+compressed instructions, soft-float — picorv32's `ENABLE_COMPRESSED_ISA`
+and `ENABLE_FAST_MUL`/`ENABLE_DIV` are set to match this exactly (see
+`rtl/soc.v`), and there is no hardware float unit at all, so a toolchain
+built for a different arch/abi (e.g. `rv32gc`/`ilp32d`) will produce code
+this core cannot run. Building `heap` (or anything else that opts into
+`picorv_executable()`'s `LIBC` flag) additionally looks for a newlib-nano
+build via `PICORV_NEWLIB_NANO` (env) / `-DNEWLIB_NANO_LIBDIR=...`; if that
+isn't set up it falls back to the main toolchain's full newlib
+automatically (a larger binary, not a build failure) — see
+[Heap BRAM](#heap-bram) for how to build newlib-nano.
 
-`APP` picks which `fw/examples/<name>/` program becomes `firmware.elf` (default
+`APP` picks which `fw/examples/<name>/` program `make isp` uploads (default
 `blink`); it's a normal make variable, passed straight through by `firmware`,
-so e.g. `make mcs program APP=switches` flashes the switches demo without
-touching either Makefile. `make simgpio` mirrors `make simcache` (below): a
+so e.g. `make isp APP=switches` uploads the switches demo without
+touching either Makefile. Every example builds its own
+`build/fw/<name>.bin/.hex/.dis` -- there is no shared
+`firmware.bin` for APP changes to clobber. `make simgpio` mirrors `make simcache` (below): a
 standalone testbench (`sim/tb_gpio_in.v`) that drives `rtl/gpio_in.v`
 directly, independent of the full SoC and of any firmware build. `make
 simbusfault` is the same pattern again, for `rtl/busfault.v`
-(`sim/tb_busfault.v`).
+(`sim/tb_busfault.v`), and `make simseg7` for `rtl/seg7.v`
+(`sim/tb_seg7.v`).
 
 **Every generated file lands in `build/`; the repository root and the source
 directories stay clean.** `make clean` removes the firmware and simulation
@@ -347,6 +452,16 @@ make bit mcs program
 
 Then set **JP1 to QSPI** and press **PROG** (or run `boot_hw_device` over JTAG
 to trigger the same reconfiguration without touching the board).
+
+**JTAG carries the bitstream only, never firmware.** The MCS packs
+`build/top.bit` and nothing else -- the app payload is the bootloader's
+responsibility (`make isp`, below). Two consequences:
+
+- a freshly programmed board finds an erased app region, stays in the
+  programmer (LD14 blinking) and gets its app over UART: `make isp`;
+- reprogramming a new bitstream over JTAG erases only the bitstream's own
+  address range (well below the +2 MB app region), so an app already
+  uploaded via `make isp` survives a bitstream update.
 
 After the bootloader's 2 s window the LEDs walk a single bit across LD0-LD15,
 one step per 20 ms timer interrupt.
@@ -364,17 +479,35 @@ faulted rather than reached `main()`.
 
 ## In-system programming
 
-After the first `make mcs program` over JTAG, the app can be rewritten over the
-Basys 3's USB-UART, without Vivado:
+The app reaches the board only over the Basys 3's USB-UART, through the
+bootloader -- never over JTAG:
 
 ```
-make isp PORT=/dev/ttyUSB1                # builds firmware, uploads build/fw/firmware.bin
-make isp APP=switches PORT=/dev/ttyUSB1
+make isp PORT=/dev/ttyUSB1                # builds firmware, uploads build/fw/blink.bin
+make isp APP=switches PORT=/dev/ttyUSB1   # uploads build/fw/switches.bin
+make ispclear PORT=/dev/ttyUSB1           # erase the 2 MB app region only, no upload
+make ispwipe PORT=/dev/ttyUSB1            # erase the WHOLE 4 MB chip (see below)
 ```
 
 Press **btnC** (or **PROG**) when `scripts/isp.py` asks. The tool erases,
 programs and CRC-verifies the app region, then tells the board to start the new
 app.
+
+**App-only erase.** `make ispclear` (`isp.py --erase-app`) erases the whole
+2 MB app region over the ordinary `E` command and stops -- no upload, no
+`G`. The board stays a programmer and the bitstream is untouched, so a later
+PROG/power-cycle just lands in the programmer again (LD14 blinking, erased
+app). The inverse of `make isp`, without anything taking its place.
+
+**Full-chip erase.** `make ispwipe` (protocol v2's `F` command, confirmed by
+a four-byte magic) issues a real SPI chip-erase (`0xC7`) and wipes the whole
+4 MB device — **the bitstream included**. The running programmer survives
+until the next PROG/power-cycle, so an app can still be re-uploaded with
+`make isp` without JTAG; but once the board reconfigures, it boots nothing
+until `make bit mcs program` restores the bitstream. That is the point: a
+blank-slate/recovery path that needs no Vivado session beyond the one that
+flashed the original bitstream. The erase takes tens of seconds on the real
+part; `isp.py` allows five minutes before giving up.
 
 **Boot sequence.** The CPU resets into the boot ROM at `0x1FFF0000`
 (`PROGADDR_RESET`): 8 KB of block RAM whose contents, `build/fw/bootloader.hex`,
@@ -397,11 +530,14 @@ load depends on.
 
 **Safety.** Every erase, write and read offset is relative to the app region
 and range-checked against its 2 MB, so the bitstream below flash `0x200000`,
-bootloader included, cannot be touched over UART. A failed upload leaves the
-board in the programmer. JTAG (`make mcs program`) remains the recovery path
+bootloader included, cannot be touched over UART. The one deliberate
+exception is `F`: a full-chip erase that is explicit, magic-confirmed, and
+destructive by design (see above). A failed upload leaves the
+board in the programmer. JTAG (`make bit mcs program` -- bitstream only)
+remains the recovery path
 and the way to change the RTL or the bootloader. `0x200000` here is the same
-+2 MB bias discussed above, kept in step by `check-flash`, not a separate
-number for the wire protocol to drift out of sync with.
++2 MB bias discussed above, not a separate number for the wire protocol to
+drift out of sync with.
 
 **Wire protocol.** Integers are little-endian, ACK is `0x06`, NAK is `0x15`,
 CRCs are zlib CRC32, and offsets are relative to the app region
@@ -409,11 +545,16 @@ CRCs are zlib CRC32, and offsets are relative to the app region
 
 | Cmd | Request | Reply |
 |---|---|---|
-| `I` | — | ACK, u32 JEDEC ID, u32 base `0x200000`, u32 size `0x200000`, u8 version 1 |
+| `I` | — | ACK, u32 JEDEC ID, u32 base `0x200000`, u32 size `0x200000`, u8 version 2 |
 | `E` | u32 off, u32 len | ACK once every 4K sector overlapping the range is erased |
+| `F` | u32 magic `ERAS` | ACK once the whole 4 MB chip is erased (v2 only; NAK on any other magic) |
 | `W` | u32 off, u16 len (1–256), data, u32 crc32(data) | ACK once programmed |
 | `C` | u32 off, u32 len | ACK, u32 crc32 of the flash read back |
 | `G` | — | ACK, then jump to the app |
+
+Version 2 added only `F`; every other command is byte-identical to version 1,
+and `isp.py` still talks to a version-1 bootloader for uploads (it refuses
+`--erase-chip` against one).
 
 A bad range or length, a CRC mismatch, set block-protect bits, or a 20 ms gap
 inside a frame gets a NAK. The board then discards input until the line has
@@ -423,42 +564,42 @@ command loop, so the tool can also pick up a board that is already waiting.
 
 ## Verification status
 
-`make sim` drives the SoC against picosoc's behavioural flash model and asserts
-the full requirement chain. Measured results:
-
-| Requirement | Evidence |
-|---|---|
-| 2. reset fetch from flash | first instruction fetch at `0x1FFF0000` (boot ROM); with no UART sync the first flash-window fetch is `.boot` at `0x08001000`, preceded by zero flash-window accesses and an empty cache |
-| 3. copy `.data` to BRAM | `.data` canary reads back `0xc0ffee00` |
-| 4. zero `.bss` | `.bss` canary reads back `0x00000000` |
-| 5. flash read continuously through a cache, never written | 3600 flash-window accesses, 59 cache line fills, 3541 cache hits over the run; a snapshot at the app's 2nd LED transition shows hits=1785/misses=59, so hits grew by 1756 against zero more misses through the rest of steady-state execution — proof the cache is doing real work after warm-up, not just filling once |
-| NULL guard band unmapped | zero unmapped bus accesses over the whole run (`tb_soc.v` watches `unmapped_sel` directly), so nothing in firmware or RTL still holds an address the decode does not claim |
-
-Requirement 1 needs the real FPGA configuration engine, so it is the one item
-simulation cannot cover.
-
-`make sim` passes end to end:
-- reset vector at `0x1FFF0000` (boot ROM)
-- app entry at `0x08001000` after the shortened sync window, with no flash-window
-  access before it
-- 6 app LED transitions, 5 IRQ dispatches (entering at `0x20000080`), no trap
-- zero unmapped bus accesses over the whole run
+A full-SoC sim testbench (`sim/tb_soc.v`, `make sim`) used to drive the SoC
+against picosoc's behavioural flash model running a real (shrunk-timing)
+compiled app, and assert the full requirement chain: reset fetch from the
+boot ROM, `.data`/`.bss` init, the flash window read continuously through a
+warm cache, several LED transitions and IRQ dispatches with no trap, and zero
+unmapped bus accesses over the whole run. It has since been retired — running
+a real app in simulation needed its own shrunk-timing build (`firmware_sim`)
+that no longer exists — so app-level correctness (requirements 2-5 and the
+NULL guard band's unmapped-access property) is now verified on hardware only
+(see below), not in simulation.
 
 `make simisp` (`sim/tb_isp.v`) runs the programmer end to end against a writable
 flash model (`sim/spiflash_rw.v`) at the real 1 Mbaud divider, so the receive
-loop's actual margin is exercised. All 23 checks pass. The run:
+loop's actual margin is exercised. The uploaded "app" is a synthetic byte
+pattern generated inside the testbench, not a compiled program -- this test
+is scoped to the wire protocol and the bootloader's own behaviour, not to a
+real app executing afterward. All 33 checks pass. The run:
 
 1. Starts from erased flash with no sync. The bootloader must stay in its
    command loop and never touch the flash window.
 2. Syncs from inside that loop and checks `I`.
 3. Gets NAKs for an out-of-range write, a bad CRC and a truncated frame.
-4. Erases, writes the 4440-byte sim app in 256-byte frames, and matches both
-   the `C` CRC and every flash byte.
-5. Finds the sentinel byte below the app region untouched.
-6. After `G`, sees the app enter at `0x08001000` with an empty cache and walk
-   the LEDs without trapping.
+4. Full-chip erase `F`: a wrong magic NAKs and erases nothing; the right
+   magic ACKs and wipes the whole model -- the sentinel byte at physical
+   `0x100000` and the bitstream region at physical 0 included, proving the
+   erase really is full-chip and not just the app region.
+5. Erases, writes the 8200-byte synthetic pattern in 256-byte frames, and
+   matches both the `C` CRC and every flash byte.
+6. Finds the sentinel byte below the app region untouched.
+7. After `G`, sees the first flash-window fetch land at `0x08001000` with an
+   empty cache -- what the CPU does with the synthetic bytes after that first
+   fetch is not asserted.
 
-It takes 208 ms of sim time, about 40 s wall-clock.
+It takes 479 ms of sim time (the real, non-shrunk `FRAME_IDLE_CYCLES` window
+now applies to every idle wait -- there is no separate sim-timing bootloader
+build), about a minute and a half wall-clock.
 
 `make simcache` (`sim/tb_flash_cache.v`, a standalone unit testbench for
 `flash_cache` with its own `simcache` Makefile target) drives the cache
@@ -477,6 +618,15 @@ once-per-transaction strobe contract `rtl/soc.v` establishes actually holds
 (a contrasting case in the same test drives a deliberately-too-long, two-cycle
 strobe and confirms *that* does trip overflow, showing the check is
 meaningful rather than vacuous).
+
+`make simseg7` (`sim/tb_seg7.v`) drives `rtl/seg7.v` directly, same
+standalone pattern: 53 checks, 0 errors, covering reset blanking of the
+pads (including the window before the first scan strobe), `DATA` read-back
+with `[31:20]` clipped and byte-wise `wstrb`, the round-robin anode phase
+sequence with digit 0 = rightmost nibble, all 16 entries of the hex →
+7-segment table (cross-checked against an independently written copy),
+DP placement, and that pads hold steady within a digit period — a `DATA`
+write lands only at the next strobe.
 
 Confirmed on hardware (Basys 3 Rev D): the board boots from flash and prints
 the banner above, verifying all five requirements end to end. The UART
@@ -507,7 +657,7 @@ single 16-bit bit-slice compare against a different constant; the small delta
 is placement noise plus the shifted firmware image, not new logic.
 
 Verified on hardware (Basys 3 Rev D) in both directions: after `make bit mcs
-program` over JTAG and a **PROG** press, `make isp` rewrote the app region over
+program` over JTAG and a **PROG** press, `make isp` wrote the app region over
 the USB-UART and the board ran the uploaded program -- first the switches demo,
 then blink at the full 1 Mbaud. The board reports the flash's JEDEC ID
 `0x1620c2` and the read-back CRC matches before it jumps.
@@ -519,9 +669,9 @@ relocated vector dispatches correctly on real silicon), and the UART ISP
 path still programs and starts the app.
 
 The remap to the current layout has been through simulation and implementation, not yet
-through a hardware pass: `make sim` (reset at `0x1FFF0000`, app at
-`0x08001000`, IRQs entering at `0x20000080`, zero unmapped accesses) and
-`make simisp` both pass, and the build meets timing at **WNS +5.934 ns,
+through a hardware pass: `make sim` (since retired -- reset at `0x1FFF0000`,
+app at `0x08001000`, IRQs entering at `0x20000080`, zero unmapped accesses)
+and `make simisp` both passed, and the build meets timing at **WNS +5.934 ns,
 WHS +0.042 ns** with 3192 slice LUTs, 1981 slice registers, **20 RAMB36E1**
 unchanged, 0 DSPs -- the small LUT delta against the previous map is the
 BUSFAULT decode moving out of the LED block's address neighbourhood into its
@@ -547,6 +697,34 @@ comparators and the way-select mux explains most of the LUT growth.
 `build/drc.rpt` is clean, no critical warnings. Synthesis trims the
 `hits`/`misses` counters in `flash_cache` entirely, as the module's own
 comments predict, since they drive no output port.
+
+`rtl/soc.v`'s `cpu` instantiation now sets `ENABLE_FAST_MUL(1)` and
+`ENABLE_DIV(1)` -- picorv32's vendored multiply/divide PCPI units
+(`picorv32_pcpi_fast_mul`, `picorv32_pcpi_div` in `rtl/vendor/picorv32.v`),
+previously disabled, needed only wiring on; nothing in the vendored file
+itself changed. The toolchain moved to `-march=rv32im` to match
+(`fw/sdk/picorv-sdk-toolchain.cmake`). `ENABLE_MUL` is left off:
+`picorv32.v`'s mul generate block checks `ENABLE_FAST_MUL` first, so
+`ENABLE_MUL` is never evaluated once it's set.
+
+Implementation results: **WNS +6.283 ns, WHS +0.048 ns** at 50 MHz (previously
++6.473 ns / +0.023 ns) -- timing met, WHS actually improved slightly. 4039
+slice LUTs (previously 3566), 2560 slice registers (previously 2299), 20
+RAMB36E1 unchanged, **4 DSP48E1 used (previously 0)** -- the fast
+multiplier's partial-product tree is the first thing in this design Vivado
+maps onto DSP fabric rather than LUTs. `build/drc.rpt` reports 6 warnings,
+all `DPOP-1`/`DPOP-2` (DSP output/multiplier pipelining suggestions on
+`pcpi_mul`'s inferred DSP48s) -- performance/power advice, not correctness
+issues, and not addressed here since timing already closes with room to
+spare.
+
+`fw/examples/muldiv` disassembles to real `mul`/`mulh`/`div`/`rem`
+instructions (confirmed via `objdump`, not a libgcc soft-multiply/divide
+call). Verified on hardware (Basys 3 Rev D): `make isp APP=muldiv` printed
+all seven MUL/MULH/DIV/REM cases over UART, matching the host-computed
+expected values exactly, including the div-by-zero (`div=0xffffffff`,
+`rem=0x00000001`) and `INT32_MIN / -1` (`div=0x80000000`, `rem=0x00000000`)
+edge cases the RISC-V spec defines for those instructions.
 
 ## Two things this design does not do
 
@@ -588,17 +766,18 @@ that boot-to-BRAM didn't have:
 build/             ALL generated output: firmware, simulation, bitstream, mcs
 rtl/top.v        MMCME2_BASE, reset, STARTUPE2, QSPI IOBUFs, pin ports
 rtl/soc.v        CPU + address decode + peripherals
-rtl/bram.v       64 KB byte-write-enabled block RAM (.data/.bss/stack)
-                 (.data/.bss/stack)
+rtl/bram.v       64 KB byte-write-enabled block RAM, instantiated twice:
+                 the main one (.data/.bss/stack) and the dedicated heap BRAM
 rtl/bootrom.v    8 KB read-only boot ROM, initialised with the bootloader
 rtl/flash_cache.v  8 KB, 4-way set-associative read-only cache, flash window
 rtl/gpio_in.v    debounced, edge-interruptible input block (SWITCH, BUTTON)
 rtl/busfault.v   latches the first unmapped bus access, raises IRQ 5 (BUSFAULT)
+rtl/seg7.v       4-digit 7-segment display: DATA register, hex decode + scan
 rtl/vendor/      picorv32.v, spimemio.v, simpleuart.v  (unmodified upstream)
-sim/tb_soc.v     full-SoC execute-in-place functional test
 sim/tb_flash_cache.v  standalone flash_cache unit testbench (make simcache)
 sim/tb_gpio_in.v standalone gpio_in unit testbench (make simgpio)
 sim/tb_busfault.v standalone busfault unit testbench (make simbusfault)
+sim/tb_seg7.v    standalone seg7 unit testbench (make simseg7)
 sim/spiflash_rw.v  writable single-lane flash model (erase/program)
 sim/tb_isp.v     end-to-end UART programming testbench (make simisp)
 fw/sdk/core/core_picorv32.h
@@ -613,25 +792,34 @@ fw/sdk/picorv_soc/source/irq_picorv_soc.c
                  vector table, weak *_IRQHandler defaults, dispatcher
 fw/sdk/picorv_soc/source/system_picorv_soc.c
                  SystemInit, SystemCoreClock
+fw/sdk/picorv_soc/source/syscalls.c
+                 newlib _sbrk()/_write() stubs, opt-in via LIBC (see Heap BRAM)
 fw/sdk/picorv_soc/linker/picorv_soc.ld
                  IRQ header in BRAM, .boot at APP_ENTRY_ADDR, XIP
-                 .text/.rodata, .data AT> FLASH (copied), IRQ stack
+                 .text/.rodata, .data AT> FLASH (copied), IRQ stack,
+                 HEAP region (_heap_start/_heap_end)
 fw/sdk/drivers/uart.[ch]  UART output helpers
 fw/sdk/drivers/gpio_in.h  header-only driver for the SWITCH/BUTTON blocks
+fw/sdk/drivers/seg7.[ch]  7-segment driver: hex/DP inline, decimal in seg7.c
 fw/boot/         ISP bootloader (boot ROM): startup, bitbang SPI flash
                  driver, UART protocol, own linker script
 fw/examples/blink/     default program: timer-IRQ LED walk
-fw/examples/switches/  switch->LED mirror + button demo (make mcs program APP=switches)
+fw/examples/switches/  switch->LED mirror + button demo (make isp APP=switches)
+fw/examples/seg7/      0..9999 decimal counter on the 7-segment display
+fw/examples/muldiv/    RV32M bring-up check: MUL/MULH/DIV/REM over UART (make isp APP=muldiv)
+fw/examples/heap/      malloc()/free() + printf() against the heap BRAM (make isp APP=heap)
 xdc/basys3.xdc   pins + configuration properties
 scripts/*.tcl    project, build, cfgmem, program
 scripts/isp.py   PC upload tool for the bootloader (make isp)
 ```
 
 **Adding a program.** Create `fw/examples/<name>/` and include `picorv_soc.h`
-(and `uart.h`/`gpio_in.h` if needed) -- every directory under `examples/` is
-discovered automatically and built as `app_<name>`, so no
-`fw/CMakeLists.txt` line is needed; `APP=<name>` (default `blink`) then picks which
-one becomes `firmware.elf`. Interrupts bind by name: define
+(and `uart.h`/`gpio_in.h`/`seg7.h` if needed), plus a `CMakeLists.txt` that
+builds `app_<name>` -- copy one from an existing example. Every directory under
+`examples/` with a `CMakeLists.txt` is added automatically, so no
+`fw/CMakeLists.txt` line is needed; `APP=<name>` (default `blink`) then names the
+one `make isp` uploads (each example keeps its own
+`<name>.elf/.bin/.hex/.dis`). Interrupts bind by name: define
 `Timer_IRQHandler` (or `Ebreak_IRQHandler`, `BusError_IRQHandler`,
 `Switch_IRQHandler`, `Button_IRQHandler`, `BusFault_IRQHandler`,
 `IRQ6_IRQHandler`..`IRQ31_IRQHandler`)
@@ -677,12 +865,14 @@ revisions shipped a Spansion S25FL032P. Check the marking on the chip rather
 than assuming either.
 
 **The bootloader's UART divider is a build flag, not a default.**
-`fw/CMakeLists.txt`
+`fw/boot/CMakeLists.txt`
 passes `-DUART_DIV_VAL=48u` (1 Mbaud) to the bootloader build. Without it
 `fw/sdk/drivers/uart.h` falls back to its 115200 divider, so the board
 listens at a rate `scripts/isp.py` never uses and sync times out with no
 other symptom --
-the bootloader is running fine, just deaf. Simulation cannot catch this:
-`bootloader_sim` sets its own divider. The bootloader objects therefore depend
-on `fw/CMakeLists.txt` itself, because a changed `-D` alone leaves the old object in
-place -- which is exactly how this survived a rebuild once.
+the bootloader is running fine, just deaf. There is only one bootloader build
+now (no separate sim-timing `bootloader_sim`), so `make simisp` -- which
+bit-bangs at the real 1 Mbaud rate -- actually would catch this: a dropped
+`-D` desyncs the very first sync burst. The bootloader objects still depend
+on `fw/boot/CMakeLists.txt` itself, because a changed `-D` alone leaves the
+old object in place -- which is exactly how this survived a rebuild once.

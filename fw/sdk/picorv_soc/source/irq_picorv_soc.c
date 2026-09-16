@@ -51,8 +51,9 @@ static void fault_puts(const char *s)
         fault_putc(*s++);
 }
 
-/* 8 hex digits, shifts only: rv32i has no M extension, so no '/' or '%'
- * anywhere (no __udivsi3 reference). */
+/* 8 hex digits, shifts only -- no '/' or '%', and no __udivsi3 reference.
+ * This build is rv32im now, but a fault handler is the wrong place to lean
+ * on hardware div's variable latency, so it stays shift-based regardless. */
 static void fault_puthex(uint32_t v)
 {
     static const char hex[] = "0123456789abcdef";
@@ -130,8 +131,8 @@ void Button_IRQHandler(void)   WEAK_ALIAS(Default_Handler);
  * decoded peripheral is exactly the kind of bug Default_Handler's silent
  * count-and-return would hide. It should be loud. */
 void BusFault_IRQHandler(void) WEAK_ALIAS(Fault_Handler);
-void IRQ6_IRQHandler(void)     WEAK_ALIAS(Default_Handler);
-void IRQ7_IRQHandler(void)     WEAK_ALIAS(Default_Handler);
+void IRQ6_IRQHandler(void)    WEAK_ALIAS(Default_Handler);
+void IRQ7_IRQHandler(void)    WEAK_ALIAS(Default_Handler);
 void IRQ8_IRQHandler(void)     WEAK_ALIAS(Default_Handler);
 void IRQ9_IRQHandler(void)     WEAK_ALIAS(Default_Handler);
 void IRQ10_IRQHandler(void)    WEAK_ALIAS(Default_Handler);
@@ -169,8 +170,8 @@ IRQHandler_t __VECTOR_TABLE[32] __attribute__((section(".isr_vector"), used)) = 
     BusError_IRQHandler,    /*  2  misaligned / bus error       */
     Switch_IRQHandler,      /*  3  SWITCH gpio_in: |PEND        */
     Button_IRQHandler,      /*  4  BUTTON gpio_in: |PEND        */
-    BusFault_IRQHandler,    /*  5  BUSFAULT recorder: |PEND     */
-    IRQ6_IRQHandler,        /*  6..31  cpu_irq[31:6], tied off  */
+    BusFault_IRQHandler,     /*  5  BUSFAULT recorder: |PEND     */
+    IRQ6_IRQHandler,         /*  6..31  cpu_irq[31:6], tied off  */
     IRQ7_IRQHandler,
     IRQ8_IRQHandler,
     IRQ9_IRQHandler,

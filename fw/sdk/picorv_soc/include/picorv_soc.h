@@ -1,7 +1,7 @@
 /* Device header for the PicoRV32 SoC in rtl/soc.v -- the one header a
- * program includes. Mirrors the memory map decoded in rtl/soc.v; "cmake
- * --build build/fw --target check-map" verifies that mechanically on every
- * firmware build, with rtl/soc.v as the authority.
+ * program includes. Mirrors the memory map decoded in rtl/soc.v, which is
+ * the authority; there is no mechanical check tying the two together any
+ * more, so this must be kept in sync by hand.
  */
 
 #ifndef PICORV_SOC_H
@@ -14,6 +14,8 @@
 #define FLASH_BASE    0x08000000    /* XIP window; phys 0x200000, biased in rtl/soc.v  */
 #define BOOTROM_BASE  0x1FFF0000    /* boot ROM, PROGADDR_RESET -- the ISP bootloader  */
 #define BRAM_BASE     0x20000000    /* rtl/bram.v: .isr_vector/.itcm, .data/.bss/stack */
+#define HEAP_BASE     0x30000000    /* rtl/bram.v: dedicated second instance, heap only */
+#define HEAP_SIZE     0x10000       /* 64 KB, see picorv_soc.ld's HEAP region            */
 #define PERIPH_BASE   0x40000000
 
 /* Peripherals, spaced 1 KB apart.
@@ -27,6 +29,7 @@
 #define GPIO_BASE     (PERIPH_BASE + 0x00020000)   /* LED output register */
 #define SWITCH_BASE   (PERIPH_BASE + 0x00020400)
 #define BUTTON_BASE   (PERIPH_BASE + 0x00020800)
+#define SEG7_BASE     (PERIPH_BASE + 0x00020C00)   /* 7-segment display */
 #define SPIMEM_BASE   (PERIPH_BASE + 0x00023C00)   /* flash controller config */
 
 /* The bus-fault recorder (rtl/busfault.v): an ordinary peripheral on the
@@ -109,6 +112,16 @@ typedef struct {
     volatile uint32_t OUT;      /* GPIO_BASE  bits [15:0] -> LD0..LD15 */
 } GPIO_TypeDef;
 
+/* SEG7: the 4-digit multiplexed 7-segment display (rtl/seg7.v). A single
+ * register holds everything; the scan/decode/multiplexing runs in
+ * hardware, so firmware never has to race the display. Bits [31:20] do
+ * not exist: they read 0 and writes there are ignored. See seg7.h for the
+ * driver. */
+typedef struct {
+    volatile uint32_t DATA;     /* +0x0  RW  [15:0] hex digits (digit 0 = rightmost),
+                                           [19:16] decimal points, 1 = lit */
+} SEG7_TypeDef;
+
 /* SWITCH (16 pins) and BUTTON (4 pins): two
  * instances of the same gpio_in block. DATA is the debounced level, CFG
  * holds 2 bits per pin (see GPIOIN_EDGE_* below), PEND is a sticky
@@ -137,6 +150,7 @@ typedef struct {
 #define GPIO          ((GPIO_TypeDef *)GPIO_BASE)
 #define SWITCH        ((GPIOIN_TypeDef *)SWITCH_BASE)
 #define BUTTON        ((GPIOIN_TypeDef *)BUTTON_BASE)
+#define SEG7          ((SEG7_TypeDef *)SEG7_BASE)
 #define BUSFAULT      ((BUSFAULT_TypeDef *)BUSFAULT_BASE)
 
 /* SPIMEM->CFG bit layout (rtl/vendor/spimemio.v cfgreg_do/config_* regs).
@@ -160,7 +174,9 @@ typedef struct {
  * fw/sdk/picorv_soc/linker/picorv_soc.ld, inside the flash window).
  * The bootloader (fw/boot/boot.c) jumps here after a successful 'G' or
  * an unsynced timeout. Not the CPU's reset vector -- that is BOOTROM_BASE,
- * the boot ROM. check-irq ties this to firmware.elf's Reset_Handler. */
+ * the boot ROM. Must be kept in sync by hand with the selected app's own
+ * Reset_Handler address -- there is no mechanical check tying them together
+ * any more. */
 #define APP_ENTRY_ADDR  (FLASH_BASE + 0x1000)
 
 /* BUTTON bit assignment: bit 0 = U, 1 = L, 2 = R, 3 = D. */
@@ -168,6 +184,9 @@ typedef struct {
 #define BTN_L         (1u << 1)
 #define BTN_R         (1u << 2)
 #define BTN_D         (1u << 3)
+
+/* SEG7->DATA decimal-point bit for digit n (0 = rightmost), 1 = lit. */
+#define SEG7_DP(n)    (1u << (16 + (n)))
 
 /* Per-pin CFG edge modes, 2 bits each: bit0 = rising, bit1 = falling. */
 #define GPIOIN_EDGE_NONE    0u

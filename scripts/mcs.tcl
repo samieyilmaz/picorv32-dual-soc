@@ -1,19 +1,21 @@
-# Pack the bitstream and the firmware payload into a single flash image.
+# Pack the bitstream ALONE into a flash image.
 #
-# The payload offset MUST match the +2MB bias in rtl/soc.v (FLASH_PHYS_BASE)
-# and the FLASH origin in fw/sdk/picorv_soc/linker/picorv_soc.ld --
-# "cmake --build build/fw --target check-flash" enforces this mechanically, rather than leaving it
-# to this comment. Override with: vivado -mode batch -source scripts/mcs.tcl -tclargs <offset>
+# The app payload is deliberately NOT part of this file and never will be:
+# firmware reaches the flash only through the bootloader over UART
+# ("make isp"), never over JTAG. JTAG carries exactly one thing -- the
+# bitstream (boot ROM included, since it is synthesised into BRAM). A
+# freshly programmed board therefore boots into the programmer (LD14
+# blinking, erased app region) and gets its app from "make isp".
+#
+# Side effect worth knowing: because this image covers only the bitstream's
+# own address range (well below the +2 MB app region), reprogramming over
+# JTAG leaves an already-uploaded app in place.
 
 set root   [file normalize [file join [file dirname [info script]] ..]]
 set outdir $root/build
 
-set offset 0x00200000
-if {$argc > 0} { set offset [lindex $argv 0] }
-
 write_cfgmem -format mcs -interface spix4 -size 4 \
-    -loadbit  "up 0x00000000 $outdir/top.bit" \
-    -loaddata "up $offset $root/build/fw/firmware.bin" \
+    -loadbit "up 0x00000000 $outdir/top.bit" \
     -force -file $outdir/top.mcs
 
-puts "wrote $outdir/top.mcs  (payload at $offset)"
+puts "wrote $outdir/top.mcs  (bitstream only -- the app is uploaded with 'make isp')"

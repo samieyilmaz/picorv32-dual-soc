@@ -8,16 +8,17 @@
 
 #define UART_BAUD 115200u
 
-/* Overridden by the simulation build: the hardware value is far too slow
- * to simulate. */
+/* Overridden by fw/boot/CMakeLists.txt (-DUART_DIV_VAL=48u, 1 Mbaud): the
+ * bootloader's UART ISP protocol needs to match scripts/isp.py's rate,
+ * not this driver's ordinary console default. */
 #ifndef UART_DIV_VAL
 #define UART_DIV_VAL (SYS_CLK_HZ / UART_BAUD)
 #endif
 
 /* Inline on purpose: UART_DIV_VAL is resolved in the calling program's
- * translation unit, so the program's SIM_DEFS override applies without a
- * separate sim build of uart.c -- and the divide is constant-folded (no
- * libgcc divide). */
+ * translation unit, so a program's own -D override (like the bootloader's
+ * above) applies without a separate build of uart.c -- and the divide is
+ * constant-folded (no libgcc divide). */
 static inline void uart_init(void)
 {
     UART->DIV = UART_DIV_VAL;

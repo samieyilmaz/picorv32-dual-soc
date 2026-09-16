@@ -8,9 +8,8 @@ RTL     := $(ROOT)/rtl/vendor/picorv32.v   \
            $(ROOT)/rtl/flash_cache.v       \
            $(ROOT)/rtl/gpio_in.v           \
            $(ROOT)/rtl/busfault.v          \
+           $(ROOT)/rtl/seg7.v              \
            $(ROOT)/rtl/soc.v
-
-SIMSRC  := $(RTL) $(ROOT)/sim/vendor/spiflash.v $(ROOT)/sim/tb_soc.v
 
 # End-to-end UART ISP test: the real RTL plus the bitbang-SPI flash model
 # (NOT the vendor spiflash, which only supports spimemio's own sequencing)
@@ -30,33 +29,23 @@ GPIOSRC := $(ROOT)/rtl/gpio_in.v $(ROOT)/sim/tb_gpio_in.v
 # firmware build.
 BUSFAULTSRC := $(ROOT)/rtl/busfault.v $(ROOT)/sim/tb_busfault.v
 
-sim:
-	cmake -S $(ROOT)/fw -B $(FWOUT) \
-	    -DCMAKE_TOOLCHAIN_FILE=$(ROOT)/fw/sdk/picorv-sdk-toolchain.cmake \
-	    -DAPP=$(APP) -DFLASH_OFFSET=$(FLASH_OFFSET)
-	cmake --build $(FWOUT) --target sim
-	@mkdir -p $(SIMDIR)
-	cd $(SIMDIR) && $(XVLOG) --nolog $(SIMSRC)
-	cd $(SIMDIR) && $(XELAB) --nolog -debug typical tb_soc -s tb_soc_sim \
-	    -generic_top BOOTROM_INIT=$(FWOUT)/bootloader_sim.hex
-	cd $(SIMDIR) && $(XSIM) tb_soc_sim --nolog --runall \
-	    --testplusarg firmware=$(FWOUT)/firmware_sim.hex
+# Standalone testbench for the 7-segment display block alone -- no soc.v,
+# no firmware build.
+SEG7SRC := $(ROOT)/rtl/seg7.v $(ROOT)/sim/tb_seg7.v
 
 # End-to-end UART ISP test: sync, identify, erase, program, verify, jump --
-# see sim/tb_isp.v. +app/+applen hand it the same shrunken firmware image
-# "make sim" already builds, so this needs no separate fw goal for that part.
+# see sim/tb_isp.v. The uploaded "app" is a synthetic byte pattern generated
+# inside the testbench itself, not a compiled program, so this needs no
+# firmware build beyond the one bootloader image (real hardware timing --
+# there is no separate sim-timing bootloader build any more) it boots from.
 simisp:
-	cmake -S $(ROOT)/fw -B $(FWOUT) \
-	    -DCMAKE_TOOLCHAIN_FILE=$(ROOT)/fw/sdk/picorv-sdk-toolchain.cmake \
-	    -DAPP=$(APP) -DFLASH_OFFSET=$(FLASH_OFFSET)
-	cmake --build $(FWOUT) --target sim
+	$(FW_CONFIGURE)
+	$(FW_BUILD) bootloader
 	@mkdir -p $(SIMDIR)
 	cd $(SIMDIR) && $(XVLOG) --nolog $(ISPSRC)
 	cd $(SIMDIR) && $(XELAB) --nolog -debug typical tb_isp -s tb_isp_sim \
-	    -generic_top BOOTROM_INIT=$(FWOUT)/bootloader_sim.hex
-	cd $(SIMDIR) && $(XSIM) tb_isp_sim --nolog --runall \
-	    --testplusarg app=$(FWOUT)/firmware_sim.hex \
-	    --testplusarg applen=$$(stat -c%s $(FWOUT)/firmware_sim.bin)
+	    -generic_top BOOTROM_INIT=$(FWOUT)/bootloader.hex
+	cd $(SIMDIR) && $(XSIM) tb_isp_sim --nolog --runall
 
 simcache:
 	@mkdir -p $(SIMDIR)
@@ -76,4 +65,10 @@ simbusfault:
 	cd $(SIMDIR) && $(XELAB) --nolog -debug typical tb_busfault -s tb_busfault_sim
 	cd $(SIMDIR) && $(XSIM) tb_busfault_sim --nolog --runall
 
-.PHONY: sim simisp simcache simgpio simbusfault
+simseg7:
+	@mkdir -p $(SIMDIR)
+	cd $(SIMDIR) && $(XVLOG) --nolog $(SEG7SRC)
+	cd $(SIMDIR) && $(XELAB) --nolog -debug typical tb_seg7 -s tb_seg7_sim
+	cd $(SIMDIR) && $(XSIM) tb_seg7_sim --nolog --runall
+
+.PHONY: simisp simcache simgpio simbusfault simseg7

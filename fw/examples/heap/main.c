@@ -1,0 +1,59 @@
+/* heap: malloc()/free() against the dedicated HEAP BRAM (rtl/soc.v
+ * HEAP_BASE, 0x30000000, 64 KB) and printf() over the UART console -- both
+ * wired up by picorv_executable()'s LIBC flag (fw/sdk/picorv-sdk.cmake) and
+ * fw/sdk/picorv_soc/source/syscalls.c's _sbrk()/_write().
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+
+#include "picorv_soc.h"
+#include "uart.h"
+
+struct node {
+    int value;
+    struct node *next;
+};
+
+int main(void)
+{
+    uart_init();
+
+    printf("heap: HEAP_BASE=0x%08lx HEAP_SIZE=0x%lx\n",
+           (unsigned long)HEAP_BASE, (unsigned long)HEAP_SIZE);
+
+    /* Build a small linked list on the heap. */
+    struct node *head = NULL;
+    for (int i = 0; i < 8; i++) {
+        struct node *n = malloc(sizeof(*n));
+        if (!n) {
+            printf("heap: malloc failed at i=%d\n", i);
+            break;
+        }
+        n->value = i * i;
+        n->next = head;
+        head = n;
+    }
+
+    printf("heap: list =");
+    for (struct node *n = head; n; n = n->next)
+        printf(" %d", n->value);
+    printf("\n");
+
+    while (head) {
+        struct node *next = head->next;
+        free(head);
+        head = next;
+    }
+
+    /* An allocation bigger than the whole HEAP region must fail cleanly. */
+    void *huge = malloc((size_t)HEAP_SIZE * 2);
+    printf("heap: oversized malloc -> %s\n",
+           huge ? "unexpectedly succeeded" : "NULL (out of memory), as expected");
+
+    printf("heap: done\n");
+
+    for (;;) {
+        __asm__ volatile ("");
+    }
+}

@@ -1,8 +1,9 @@
 # The SoC platform, split by who actually needs what -- so fw/boot/ can take
-# just the driver object instead of recompiling it (drivers/uart.c has no
-# compile-time knobs: uart_init()/uart_getc() are static inline in the
-# header, resolved per translation unit, so one compiled uart.o is correct
-# for every caller). Both OBJECT libraries, not archives -- the CPU reaches
+# just the driver objects instead of recompiling them (the drivers have no
+# compile-time knobs: uart_init()/uart_getc()/seg7_hex()/seg7_dp() are
+# static inline in their headers, resolved per translation unit, so the
+# compiled uart.o/seg7.o are correct for every caller). Both OBJECT
+# libraries, not archives -- the CPU reaches
 # _irq_stub by address, never by symbol, so an archive could silently leave
 # out the object that holds it.
 #
@@ -16,7 +17,7 @@ target_include_directories(picorv-sdk-headers INTERFACE
 
 # Peripheral drivers -- linked directly by fw/boot/ and, via picorv-sdk, by
 # every fw/examples/<name> program.
-add_library(picorv-sdk-drivers OBJECT drivers/uart.c)
+add_library(picorv-sdk-drivers OBJECT drivers/uart.c drivers/seg7.c)
 target_link_libraries(picorv-sdk-drivers PUBLIC picorv-sdk-headers)
 
 # The app-layout SoC glue: reset entry/vector table, IRQ dispatch,
@@ -27,6 +28,13 @@ add_library(picorv-sdk-startup OBJECT
     picorv_soc/source/irq_picorv_soc.c
     picorv_soc/source/system_picorv_soc.c)
 target_link_libraries(picorv-sdk-startup PUBLIC picorv-sdk-headers)
+
+# newlib-nano syscall stubs (_sbrk/_write) for programs that opt into LIBC
+# (picorv_executable()'s LIBC flag) -- kept out of picorv-sdk-startup/the
+# picorv-sdk aggregate below so every other program stays freestanding by
+# default; picorv_executable() adds this object only when LIBC is passed.
+add_library(picorv-sdk-libc OBJECT picorv_soc/source/syscalls.c)
+target_link_libraries(picorv-sdk-libc PUBLIC picorv-sdk-headers)
 
 # The full platform, for fw/examples/<name> programs: an INTERFACE
 # aggregate of both object libraries. target_link_libraries() on an

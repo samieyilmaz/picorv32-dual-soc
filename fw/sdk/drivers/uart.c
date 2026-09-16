@@ -1,5 +1,8 @@
-/* UART output helpers. No '/' or '%' anywhere: rv32i has no M extension,
- * and staying off __udivsi3 keeps these usable from any context. */
+/* UART output helpers. No '/' or '%' anywhere: this is repeated subtraction
+ * against a power-of-ten table, not a divide-hardware limitation any more
+ * (this build is rv32im) -- it stays that way so these helpers keep working
+ * from any context, including one where hardware div's variable latency or
+ * a libgcc call would be unwelcome. */
 
 #include "uart.h"
 

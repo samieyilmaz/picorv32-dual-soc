@@ -56,6 +56,24 @@ set_property -dict { PACKAGE_PIN U17 IOSTANDARD LVCMOS33 } [get_ports btnD]
 ## mechanical buttons, debounced/synchronised in rtl/gpio_in.v; do not time them.
 set_false_path -from [get_ports {btnU btnL btnR btnD}]
 
+## ---------------- 7-segment display ----------------
+## Common-anode multiplexed panel: the 8 segment pins are shared cathodes
+## (active low) and each digit has its own anode, driven on the Basys 3
+## through PNP transistors (active low). Only one anode is asserted at a
+## time -- rtl/seg7.v scans the four digits at 1 ms each.
+set_property -dict { PACKAGE_PIN W7  IOSTANDARD LVCMOS33 } [get_ports {seg_n[0]}]
+set_property -dict { PACKAGE_PIN W6  IOSTANDARD LVCMOS33 } [get_ports {seg_n[1]}]
+set_property -dict { PACKAGE_PIN U8  IOSTANDARD LVCMOS33 } [get_ports {seg_n[2]}]
+set_property -dict { PACKAGE_PIN V8  IOSTANDARD LVCMOS33 } [get_ports {seg_n[3]}]
+set_property -dict { PACKAGE_PIN U5  IOSTANDARD LVCMOS33 } [get_ports {seg_n[4]}]
+set_property -dict { PACKAGE_PIN V5  IOSTANDARD LVCMOS33 } [get_ports {seg_n[5]}]
+set_property -dict { PACKAGE_PIN U7  IOSTANDARD LVCMOS33 } [get_ports {seg_n[6]}]
+set_property -dict { PACKAGE_PIN V7  IOSTANDARD LVCMOS33 } [get_ports {seg_n[7]}]
+set_property -dict { PACKAGE_PIN U2  IOSTANDARD LVCMOS33 } [get_ports {an_n[0]}]
+set_property -dict { PACKAGE_PIN U4  IOSTANDARD LVCMOS33 } [get_ports {an_n[1]}]
+set_property -dict { PACKAGE_PIN V4  IOSTANDARD LVCMOS33 } [get_ports {an_n[2]}]
+set_property -dict { PACKAGE_PIN W4  IOSTANDARD LVCMOS33 } [get_ports {an_n[3]}]
+
 ## ---------------- USB-UART ----------------
 set_property -dict { PACKAGE_PIN B18 IOSTANDARD LVCMOS33 } [get_ports RsRx]
 set_property -dict { PACKAGE_PIN A18 IOSTANDARD LVCMOS33 } [get_ports RsTx]

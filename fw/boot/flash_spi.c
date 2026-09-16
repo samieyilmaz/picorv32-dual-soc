@@ -161,6 +161,20 @@ int flash_erase_4k(uint32_t addr)
     return 0;
 }
 
+int flash_erase_chip(void)
+{
+    if (flash_bp_set())
+        return -1;
+
+    flash_write_enable();
+    flash_cs_assert();
+    flash_xfer_byte(0xC7);         /* CE: chip erase, no address operand */
+    flash_cs_deassert();
+    flash_wait_wip();
+
+    return 0;
+}
+
 int flash_program_page(uint32_t addr, const uint8_t *buf, uint32_t len)
 {
     if (len < 1 || len > 256)

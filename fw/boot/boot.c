@@ -21,8 +21,10 @@
 
 /* ---- timing ------------------------------------------------------------- */
 
-/* 2 s at 50 MHz. Overridden by bootloader_sim (-DBOOT_WAIT_CYCLES=50000u)
- * so the testbench doesn't sit through 2 real seconds of simulated time. */
+/* 2 s at 50 MHz. There is no separate sim-timing bootloader build -- sim/
+ * tb_isp.v waits out this real window too (wait_for_sync() polls the UART
+ * concurrently with this timeout, so the testbench never actually has to
+ * sit through the full 2 s to make its point; see its check1_no_sync). */
 #ifndef BOOT_WAIT_CYCLES
 #define BOOT_WAIT_CYCLES 100000000u
 #endif
@@ -30,11 +32,12 @@
 /* 20 ms at 50 MHz: once a command letter has been read, every remaining
  * byte of that frame must arrive within this many cycles of the previous
  * one, and after a NAK the line must fall silent for this long before the
- * command loop resumes. Overridden by bootloader_sim (-DFRAME_IDLE_CYCLES
- * =20000u) -- still 40 byte periods at the 1 Mbaud rate the sim build
- * shares with the hardware. Protects against a dropped byte or a corrupted length
- * silently turning payload bytes (or a resent frame) into a stray
- * command -- e.g. a stray 'E' or 'G' inside misread data. */
+ * command loop resumes. sim/tb_isp.v's FRAME_IDLE_CYCLES/POST_NAK_IDLE_CYCLES
+ * must track this value exactly, since it is the real one used everywhere
+ * (no separate sim-timing override any more). Protects against a dropped
+ * byte or a corrupted length silently turning payload bytes (or a resent
+ * frame) into a stray command -- e.g. a stray 'E' or 'G' inside misread
+ * data. */
 #ifndef FRAME_IDLE_CYCLES
 #define FRAME_IDLE_CYCLES 1000000u
 #endif
@@ -47,16 +50,24 @@
 /* Rolling 4-byte sync match; see wait_for_sync(). */
 #define SYNC_PATTERN 0xA55AC33Cu
 
+/* Confirmation payload for 'F' (full-chip erase): the four bytes
+ * 'E','R','A','S' as they sit on the wire, little-endian assembled.
+ * 'F' is the one command whose effect cannot be undone and whose target
+ * is the whole device, bitstream included -- not just the app region --
+ * so a bare command letter is not enough. A stray 'F' (or any wrong
+ * magic) is NAK'd and drained exactly like any other bad frame. */
+#define ERASE_ALL_MAGIC 0x53415245u
+
 /* The app region is CPU-address-relative (off 0 == CPU FLASH_BASE); the
  * +2 MB bias to a physical flash address is the same one rtl/soc.v's
  * FLASH_PHYS_BASE parameter applies to the memory-mapped window.
  *
- * FLASH_PHYS_BASE is normally supplied by fw/CMakeLists.txt (BOOT_DEFS,
- * derived from FLASH_OFFSET) so this file restates nothing; the literal below
- * is only a fallback for a standalone "cmake -S fw -B build/fw" with no -D at
- * all, mirroring how BOOT_WAIT_CYCLES/FRAME_IDLE_CYCLES above are handled.
- * "cmake --build build/fw --target check-flash" cross-checks the real value
- * against rtl/soc.v, scripts/mcs.tcl and the linker script. */
+ * FLASH_PHYS_BASE is normally supplied by fw/boot/CMakeLists.txt (BOOT_DEFS,
+ * derived from fw/CMakeLists.txt's FLASH_OFFSET) so this file restates
+ * nothing; the literal below is only a fallback for a standalone build with
+ * no -D at all, mirroring how BOOT_WAIT_CYCLES/FRAME_IDLE_CYCLES above are
+ * handled. Must still agree with rtl/soc.v's FLASH_PHYS_BASE and the linker
+ * script's FLASH origin by hand. */
 #ifndef FLASH_PHYS_BASE
 #define FLASH_PHYS_BASE  0x00200000u
 #endif
@@ -165,8 +176,11 @@ static void nak_and_drain(void)
 
 /* ---- CRC32 (zlib: reflected 0xEDB88320, init/final 0xFFFFFFFF) ---------- */
 
-/* Bitwise, no table and no division/multiply -- rv32i has no M extension,
- * and a table would cost 1 KB of the bootloader's 4 KB RAM budget. */
+/* Bitwise, no table -- a table-driven CRC32 would cost 1 KB of the
+ * bootloader's 4 KB RAM budget, which matters regardless of the M
+ * extension (this build is rv32im, but that buys speed per byte, not
+ * RAM back). No division/multiply either: the classic bit-serial
+ * algorithm doesn't need them. */
 static uint32_t crc32_byte(uint32_t crc, uint8_t byte)
 {
     crc ^= byte;
@@ -185,14 +199,16 @@ static uint32_t crc32_buf(const uint8_t *buf, uint32_t len)
 
 /* ---- command handlers ---------------------------------------------------- */
 
-/* '0x49' -- ACK, JEDEC ID, region base, region size, protocol version. */
+/* '0x49' -- ACK, JEDEC ID, region base, region size, protocol version.
+ * Version 2 added the 'F' full-chip erase; version 1 otherwise behaves
+ * identically. */
 static void cmd_info(void)
 {
     reply(ACK);
     send_u32(flash_jedec());
     send_u32(FLASH_PHYS_BASE);   /* region base, physical */
     send_u32(APP_REGION_SIZE);
-    UART->DATA = 1;              /* protocol version */
+    UART->DATA = 2;              /* protocol version */
 }
 
 /* '0x45' -- u32 off, u32 len -> erase every 4K sector overlapping
@@ -224,6 +240,27 @@ static void cmd_erase(void)
                 return;
             }
         }
+    }
+    reply(ACK);
+}
+
+/* '0x46' -- u32 magic (must be ERASE_ALL_MAGIC) -> chip-erase the WHOLE
+ * 4 MB device: the app region and the bitstream below it. After this the
+ * board only boots again after a JTAG reprogram (the boot ROM lives in
+ * the bitstream's BRAM); until power-cycle the running programmer stays
+ * alive, so the host can immediately re-upload an app. The erase itself
+ * takes tens of seconds on a real part -- no reply until it finishes. */
+static void cmd_erase_all(void)
+{
+    uint32_t magic;
+
+    if (recv_u32(&magic) < 0) { nak_and_drain(); return; }
+    if (magic != ERASE_ALL_MAGIC) { nak_and_drain(); return; }
+    if (flash_bp_set()) { nak_and_drain(); return; }
+
+    if (flash_erase_chip() != 0) {
+        nak_and_drain();
+        return;
     }
     reply(ACK);
 }
@@ -351,7 +388,7 @@ static int wait_for_sync(void)
     }
 }
 
-/* Services I/E/W/C/G forever (a 'G' jumps away and never returns here).
+/* Services I/E/F/W/C/G forever (a 'G' jumps away and never returns here).
  * A complete sync sequence gets another ACK; any other byte is silently
  * ignored, per the protocol. When blink is set (no valid app was found;
  * see boot_main()) LD14 blinks at idle to signal "stuck as a programmer"
@@ -387,12 +424,13 @@ static void command_loop(int blink)
         }
 
         switch (c) {
-        case 'I': cmd_info();  break;
-        case 'E': cmd_erase(); break;
-        case 'W': cmd_write(); break;
-        case 'C': cmd_crc();   break;
-        case 'G': cmd_go();    break;   /* does not return */
-        default: continue;              /* unknown byte: ignored */
+        case 'I': cmd_info();     break;
+        case 'E': cmd_erase();    break;
+        case 'F': cmd_erase_all(); break;
+        case 'W': cmd_write();    break;
+        case 'C': cmd_crc();      break;
+        case 'G': cmd_go();       break;   /* does not return */
+        default: continue;                  /* unknown byte: ignored */
         }
         window = 0;   /* a frame was consumed; never match sync across it */
     }

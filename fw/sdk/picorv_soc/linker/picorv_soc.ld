@@ -34,6 +34,13 @@
  *     boot ROM landed, PROGADDR_RESET points at 0x1FFF0000 (fw/boot/
  *     bootloader.ld) and the bootloader jumps here.
  *
+ *   HEAP 0x30000000 .. 0x3000FFFF: a second, independent rtl/bram.v
+ *     instance (64 KB), dedicated to the heap and nothing else -- no code,
+ *     .data, .bss or stack is ever placed here. _heap_start/_heap_end
+ *     bound the whole region; fw/sdk/picorv_soc/source/syscalls.c's _sbrk()
+ *     bump-allocates between them for newlib-nano's malloc().
+ *
+
  * KEEP() is load-bearing for .isr_vector/.itcm/.boot: the firmware links
  * with -ffunction-sections/--gc-sections and the CPU reaches the reset
  * handler and IRQ stub by address, not by symbol, so without KEEP the
@@ -42,11 +49,10 @@
  *
  * The FLASH origin below is a CPU address. rtl/soc.v biases the flash window
  * by +2MB (its FLASH_PHYS_BASE parameter), so CPU 0x08000000 reads physical
- * flash offset 0x00200000 -- which is where scripts/mcs.tcl places the
- * payload, above the FPGA bitstream. "cmake --build build/fw --target
- * check-flash" cross-checks this FLASH origin against rtl/soc.v's FLASH_BASE
- * localparam (and the rest
- * of the +2MB bias's copies) mechanically, rather than by this comment alone.
+ * flash offset 0x00200000, above the FPGA bitstream. This FLASH origin must
+ * be kept in sync by hand against rtl/soc.v's FLASH_BASE localparam and the
+ * rest of the +2MB bias's copies -- there is no mechanical check for it any
+ * more.
  */
 
 OUTPUT_ARCH("riscv")
@@ -55,10 +61,18 @@ ENTRY(Reset_Handler)
 MEMORY
 {
   BRAM  (rw) : ORIGIN = 0x20000000, LENGTH = 64K
+  HEAP  (rw) : ORIGIN = 0x30000000, LENGTH = 64K
   FLASH (rx) : ORIGIN = 0x08000000, LENGTH = 2M
 }
 
 _stack_top = ORIGIN(BRAM) + LENGTH(BRAM);
+
+/* The entire HEAP region, untouched by any SECTIONS output -- newlib-nano's
+ * _sbrk() (fw/sdk/picorv_soc/source/syscalls.c) bump-allocates raw space
+ * between these two symbols. No output section is defined for HEAP: there
+ * is nothing to place there at link time, only runtime allocations. */
+_heap_start = ORIGIN(HEAP);
+_heap_end   = ORIGIN(HEAP) + LENGTH(HEAP);
 
 SECTIONS
 {
@@ -163,3 +177,7 @@ ASSERT(LOADADDR(.boot) == 0x08001000, "ERROR: .boot LMA != APP_ENTRY_ADDR in pic
 ASSERT(_eitcm - _sivt <= 0x1000,      "ERROR: .isr_vector + .itcm overflow the 4K header")
 ASSERT(LOADADDR(.itcm) == _ivt_load_start + 128, "ERROR: table+.itcm not contiguous in flash -- Reset_Handler copies both with one loop")
 ASSERT(_irq_stack_top <= _stack_top,  "ERROR: .bss + IRQ stack collide with the main stack")
+
+/* Heap hard guard: the layout must match rtl/soc.v's HEAP_BASE/HEAP_BITS exactly. */
+ASSERT(_heap_start == 0x30000000,     "ERROR: _heap_start != HEAP_BASE in rtl/soc.v")
+ASSERT(_heap_end - _heap_start == 64K, "ERROR: heap size != HEAP_BITS in rtl/soc.v")

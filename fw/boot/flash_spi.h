@@ -55,6 +55,14 @@ void    flash_read_end(void);
  * set (refused before anything is sent). */
 int flash_erase_4k(uint32_t addr);
 
+/* 0x06 then 0xC7 (chip erase, no address), then poll WIP. Wipes the WHOLE
+ * 4 MB device -- bitstream region included, not just the app region -- so
+ * it exists for recovery/blank-slate flows, and takes tens of seconds on
+ * a real part (the caller sits silent on the UART the whole time; the
+ * host must allow for it). Returns 0 on success, -1 if a block-protect
+ * bit is set (refused before anything is sent). */
+int flash_erase_chip(void);
+
 /* 0x06 then 0x02 + 3-byte address + up to 256 data bytes, then poll WIP.
  * len must be 1..256 and [addr, addr+len) must not cross a 256 B page
  * boundary -- the caller (boot.c's 'W' handler) splits a write that

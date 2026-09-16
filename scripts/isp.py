@@ -2,6 +2,8 @@
 """Upload a firmware image to the PicoRV32 SoC's UART bootloader (in-system programmer).
 
     isp.py --port /dev/ttyUSB1 build/fw/firmware.bin
+    isp.py --port /dev/ttyUSB1 --erase-app
+    isp.py --port /dev/ttyUSB1 --erase-chip
     isp.py --selftest
 
 Opens the serial port at 1,000,000 baud 8N1, sends a sync burst and waits for
@@ -15,6 +17,9 @@ Wire protocol (must match fw/boot/boot.c and sim/tb_isp.v exactly):
 
     'I'                          -> ACK, u32 jedec, u32 base, u32 size, u8 version
     'E' u32 off, u32 len         -> ACK/NAK (erases whole 4K sectors overlapping the range)
+    'F' u32 magic (b'ERAS')      -> ACK/NAK (CHIP ERASE: the whole 4 MB device, bitstream
+                                    included; no reply until the erase finishes -- tens
+                                    of seconds. Version 2 and later only.)
     'W' u32 off, u16 len(<=256), len bytes, u32 crc32(data) -> ACK/NAK
     'C' u32 off, u32 len         -> ACK, u32 crc32 of flash read-back, or NAK
     'G'                          -> ACK, then the board jumps to the app
@@ -29,6 +34,14 @@ SYNC = bytes((0xA5, 0x5A, 0xC3, 0x3C))
 ACK = 0x06
 NAK = 0x15
 CHUNK = 256
+
+# Confirmation payload for 'F', as the 4 wire bytes it is sent as. Must
+# match ERASE_ALL_MAGIC in fw/boot/boot.c and sim/tb_isp.v.
+ERASE_CHIP_MAGIC = 0x53415245  # b"ERAS"
+
+# Chip erase on a real part takes tens of seconds (typ ~10 s, data-sheet
+# maxima run past two minutes); no byte comes back until it is done.
+ERASE_CHIP_TIMEOUT = 300.0
 
 # Test scaffolding only -- NOT a second source of truth for the real app
 # region. The real base/size come from the board's own 'I' reply (cmd_info()
@@ -108,10 +121,19 @@ def cmd_info(ser, out):
     data = read_exact(ser, 13, 1.0)
     jedec, base, size, version = struct.unpack("<IIIB", data)
     print(f"  JEDEC ID: 0x{jedec:06x}", file=out)
-    print(f"  region:   base=0x{base:08x} size=0x{size:x}", file=out)
-    if version != 1:
-        raise IspError(f"unsupported protocol version {version} (expected 1)")
-    return base, size
+    print(f"  region:   base=0x{base:08x} size=0x{size:x} (protocol v{version})", file=out)
+    # v2 added only 'F'; uploads talk the same v1 command set either way.
+    if version not in (1, 2):
+        raise IspError(f"unsupported protocol version {version} (expected 1 or 2)")
+    return base, size, version
+
+
+def cmd_erase_chip(ser, out):
+    """Full 4 MB chip erase ('F'). Destroys the bitstream too: after this
+    the board no longer boots from flash until JTAG restores it. Only the
+    still-running FPGA design (the programmer itself) survives."""
+    ser.write(b"F" + struct.pack("<I", ERASE_CHIP_MAGIC))
+    expect_ack(ser, ERASE_CHIP_TIMEOUT, "chip erase")
 
 
 def cmd_erase(ser, off, length, out):
@@ -175,7 +197,7 @@ def upload(ser, image, sync_timeout=30, no_go=False, out=sys.stdout):
     time.sleep(0.1)
     ser.reset_input_buffer()
 
-    base, size = cmd_info(ser, out)
+    base, size, _version = cmd_info(ser, out)
     if len(image) > size:
         raise IspError(f"image ({len(image)} bytes) does not fit in region ({size} bytes)")
 
@@ -194,6 +216,46 @@ def upload(ser, image, sync_timeout=30, no_go=False, out=sys.stdout):
 
     cmd_go(ser, out)
     print(f"done in {time.time() - t0:.1f}s.", file=out)
+
+
+def erase_app(ser, sync_timeout=30, out=sys.stdout):
+    """Erase the WHOLE 2 MB app region ('E' off=0 len=size) and stop -- no
+    upload, no 'G'. The board stays in the programmer; the bitstream and
+    everything below the app region are untouched (unlike --erase-chip),
+    so a later PROG/power-cycle just lands in the programmer again."""
+    do_sync(ser, sync_timeout, out)
+    print("synced.", file=out)
+    time.sleep(0.1)
+    ser.reset_input_buffer()
+
+    base, size, _version = cmd_info(ser, out)
+
+    print("erasing app region...", file=out)
+    cmd_erase(ser, 0, size, out)
+    print("app region erased; board left in the programmer.", file=out)
+
+
+def erase_chip(ser, sync_timeout=30, out=sys.stdout):
+    """Sync, check protocol support, wipe the whole 4 MB flash chip."""
+    do_sync(ser, sync_timeout, out)
+    print("synced.", file=out)
+    time.sleep(0.1)
+    ser.reset_input_buffer()
+
+    base, size, version = cmd_info(ser, out)
+    if version < 2:
+        raise IspError(
+            "bootloader protocol v1 has no chip erase -- rebuild and reflash "
+            "the bitstream (make bit mcs program) first")
+
+    print("erasing whole chip (this takes tens of seconds)...", file=out)
+    cmd_erase_chip(ser, out)
+    print("chip erased.", file=out)
+    print("  NOTE: the bitstream is gone too. The programmer keeps running until",
+          file=out)
+    print("  the next PROG/power-cycle; after that the board needs a JTAG",
+          file=out)
+    print("  reprogram (make bit mcs program) to boot again.", file=out)
 
 
 # --- self-test: an in-process fake board implementing the protocol ---------
@@ -223,19 +285,30 @@ class FakeBoard:
                 self._sync_window.clear()
                 self.out.append(ACK)
             return
+        # Command-loop level, mirroring boot.c: a fresh sync burst still
+        # gets an ACK (the host flushes its input right after syncing, so
+        # the duplicate is harmless).
+        self._sync_window.append(byte)
+        del self._sync_window[:-4]
+        if bytes(self._sync_window) == SYNC:
+            self.out.append(ACK)
+            self._sync_window.clear()
+            return
         self._rx.append(byte)
         self._dispatch()
 
     def _dispatch(self):
         while self._rx:
             cmd = self._rx[0]
-            if cmd not in b"IEWCG":
+            if cmd not in b"IEFWCG":
                 del self._rx[0]
                 continue
             if cmd in b"IG":
                 need = 1
             elif cmd in b"EC":
                 need = 9
+            elif cmd == 0x46:  # 'F' -- int domain, like the `in` checks above
+                need = 5
             else:  # 'W'
                 if len(self._rx) < 7:
                     return
@@ -254,9 +327,9 @@ class FakeBoard:
             # default) -- it is numerically equal to MAX_IMAGE (a SIZE)
             # purely by coincidence, exactly like FLASH_PHYS_BASE and
             # APP_REGION_SIZE in fw/boot/boot.c. This synthetic reply is
-            # test scaffolding, not a real board, so nothing here is
-            # cross-checked by check-flash.
-            self.out += struct.pack("<IIIB", 0x00C22016, 0x00200000, self.size, 1)
+            # test scaffolding, not a real board, so it is not tied to
+            # rtl/soc.v's value by anything mechanical.
+            self.out += struct.pack("<IIIB", 0x00C22016, 0x00200000, self.size, 2)
         elif cmd == b"E":
             off, length = struct.unpack("<II", frame[1:9])
             if off + length > self.size:
@@ -266,6 +339,13 @@ class FakeBoard:
                 start = off & ~0xFFF
                 end = (off + length + 0xFFF) & ~0xFFF
                 self.flash[start:end] = b"\xff" * (end - start)
+            self.out.append(ACK)
+        elif cmd == b"F":
+            (magic,) = struct.unpack("<I", frame[1:5])
+            if magic != ERASE_CHIP_MAGIC:
+                self.out.append(NAK)
+                return
+            self.flash = bytearray(b"\xff" * self.size)
             self.out.append(ACK)
         elif cmd == b"W":
             off, length = struct.unpack("<IH", frame[1:7])
@@ -408,6 +488,43 @@ def selftest():
         check(False, f"upload succeeded despite a late sync burst after ACK ({e})")
     check(bytes(board4.flash[:len(tiny)]) == tiny, "flash contents match despite late sync burst")
 
+    # 5. full-chip erase: a wrong magic is NAK'd and erases nothing; the
+    #    erase_chip() flow wipes the whole region
+    board5 = FakeBoard()
+    ser5 = FakeSerial(board5)
+    board5.feed(SYNC)
+    board5.out.clear()
+    board5.feed(b"F" + struct.pack("<I", ERASE_CHIP_MAGIC ^ 1))
+    check(bytes(board5.out) == bytes([NAK]), "wrong-magic 'F' is NAK'd")
+
+    seed = bytes(rng.randrange(256) for _ in range(64))
+    board5.feed(b"W" + struct.pack("<IH", 0, len(seed)) + seed
+                + struct.pack("<I", zlib.crc32(seed)))
+    board5.out.clear()
+    check(bytes(board5.flash[:len(seed)]) == seed, "seed bytes programmed before chip erase")
+    try:
+        erase_chip(ser5, sync_timeout=5, out=quiet)
+        check(True, "erase_chip flow completed without error")
+    except IspError as e:
+        check(False, f"erase_chip flow completed without error ({e})")
+    check(board5.flash == bytearray(b"\xff" * board5.size), "flash fully erased after 'F'")
+
+    # 6. app-region erase: the erase_app() flow wipes the region, sends no
+    #    'G', and (trivially, same wire path) leaves the board a programmer
+    board6 = FakeBoard()
+    ser6 = FakeSerial(board6)
+    try:
+        upload(ser6, seed, sync_timeout=5, no_go=True, out=quiet)
+        check(True, "app seeded for erase_app test")
+    except IspError as e:
+        check(False, f"app seeded for erase_app test ({e})")
+    try:
+        erase_app(ser6, sync_timeout=5, out=quiet)
+        check(True, "erase_app flow completed without error")
+    except IspError as e:
+        check(False, f"erase_app flow completed without error ({e})")
+    check(board6.flash == bytearray(b"\xff" * board6.size), "app region fully erased, no 'G' sent")
+
     quiet.close()
     print("PASS" if ok else "FAIL")
     return 0 if ok else 1
@@ -424,22 +541,27 @@ def main(argv=None):
                     help="seconds to wait for the board to sync (default 30)")
     p.add_argument("--no-go", action="store_true",
                     help="don't send 'G'; leave the board in the programmer")
+    p.add_argument("--erase-app", action="store_true",
+                    help="erase the 2 MB app region only (no upload), then stop; "
+                         "the board stays a programmer and the bitstream is safe")
+    p.add_argument("--erase-chip", action="store_true",
+                    help="erase the WHOLE 4 MB flash chip (bitstream included) "
+                         "instead of uploading; the board then boots nothing "
+                         "until a JTAG reprogram")
     p.add_argument("--selftest", action="store_true",
                     help="run the in-process protocol self-test and exit")
     args = p.parse_args(argv)
 
     if args.selftest:
         return selftest()
-    if not args.image:
-        p.error("image is required unless --selftest is given")
     if not args.port:
         p.error("--port is required")
-
-    try:
-        image = load_image(args.image)
-    except (OSError, IspError) as e:
-        print(f"error: {e}", file=sys.stderr)
-        return 1
+    if args.erase_app and args.erase_chip:
+        p.error("--erase-app and --erase-chip are mutually exclusive")
+    if args.erase_chip and args.image:
+        p.error("--erase-chip takes no image argument")
+    if not args.image and not (args.erase_chip or args.erase_app):
+        p.error("image is required unless --selftest, --erase-app or --erase-chip is given")
 
     import serial  # deferred: --selftest must work without pyserial installed
 
@@ -450,8 +572,14 @@ def main(argv=None):
         return 1
 
     try:
-        upload(ser, image, sync_timeout=args.sync_timeout, no_go=args.no_go)
-    except IspError as e:
+        if args.erase_chip:
+            erase_chip(ser, sync_timeout=args.sync_timeout)
+        elif args.erase_app:
+            erase_app(ser, sync_timeout=args.sync_timeout)
+        else:
+            image = load_image(args.image)
+            upload(ser, image, sync_timeout=args.sync_timeout, no_go=args.no_go)
+    except (OSError, IspError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
     finally:

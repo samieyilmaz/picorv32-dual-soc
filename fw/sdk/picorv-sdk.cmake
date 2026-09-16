@@ -57,16 +57,26 @@ set(PICORV_SDK_DIR "${CMAKE_CURRENT_LIST_DIR}")
 # intermediates by the Makefile generator. Lands every output in
 # CMAKE_BINARY_DIR -- the current build's top build dir, regardless of
 # which directory scope calls this function.
+# elf_path is listed as a file dependency next to the elf_tgt target on
+# purpose: a target-level DEPENDS only orders the build, it carries no
+# timestamp. That is harmless when elf_tgt is a real executable target
+# (the Makefile generator already turns DEPENDS-on-target into a dependency
+# on its output file there), but callers like fw/examples/CMakeLists.txt
+# pass a copy_custom_target (firmware_elf) whose elf_path is a plain path
+# -- without the file dependency, a rebuild that only changed the elf left
+# a stale ${name}.bin behind, and "make isp APP=x" then uploaded the
+# previously-selected app. $<TARGET_FILE:...> expressions are fine as file
+# dependencies too, so genex callers keep working.
 function(picorv_image name elf_path elf_tgt hex_mode)
   set(out "${CMAKE_BINARY_DIR}")
 
   add_custom_command(OUTPUT "${out}/${name}.bin"
       COMMAND ${CMAKE_OBJCOPY} -O binary "${elf_path}" "${out}/${name}.bin"
-      DEPENDS ${elf_tgt} VERBATIM)
+      DEPENDS "${elf_path}" ${elf_tgt} VERBATIM)
 
   add_custom_command(OUTPUT "${out}/${name}.dis"
       COMMAND bash -c "${CMAKE_OBJDUMP} -d -S '${elf_path}' > '${out}/${name}.dis'"
-      DEPENDS ${elf_tgt} VERBATIM)
+      DEPENDS "${elf_path}" ${elf_tgt} VERBATIM)
 
   if(hex_mode STREQUAL "words")
     add_custom_command(OUTPUT "${out}/${name}.hex"
@@ -78,7 +88,11 @@ function(picorv_image name elf_path elf_tgt hex_mode)
         DEPENDS "${out}/${name}.bin" VERBATIM)
   endif()
 
-  add_custom_target(${name}_image
+  # ALL: a plain `cmake --build .` (no explicit target) builds every image,
+  # not just the .elf -- matters most for a standalone example/boot build,
+  # where there is no outer "firmware"/"sim" aggregate target to ask for by
+  # name instead.
+  add_custom_target(${name}_image ALL
       DEPENDS "${out}/${name}.bin" "${out}/${name}.hex" "${out}/${name}.dis")
 endfunction()
 
@@ -95,13 +109,66 @@ endfunction()
 # one target rather than the global CMAKE_EXECUTABLE_SUFFIX/
 # CMAKE_RUNTIME_OUTPUT_DIRECTORY variables: fine to force build-wide in our
 # own repo, but rude to impose on an external project's unrelated targets.
+#
+# LIBC (opt-in, default off): links this target against a libc so
+# malloc()/free() and printf() work against the HEAP BRAM region
+# (rtl/soc.v HEAP_BASE, picorv_soc.ld's _heap_start/_heap_end), plus
+# picorv-sdk-libc's _sbrk()/_write() stubs (fw/sdk/picorv_soc/source/
+# syscalls.c). Prefers newlib-nano (libc_nano.a/libnosys.a, built
+# separately for this project's exact rv32im/ilp32 target -- see
+# NEWLIB_NANO_LIBDIR in picorv-sdk-toolchain.cmake, since a vendor
+# toolchain's own nano.specs commonly points at archives it doesn't
+# actually ship); falls back to the toolchain's bundled full newlib
+# (libc.a/libnosys.a, always present alongside the compiler -- see
+# TOOLCHAIN_DIR) when NEWLIB_NANO_LIBDIR isn't set up, so LIBC always
+# works out of the box, just with a larger binary until nano is built.
+# The global CMAKE_EXE_LINKER_FLAGS (-nostdlib) is left untouched for
+# every other target -- either libc is added here as explicit extra
+# include/lib paths and libraries, not by removing -nostdlib or switching
+# to a --specs= file, so the custom crt0 in startup_picorv_soc.S stays the
+# entry point (it, not a generic newlib crt0, knows how to shadow-copy
+# .isr_vector/.itcm/.data out of flash). Only the full-newlib fallback
+# needs --start-group/--end-group (libc.a and libnosys.a refer to each
+# other's symbols there); newlib-nano resolved cleanly in one pass when
+# both were spiked against the real toolchain -- confirmed empirically,
+# not assumed, for both paths.
 function(picorv_executable target)
-  cmake_parse_arguments(PA "" "LDSCRIPT;OUTPUT_NAME" "SOURCES;LIBS;DEFS" ${ARGN})
+  cmake_parse_arguments(PA "LIBC" "LDSCRIPT;OUTPUT_NAME" "SOURCES;LIBS;DEFS" ${ARGN})
   if(NOT PA_LDSCRIPT)
     set(PA_LDSCRIPT "${PICORV_SDK_DIR}/picorv_soc/linker/picorv_soc.ld")
   endif()
   add_executable(${target} ${PA_SOURCES})
   target_link_libraries(${target} PRIVATE ${PA_LIBS})
+  if(PA_LIBC)
+    if(NOT TARGET picorv-sdk-libc)
+      message(FATAL_ERROR "picorv_executable(${target} ... LIBC) requires picorv-sdk-libc -- add_subdirectory the SDK before calling this")
+    endif()
+    target_sources(${target} PRIVATE $<TARGET_OBJECTS:picorv-sdk-libc>)
+    # target_link_LIBRARIES, not target_link_options: CMake places
+    # target_link_options()'s flags before the object files on the final
+    # link command (harmless for the global -nostdlib/--gc-sections/-lgcc
+    # above, which nothing currently needs symbols from, but fatal for an
+    # archive -- ld only pulls an archive member to satisfy a reference it
+    # has already seen, so the libc libraries below must come after the
+    # objects that call malloc()/printf()/etc, which target_link_libraries
+    # achieves).
+    if(EXISTS "${NEWLIB_NANO_LIBDIR}/libc_nano.a")
+      target_link_libraries(${target} PRIVATE
+          "-L${NEWLIB_NANO_LIBDIR}" "-lc_nano" "-lnosys" "-lgcc")
+    else()
+      # message(WARNING), not FATAL_ERROR: this function runs at CMake
+      # CONFIGURE time, for the whole project (fw/examples/CMakeLists.txt
+      # unconditionally add_subdirectory(heap)s, which unconditionally
+      # calls this with LIBC -- there's no lazy/deferred evaluation to
+      # hook into here). A FATAL_ERROR here would block configuring the
+      # entire project -- blink/seg7/switches/muldiv/the bootloader
+      # included -- over a toolchain only ${target} needs; this fallback
+      # keeps the build working regardless, just bigger.
+      message(WARNING "picorv_executable(${target} ... LIBC): newlib-nano not found (${NEWLIB_NANO_LIBDIR}/libc_nano.a) -- falling back to the toolchain's full newlib for ${target} (larger binary). See NEWLIB_NANO_LIBDIR's comment in picorv-sdk-toolchain.cmake to build newlib-nano for rv32im/ilp32.")
+      target_link_libraries(${target} PRIVATE
+          "-Wl,--start-group" "-lc" "-lnosys" "-lgcc" "-Wl,--end-group")
+    endif()
+  endif()
   if(PA_DEFS)
     target_compile_definitions(${target} PRIVATE ${PA_DEFS})
   endif()

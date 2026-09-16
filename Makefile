@@ -1,24 +1,28 @@
 # PicoRV32 QSPI boot-to-BRAM SoC for the Digilent Basys 3.
 #
-#   make firmware   build the RISC-V payload (APP=<name> selects fw/apps/<name>)
+#   make firmware   build every fw/examples/<name> program + the bootloader
 #   make bootloader build the UART ISP bootloader that runs at every reset
-#   make sim        run the boot-ROM -> app functional test in xsim
 #   make simisp     run the end-to-end UART programming test in xsim
 #   make simcache   run the standalone flash-cache unit test in xsim
 #   make simgpio    run the standalone gpio_in unit test in xsim
 #   make simbusfault run the standalone busfault unit test in xsim
+#   make simseg7    run the standalone 7-segment unit test in xsim
 #   make bit        synthesise, implement, write build/top.bit
-#   make mcs        pack bitstream + payload into build/top.mcs
-#   make program    write the flash over JTAG (JP1 must be set to QSPI)
-#   make isp        reprogram the app over UART (PORT=/dev/ttyUSB1)
+#   make mcs        pack the BITSTREAM ALONE into build/top.mcs
+#   make program    write the flash over JTAG (JP1 must be set to QSPI) --
+#                   bitstream only; firmware is the bootloader's job (make isp)
+#   make isp        upload the app over UART (PORT=/dev/ttyUSB1)
+#   make ispclear   erase the app region only over UART (board stays bootable)
+#   make ispwipe    erase the WHOLE flash chip over UART (bitstream included; JTAG after)
 #
 # This file holds the configuration surface -- tool paths, tunables (APP,
-# PORT, FLASH_OFFSET) and output directories -- plus the default goal and
-# the utility rules (clean/distclean) below. Rule bodies and source
-# inventories for each domain live in fragments alongside the sources they
-# orchestrate: sim/sim.mk, fw/build.mk and scripts/hw.mk, each of which owns
-# its own .PHONY list. Making "all" the first rule here keeps it the default
-# goal even though the fragments come after.
+# PORT, FLASH_OFFSET), output directories and the FW_CONFIGURE/FW_BUILD cmake
+# invocations shared with sim/sim.mk -- plus the firmware/bootloader targets,
+# the default goal and the utility rules (clean/distclean) below. Rule
+# bodies and source inventories for the other domains live in fragments
+# alongside the sources they orchestrate: sim/sim.mk and scripts/hw.mk, each
+# of which owns its own .PHONY list. Making "all" the first rule here keeps
+# it the default goal even though the fragments come after.
 .DEFAULT_GOAL := all
 
 all: firmware bit
@@ -31,15 +35,15 @@ XELAB      ?= $(VIVADO_DIR)/bin/xelab
 XSIM       ?= $(VIVADO_DIR)/bin/xsim
 
 # Physical flash offset of the payload -- the +2MB bias in rtl/soc.v's
-# FLASH_PHYS_BASE parameter, restated here because Vivado's non-project flow
-# (scripts/mcs.tcl) and fw/CMakeLists.txt each need their own copy. The
-# firmware's check-flash target cross-checks this against rtl/soc.v,
-# scripts/mcs.tcl, fw/CMakeLists.txt and the FLASH origin in
-# fw/sdk/picorv_soc/linker/picorv_soc.ld.
+# FLASH_PHYS_BASE parameter, restated here because fw/CMakeLists.txt (and
+# through it fw/boot/boot.c and the linker script) needs its own copy.
+# JTAG never touches this region (scripts/mcs.tcl is bitstream-only), so
+# the mcs flow has no reason to know the value.
 FLASH_OFFSET ?= 0x200000
 
-# Which fw/apps/<name>/ program firmware.elf is built from. "make mcs program
-# APP=switches" flashes a different app without touching this Makefile.
+# Which fw/examples/<name>/ program "make isp" uploads before it. Each
+# example builds its own <name>.bin, so no generic firmware.bin exists for
+# APP changes to overwrite; this only names the one isp acts on.
 APP ?= blink
 
 # Serial port the ISP tool talks to. "make isp PORT=..." overrides it.
@@ -50,10 +54,32 @@ BUILD   := $(ROOT)/build
 SIMDIR  := $(BUILD)/sim
 FWOUT   := $(BUILD)/fw
 
+# The RISC-V firmware build lives in fw/ as a CMake project. The reusable
+# platform -- CMakeLists.txt, picorv-sdk-toolchain.cmake, picorv-sdk.cmake --
+# lives together in fw/sdk/; these configure the whole tree into $(FWOUT) and
+# then drive it with cmake --build, so every image (elf/bin/hex/dis) lands in
+# $(FWOUT) exactly where the sim, mcs and isp flows expect it. Defined here
+# (not in a fw/ fragment) since sim/sim.mk drives the same "sim" target too.
+FW_CONFIGURE = cmake -S $(ROOT)/fw -B $(FWOUT) \
+    -DCMAKE_TOOLCHAIN_FILE=$(ROOT)/fw/sdk/picorv-sdk-toolchain.cmake \
+    -DAPP=$(APP) -DFLASH_OFFSET=$(FLASH_OFFSET)
+FW_BUILD     = cmake --build $(FWOUT) --target
+
+firmware:
+	$(FW_CONFIGURE)
+	$(FW_BUILD) firmware
+
+# The UART ISP bootloader that runs at every reset, baked into the bitstream
+# as the boot ROM's initial content (rtl/bootrom.v, BOOTROM_INIT).
+bootloader:
+	$(FW_CONFIGURE)
+	$(FW_BUILD) bootloader
+
+.PHONY: firmware bootloader
+
 # ---- rule fragments ---------------------------------------------------------
 
 include sim/sim.mk
-include fw/build.mk
 include scripts/hw.mk
 
 # ---- utility ----------------------------------------------------------------

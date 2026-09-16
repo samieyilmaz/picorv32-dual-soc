@@ -23,6 +23,9 @@ module top #(
 
     output wire [15:0] led,             /* LD0..LD15 */
 
+    output wire [ 7:0] seg_n,           /* CA CB CC CD CE CF CG DP, active low */
+    output wire [ 3:0] an_n,            /* AN0..AN3, active low, bit 0 = rightmost digit */
+
     output wire        RsTx,            /* A18 */
     input  wire        RsRx,            /* B18 */
 
@@ -89,6 +92,8 @@ module top #(
 
     wire        trap;
     wire [15:0] soc_leds;
+    wire [ 7:0] soc_seg_n;
+    wire [ 3:0] soc_an_n;
 
     wire flash_csb, flash_clk;
     wire flash_io0_oe, flash_io1_oe, flash_io2_oe, flash_io3_oe;
@@ -102,6 +107,8 @@ module top #(
         .resetn (resetn),
         .trap   (trap),
         .leds   (soc_leds),
+        .seg_n  (soc_seg_n),
+        .an_n   (soc_an_n),
         .sw     (sw),
         .btn    ({btnD, btnR, btnL, btnU}),
         .ser_tx (RsTx),
@@ -120,6 +127,11 @@ module top #(
     /* CATCH_MISALIGN/CATCH_ILLINSN are enabled, and a trap simply halts the
      * core -- which is indistinguishable from a hang unless it is visible. */
     assign led = {soc_leds[15] | trap, soc_leds[14:0]};
+
+    /* 4-digit 7-segment display: the scan lives in rtl/seg7.v inside the
+     * SoC, so the pads are a straight feed of its registered outputs. */
+    assign seg_n = soc_seg_n;
+    assign an_n  = soc_an_n;
 
     /* ---------------- flash pads ---------------- */
 

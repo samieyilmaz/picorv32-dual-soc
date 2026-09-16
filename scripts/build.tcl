@@ -16,6 +16,7 @@ read_verilog [list \
     $root/rtl/flash_cache.v       \
     $root/rtl/gpio_in.v           \
     $root/rtl/busfault.v          \
+    $root/rtl/seg7.v              \
     $root/rtl/soc.v               \
     $root/rtl/top.v               ]
 
