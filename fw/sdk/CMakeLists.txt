@@ -17,7 +17,7 @@ target_include_directories(picorv-sdk-headers INTERFACE
 
 # Peripheral drivers -- linked directly by fw/boot/ and, via picorv-sdk, by
 # every fw/examples/<name> program.
-add_library(picorv-sdk-drivers OBJECT drivers/uart.c drivers/seg7.c)
+add_library(picorv-sdk-drivers OBJECT drivers/uart.c drivers/seg7.c drivers/st7789.c)
 target_link_libraries(picorv-sdk-drivers PUBLIC picorv-sdk-headers)
 
 # The app-layout SoC glue: reset entry/vector table, IRQ dispatch,

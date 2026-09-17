@@ -17,6 +17,7 @@ read_verilog [list \
     $root/rtl/gpio_in.v           \
     $root/rtl/busfault.v          \
     $root/rtl/seg7.v              \
+    $root/rtl/spi_master.v        \
     $root/rtl/soc.v               \
     $root/rtl/top.v               ]
 

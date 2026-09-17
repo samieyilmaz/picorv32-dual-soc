@@ -29,6 +29,17 @@ module top #(
     output wire        RsTx,            /* A18 */
     input  wire        RsRx,            /* B18 */
 
+    /* SPI master (rtl/spi_master.v), Pmod JA bottom row: pin1 CS, pin2
+     * MOSI, pin3 MISO, pin4 SCK (Digilent Pmod SPI / Type 2A pinout).
+     * spi_dc/spi_rst are plain GPIO for an attached display (e.g. ST7789),
+     * riding on JA's top row -- pins 7/8. */
+    output wire        spi_sck,
+    output wire        spi_mosi,
+    input  wire        spi_miso,
+    output wire        spi_cs_n,
+    output wire        spi_dc,
+    output wire        spi_rst,
+
     inout  wire [3:0]  QspiDB,          /* D18 D19 G18 F18 */
     output wire        QspiCSn          /* K19 */
 );
@@ -113,6 +124,13 @@ module top #(
         .btn    ({btnD, btnR, btnL, btnU}),
         .ser_tx (RsTx),
         .ser_rx (RsRx),
+
+        .spi_sck  (spi_sck),
+        .spi_mosi (spi_mosi),
+        .spi_miso (spi_miso),
+        .spi_cs_n (spi_cs_n),
+        .spi_dc   (spi_dc),
+        .spi_rst  (spi_rst),
 
         .flash_csb    (flash_csb),
         .flash_clk    (flash_clk),

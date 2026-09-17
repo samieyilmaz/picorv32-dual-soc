@@ -74,6 +74,24 @@ set_property -dict { PACKAGE_PIN U4  IOSTANDARD LVCMOS33 } [get_ports {an_n[1]}]
 set_property -dict { PACKAGE_PIN V4  IOSTANDARD LVCMOS33 } [get_ports {an_n[2]}]
 set_property -dict { PACKAGE_PIN W4  IOSTANDARD LVCMOS33 } [get_ports {an_n[3]}]
 
+## ---------------- SPI master (Pmod JA) ----------------
+## rtl/spi_master.v, decoded at SPI_BASE (rtl/soc.v). Bottom row of JA only,
+## in the Digilent Pmod SPI / Type 2A order (~CS, MOSI, MISO, SCK); the top
+## row (JA[4:7], pins 7-10) is left free for a future second device. Pin
+## letters below are JA1/JA2/JA3/JA4 from Digilent's Basys-3-Master.xdc --
+## cross-check against that file/the board reference manual before relying
+## on real hardware, the same way every other block in this file was sourced.
+set_property -dict { PACKAGE_PIN J1  IOSTANDARD LVCMOS33 } [get_ports spi_cs_n]
+set_property -dict { PACKAGE_PIN L2  IOSTANDARD LVCMOS33 } [get_ports spi_mosi]
+set_property -dict { PACKAGE_PIN J2  IOSTANDARD LVCMOS33 } [get_ports spi_miso]
+set_property -dict { PACKAGE_PIN G2  IOSTANDARD LVCMOS33 } [get_ports spi_sck]
+
+## Top row (JA7/JA8): plain GPIO for an attached display's DC/RST (e.g.
+## ST7789) -- not part of the SPI protocol itself, just riding on the same
+## header. JA9/JA10 (pins 9/10) are left free.
+set_property -dict { PACKAGE_PIN H1  IOSTANDARD LVCMOS33 } [get_ports spi_dc]
+set_property -dict { PACKAGE_PIN K2  IOSTANDARD LVCMOS33 } [get_ports spi_rst]
+
 ## ---------------- USB-UART ----------------
 set_property -dict { PACKAGE_PIN B18 IOSTANDARD LVCMOS33 } [get_ports RsRx]
 set_property -dict { PACKAGE_PIN A18 IOSTANDARD LVCMOS33 } [get_ports RsTx]

@@ -56,6 +56,10 @@ below, four in simulation and all five on hardware.
 | `0x40020400` | 16 B | `SWITCH` register block (`DATA`/`CFG`/`PEND`), IRQ 3 |
 | `0x40020800` | 16 B | `BUTTON` register block (`DATA`/`CFG`/`PEND`), IRQ 4 |
 | `0x40020C00` | 4 B | `SEG7` display register: 4-digit 7-segment, `[15:0]` hex digits + `[19:16]` decimal points, hardware scan (`rtl/seg7.v`) |
+| `0x40021000` | 4 B | `SPI` `DIV` — clock divider |
+| `0x40021004` | 4 B | `SPI` `CTRL` — CPOL/CPHA/CS |
+| `0x40021008` | 4 B | `SPI` `DATA` — blocking full-duplex byte transfer (`rtl/spi_master.v`), Pmod JA |
+| `0x4002100C` | — | **Unmapped** — reserved for a future SPI `STATUS`/IRQ register, deliberately not decoded (see below) |
 | `0x40023C00` | 4 B | `spimemio` config (quad / DDR / dummy cycles) — ours *is* the flash controller's config register |
 | `0xE000ED00` | 16 B | `BUSFAULT` register block (`ADDR`/`INFO`/`PEND`), IRQ 5 — see below |
 
@@ -172,7 +176,7 @@ implements newlib-nano's `_sbrk()` as a bump allocator between those two
 symbols, plus `_write()` routed to the UART driver so `printf()` works
 too; both are opt-in per program via `picorv_executable()`'s `LIBC` flag
 (`fw/sdk/picorv-sdk.cmake`). Every other program (blink, seg7, switches,
-muldiv, the bootloader) stays fully freestanding, exactly as before.
+muldiv, st7789, the bootloader) stays fully freestanding, exactly as before.
 `fw/examples/heap/` is the one example that turns `LIBC` on, demonstrating
 `malloc()`/`free()` and `printf()` against this region.
 
@@ -280,6 +284,48 @@ W7 W6 U8 V8 U5 V5 U7 V7; `an_n[0]`…`an_n[3]` (AN0…AN3) → U2 U4 V4 W4.
 `fw/sdk/drivers/seg7.h` is the driver: `seg7_hex()`, `seg7_dp()`, and
 `seg7_dec()` (decimal 0–9999 via hardware DIV/REM, saturating).
 `fw/examples/seg7/` is a timer-driven 0–9999 decimal counter.
+
+### SPI master (Pmod JA)
+
+`SPI` (`0x40021000`, `rtl/spi_master.v`) is a memory-mapped SPI master wired
+out to Pmod JA — unrelated to `spimemio` below, which is wired dedicated to
+the onboard boot flash and its own XIP/bitbang modes. It talks to whatever
+external SPI device (sensor, ADC, display, …) is plugged into JA.
+
+| Offset | Name | Access | Meaning |
+|---|---|---|---|
+| `+0x0` | `DIV` | RW | clock divider: `SCK = clk / (2*(DIV+1))`. `DIV=0` → 25 MHz (`clk/2`, the same rate `spimemio` drives the boot flash at) |
+| `+0x4` | `CTRL` | RW | bit0 `CPOL`, bit1 `CPHA` (standard SPI mode 0–3), bit2 `CS` (1 = assert chip select — drives the JA1 pin low), bit3 `DC` and bit4 `RST` (plain GPIO for an attached display, e.g. ST7789 — direct levels onto `spi_dc`/`spi_rst`, no inversion, unrelated to CS/CPOL/CPHA); bits `[31:5]` read 0 |
+| `+0x8` | `DATA` | RW | write: shift `wdata[7:0]` out MSB-first while shifting a byte in; **the bus stalls until the 8-bit transfer completes**, the same blocking contract `UART`'s `DATA` has for transmit. Read: the last byte shifted in, no side effect, no stall |
+| `+0xC` | — | — | **Unmapped** — reserved for a future `STATUS`/IRQ register, deliberately not decoded (same convention as UART `+0x8` above) |
+
+CS is a plain software-managed bit (the same manual idea `spimemio`'s own
+bitbang mode uses via `SPICFG_CFG_CSB`), so a multi-byte transfer is
+`CTRL |= CS; DATA = b0; rx0 = DATA; DATA = b1; rx1 = DATA; …; CTRL &= ~CS`.
+Since the write itself blocks, there is no busy flag to poll and no IRQ in
+this first version. Internally, an `IDLE → SHIFT → DONE → IDLE` state
+machine (see `rtl/spi_master.v`'s header comment) latches the outgoing byte
+exactly once per transfer and asserts `mem_ready` for exactly the one cycle
+`DONE` is reached, the same one-cycle-transfer reasoning `rtl/soc.v`'s
+`BUSFAULT` section relies on.
+
+Pins (Pmod JA bottom row, Digilent Pmod SPI / Type 2A order, all LVCMOS33):
+`spi_cs_n` → J1 (JA1), `spi_mosi` → L2 (JA2), `spi_miso` → J2 (JA3),
+`spi_sck` → G2 (JA4). Top row: `spi_dc` → H1 (JA7), `spi_rst` → K2 (JA8) —
+plain GPIO for an attached display, not part of the SPI protocol itself;
+JA9/JA10 are left free. `fw/sdk/drivers/spi.h` is the driver: `spi_init()`,
+`spi_cs_select()`/`spi_cs_deselect()`, `spi_dc_command()`/`spi_dc_data()`,
+`spi_reset_assert()`/`spi_reset_release()`, and `spi_transfer()`.
+
+`fw/examples/st7789/` drives a 240×240 ST7789 panel through
+`fw/sdk/drivers/st7789.h` — a plain-C port of a reference C++ driver (init
+sequence, font table and row-buffer/flush strategy kept as-is; the `ISPI`/
+`IGPIO`/`IClock` interfaces it used are dropped, since this board only ever
+has one concrete SPI bus, one set of CTRL-bit GPIO pins and one clock
+source to abstract over). The example redraws the screen back-to-back with
+no delay — a frame counter as the first line, so watching its climb rate
+shows how fast one `clear()`/`print()`/`flush()` cycle runs at the
+configured SPI clock.
 
 ### UART
 
@@ -773,11 +819,13 @@ rtl/flash_cache.v  8 KB, 4-way set-associative read-only cache, flash window
 rtl/gpio_in.v    debounced, edge-interruptible input block (SWITCH, BUTTON)
 rtl/busfault.v   latches the first unmapped bus access, raises IRQ 5 (BUSFAULT)
 rtl/seg7.v       4-digit 7-segment display: DATA register, hex decode + scan
+rtl/spi_master.v SPI master, Pmod JA: DIV/CTRL/DATA, IDLE->SHIFT->DONE shift engine
 rtl/vendor/      picorv32.v, spimemio.v, simpleuart.v  (unmodified upstream)
 sim/tb_flash_cache.v  standalone flash_cache unit testbench (make simcache)
 sim/tb_gpio_in.v standalone gpio_in unit testbench (make simgpio)
 sim/tb_busfault.v standalone busfault unit testbench (make simbusfault)
 sim/tb_seg7.v    standalone seg7 unit testbench (make simseg7)
+sim/tb_spi_master.v  standalone spi_master unit testbench (make simspi)
 sim/spiflash_rw.v  writable single-lane flash model (erase/program)
 sim/tb_isp.v     end-to-end UART programming testbench (make simisp)
 fw/sdk/core/core_picorv32.h
@@ -801,6 +849,8 @@ fw/sdk/picorv_soc/linker/picorv_soc.ld
 fw/sdk/drivers/uart.[ch]  UART output helpers
 fw/sdk/drivers/gpio_in.h  header-only driver for the SWITCH/BUTTON blocks
 fw/sdk/drivers/seg7.[ch]  7-segment driver: hex/DP inline, decimal in seg7.c
+fw/sdk/drivers/spi.h      SPI master driver: init/CS/DC/RST/transfer, all inline
+fw/sdk/drivers/st7789.[ch]  ST7789 240x240 SPI display driver (+ st7789_font8x8.h)
 fw/boot/         ISP bootloader (boot ROM): startup, bitbang SPI flash
                  driver, UART protocol, own linker script
 fw/examples/blink/     default program: timer-IRQ LED walk
@@ -808,6 +858,7 @@ fw/examples/switches/  switch->LED mirror + button demo (make isp APP=switches)
 fw/examples/seg7/      0..9999 decimal counter on the 7-segment display
 fw/examples/muldiv/    RV32M bring-up check: MUL/MULH/DIV/REM over UART (make isp APP=muldiv)
 fw/examples/heap/      malloc()/free() + printf() against the heap BRAM (make isp APP=heap)
+fw/examples/st7789/    full-speed screen redraw demo, Pmod JA (make isp APP=st7789)
 xdc/basys3.xdc   pins + configuration properties
 scripts/*.tcl    project, build, cfgmem, program
 scripts/isp.py   PC upload tool for the bootloader (make isp)

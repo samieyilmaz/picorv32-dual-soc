@@ -30,6 +30,7 @@
 #define SWITCH_BASE   (PERIPH_BASE + 0x00020400)
 #define BUTTON_BASE   (PERIPH_BASE + 0x00020800)
 #define SEG7_BASE     (PERIPH_BASE + 0x00020C00)   /* 7-segment display */
+#define SPI_BASE      (PERIPH_BASE + 0x00021000)   /* SPI master, Pmod JA */
 #define SPIMEM_BASE   (PERIPH_BASE + 0x00023C00)   /* flash controller config */
 
 /* The bus-fault recorder (rtl/busfault.v): an ordinary peripheral on the
@@ -122,6 +123,22 @@ typedef struct {
                                            [19:16] decimal points, 1 = lit */
 } SEG7_TypeDef;
 
+/* SPI: memory-mapped SPI master on Pmod JA (rtl/spi_master.v), unrelated to
+ * SPIMEM below (that one is wired dedicated to the onboard boot flash).
+ * CS is a plain software-managed bit -- see SPI_CTRL_* below. A DATA write
+ * blocks (stalls the bus) for the whole 8-bit transfer, the same contract
+ * UART_TypeDef's DATA has for transmit; the received byte is read back from
+ * DATA afterward, with no side effect of its own. +0xC is reserved for a
+ * future STATUS/IRQ register and, like UART_BASE+0x8, is deliberately not
+ * part of this struct -- rtl/soc.v does not decode it either. See spi.h for
+ * the driver. */
+typedef struct {
+    volatile uint32_t DIV;      /* +0x0  RW  SCK = SYS_CLK_HZ / (2*(DIV+1)) */
+    volatile uint32_t CTRL;     /* +0x4  RW  SPI_CTRL_* bits below */
+    volatile uint32_t DATA;     /* +0x8  RW  write: transfer a byte (blocks);
+                                           read: last byte shifted in */
+} SPI_TypeDef;
+
 /* SWITCH (16 pins) and BUTTON (4 pins): two
  * instances of the same gpio_in block. DATA is the debounced level, CFG
  * holds 2 bits per pin (see GPIOIN_EDGE_* below), PEND is a sticky
@@ -151,6 +168,7 @@ typedef struct {
 #define SWITCH        ((GPIOIN_TypeDef *)SWITCH_BASE)
 #define BUTTON        ((GPIOIN_TypeDef *)BUTTON_BASE)
 #define SEG7          ((SEG7_TypeDef *)SEG7_BASE)
+#define SPI           ((SPI_TypeDef *)SPI_BASE)
 #define BUSFAULT      ((BUSFAULT_TypeDef *)BUSFAULT_BASE)
 
 /* SPIMEM->CFG bit layout (rtl/vendor/spimemio.v cfgreg_do/config_* regs).
@@ -187,6 +205,17 @@ typedef struct {
 
 /* SEG7->DATA decimal-point bit for digit n (0 = rightmost), 1 = lit. */
 #define SEG7_DP(n)    (1u << (16 + (n)))
+
+/* SPI->CTRL bit layout (rtl/spi_master.v). CPOL/CPHA pick the standard SPI
+ * mode 0-3; CS is a plain software-managed chip-select bit -- 1 asserts it
+ * (drives the Pmod JA pin low), 0 deasserts it. DC/RST are plain GPIO for
+ * an attached display (e.g. ST7789) riding on JA's top row -- direct
+ * levels, no inversion, unrelated to CS/CPOL/CPHA. Bits above 4 read 0. */
+#define SPI_CTRL_CPOL (1u << 0)
+#define SPI_CTRL_CPHA (1u << 1)
+#define SPI_CTRL_CS   (1u << 2)
+#define SPI_CTRL_DC   (1u << 3)
+#define SPI_CTRL_RST  (1u << 4)
 
 /* Per-pin CFG edge modes, 2 bits each: bit0 = rising, bit1 = falling. */
 #define GPIOIN_EDGE_NONE    0u

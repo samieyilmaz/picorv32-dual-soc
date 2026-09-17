@@ -9,6 +9,7 @@ RTL     := $(ROOT)/rtl/vendor/picorv32.v   \
            $(ROOT)/rtl/gpio_in.v           \
            $(ROOT)/rtl/busfault.v          \
            $(ROOT)/rtl/seg7.v              \
+           $(ROOT)/rtl/spi_master.v        \
            $(ROOT)/rtl/soc.v
 
 # End-to-end UART ISP test: the real RTL plus the bitbang-SPI flash model
@@ -32,6 +33,10 @@ BUSFAULTSRC := $(ROOT)/rtl/busfault.v $(ROOT)/sim/tb_busfault.v
 # Standalone testbench for the 7-segment display block alone -- no soc.v,
 # no firmware build.
 SEG7SRC := $(ROOT)/rtl/seg7.v $(ROOT)/sim/tb_seg7.v
+
+# Standalone testbench for the SPI master alone -- no soc.v, no firmware
+# build.
+SPISRC := $(ROOT)/rtl/spi_master.v $(ROOT)/sim/tb_spi_master.v
 
 # End-to-end UART ISP test: sync, identify, erase, program, verify, jump --
 # see sim/tb_isp.v. The uploaded "app" is a synthetic byte pattern generated
@@ -71,4 +76,10 @@ simseg7:
 	cd $(SIMDIR) && $(XELAB) --nolog -debug typical tb_seg7 -s tb_seg7_sim
 	cd $(SIMDIR) && $(XSIM) tb_seg7_sim --nolog --runall
 
-.PHONY: simisp simcache simgpio simbusfault simseg7
+simspi:
+	@mkdir -p $(SIMDIR)
+	cd $(SIMDIR) && $(XVLOG) --nolog $(SPISRC)
+	cd $(SIMDIR) && $(XELAB) --nolog -debug typical tb_spi_master -s tb_spi_master_sim
+	cd $(SIMDIR) && $(XSIM) tb_spi_master_sim --nolog --runall
+
+.PHONY: simisp simcache simgpio simbusfault simseg7 simspi

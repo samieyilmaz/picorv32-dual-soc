@@ -28,6 +28,7 @@
  *   0x40020800             BUTTON gpio_in    btnU/L/R/D, IRQ 4 (rtl/gpio_in.v)
  *   0x40020C00             SEG7 display      4-digit 7-segment, hex + DP, hardware
  *                                            scan (rtl/seg7.v)
+ *   0x40021000             SPI master        DIV/CTRL/DATA, Pmod JA (rtl/spi_master.v)
  *   0x40023C00             spimemio config   quad/DDR/dummy-cycle enable -- ours IS the
  *                                            flash controller's config register
  *   0xE000ED00             BUSFAULT          first unmapped bus access, IRQ 5
@@ -106,6 +107,14 @@ module soc #(
     output        ser_tx,
     input         ser_rx,
 
+    /* SPI master (rtl/spi_master.v), wired out to Pmod JA in rtl/top.v */
+    output        spi_sck,
+    output        spi_mosi,
+    input         spi_miso,
+    output        spi_cs_n,
+    output        spi_dc,
+    output        spi_rst,
+
     /* QSPI flash, split into the three-signal form the pads need */
     output        flash_csb,
     output        flash_clk,
@@ -169,6 +178,16 @@ module soc #(
     localparam [31:0] SW_BASE       = 32'h4002_0400;  localparam integer SW_BITS       = 4;  /* 16 B   */
     localparam [31:0] BTN_BASE      = 32'h4002_0800;  localparam integer BTN_BITS      = 4;  /* 16 B   */
     localparam [31:0] SEG7_BASE     = 32'h4002_0C00;  localparam integer SEG7_BITS     = 2;  /*  4 B   */
+
+    /* SPI master (rtl/spi_master.v), Pmod JA. Three individually decoded
+     * registers, spaced like UART's DIV/DATA: +0xC is deliberately left
+     * without a sel below, reserved for a future STATUS/IRQ register --
+     * see the register-map comment in rtl/spi_master.v. */
+    localparam [31:0] SPI_BASE      = 32'h4002_1000;
+    localparam [31:0] SPI_DIV_BASE  = SPI_BASE + 32'h0;  localparam integer SPI_DIV_BITS  = 2;  /*  4 B   */
+    localparam [31:0] SPI_CTRL_BASE = SPI_BASE + 32'h4;  localparam integer SPI_CTRL_BITS = 2;  /*  4 B   */
+    localparam [31:0] SPI_DATA_BASE = SPI_BASE + 32'h8;  localparam integer SPI_DATA_BITS = 2;  /*  4 B   */
+
     localparam [31:0] SPICFG_BASE   = 32'h4002_3C00;  localparam integer SPICFG_BITS   = 2;  /*  4 B   */
 
     localparam [31:0] BUSFAULT_BASE = 32'hE000_ED00;  localparam integer BUSFAULT_BITS =  4;  /* 16 B   */
@@ -262,6 +281,11 @@ module soc #(
     wire sw_sel       = mem_valid && in_region(mem_addr, SW_BASE,       SW_BITS);
     wire btn_sel      = mem_valid && in_region(mem_addr, BTN_BASE,      BTN_BITS);
     wire seg7_sel     = mem_valid && in_region(mem_addr, SEG7_BASE,     SEG7_BITS);
+    /* SPI_BASE + 0xC (a future STATUS/IRQ register) is intentionally not
+     * given a sel here -- see the comment on SPI_BASE above. */
+    wire spi_div_sel  = mem_valid && in_region(mem_addr, SPI_DIV_BASE,  SPI_DIV_BITS);
+    wire spi_ctrl_sel = mem_valid && in_region(mem_addr, SPI_CTRL_BASE, SPI_CTRL_BITS);
+    wire spi_data_sel = mem_valid && in_region(mem_addr, SPI_DATA_BASE, SPI_DATA_BITS);
     wire busfault_sel = mem_valid && in_region(mem_addr, BUSFAULT_BASE, BUSFAULT_BITS);
 
     /* Anything unmapped is still acknowledged. Without this a stray access
@@ -272,7 +296,7 @@ module soc #(
     wire unmapped_sel = mem_valid && !bram_sel && !heap_sel && !bootrom_sel && !flash_sel &&
                         !led_sel && !uart_div_sel && !uart_dat_sel &&
                         !spicfg_sel && !sw_sel && !btn_sel && !busfault_sel &&
-                        !seg7_sel;
+                        !seg7_sel && !spi_div_sel && !spi_ctrl_sel && !spi_data_sel;
 
     /* ---------------- BRAM ---------------- */
 
@@ -503,6 +527,44 @@ module soc #(
         .an_n  (an_n)
     );
 
+    /* ---------------- SPI master (Pmod JA) ---------------- */
+
+    /* Three independently-decoded registers, same reg_*_we/di/do shape as
+     * simpleuart below -- see rtl/spi_master.v for why that (rather than
+     * gpio_in.v's single sel+addr) is what lets SPI_BASE+0xC stay
+     * genuinely undecoded. reg_data_wait blocks mem_ready for the DATA
+     * write's whole 8-bit transfer, exactly like uart_dat_wait does for
+     * UART's DATA. */
+    wire [31:0] spi_div_do;
+    wire [31:0] spi_ctrl_do;
+    wire [31:0] spi_data_do;
+    wire        spi_data_wait;
+
+    spi_master spi (
+        .clk    (clk),
+        .resetn (resetn),
+
+        .reg_div_we (spi_div_sel && is_write ? mem_wstrb : 4'b0000),
+        .reg_div_di (mem_wdata),
+        .reg_div_do (spi_div_do),
+
+        .reg_ctrl_we (spi_ctrl_sel && is_write ? mem_wstrb : 4'b0000),
+        .reg_ctrl_di (mem_wdata),
+        .reg_ctrl_do (spi_ctrl_do),
+
+        .reg_data_we   (spi_data_sel && is_write),
+        .reg_data_di   (mem_wdata),
+        .reg_data_do   (spi_data_do),
+        .reg_data_wait (spi_data_wait),
+
+        .spi_sck  (spi_sck),
+        .spi_mosi (spi_mosi),
+        .spi_miso (spi_miso),
+        .spi_cs_n (spi_cs_n),
+        .spi_dc   (spi_dc),
+        .spi_rst  (spi_rst)
+    );
+
     /* ---------------- bus fault recorder ---------------- */
 
     /* The strobe busfault.v latches on. Qualified with the SoC's own
@@ -637,6 +699,18 @@ module soc #(
             spicfg_sel: begin
                 mem_ready = 1'b1;
                 mem_rdata = spicfg_do;
+            end
+            spi_div_sel: begin
+                mem_ready = 1'b1;
+                mem_rdata = spi_div_do;
+            end
+            spi_ctrl_sel: begin
+                mem_ready = 1'b1;
+                mem_rdata = spi_ctrl_do;
+            end
+            spi_data_sel: begin
+                mem_ready = !spi_data_wait;
+                mem_rdata = spi_data_do;
             end
             unmapped_sel: begin
                 mem_ready = 1'b1;
