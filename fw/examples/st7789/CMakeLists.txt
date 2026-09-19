@@ -17,5 +17,12 @@ if(NOT TARGET picorv-sdk)
 endif()
 include("${PICORV_SDK_PATH}/picorv-sdk.cmake")
 
-picorv_executable(app_st7789 SOURCES main.c LIBS picorv-sdk OUTPUT_NAME st7789)
+set(PICORV_DEVICES_PATH "${CMAKE_CURRENT_LIST_DIR}/../../devices" CACHE PATH
+    "Location of the picorv device drivers (fw/devices)")
+if(NOT TARGET picorv-devices)
+  add_subdirectory("${PICORV_DEVICES_PATH}" "${CMAKE_BINARY_DIR}/devices")
+endif()
+
+picorv_executable(app_st7789 SOURCES main.c LIBS picorv-sdk picorv-devices OUTPUT_NAME st7789)
+
 picorv_image(st7789 "$<TARGET_FILE:app_st7789>" app_st7789 byte)

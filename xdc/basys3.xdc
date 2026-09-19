@@ -86,11 +86,35 @@ set_property -dict { PACKAGE_PIN L2  IOSTANDARD LVCMOS33 } [get_ports spi_mosi]
 set_property -dict { PACKAGE_PIN J2  IOSTANDARD LVCMOS33 } [get_ports spi_miso]
 set_property -dict { PACKAGE_PIN G2  IOSTANDARD LVCMOS33 } [get_ports spi_sck]
 
-## Top row (JA7/JA8): plain GPIO for an attached display's DC/RST (e.g.
-## ST7789) -- not part of the SPI protocol itself, just riding on the same
-## header. JA9/JA10 (pins 9/10) are left free.
-set_property -dict { PACKAGE_PIN H1  IOSTANDARD LVCMOS33 } [get_ports spi_dc]
-set_property -dict { PACKAGE_PIN K2  IOSTANDARD LVCMOS33 } [get_ports spi_rst]
+## Top row (JA7/JA8): rtl/gpio_out.v's JA_GPIO instance, plain GPIO for an
+## attached display's DC/RST (e.g. ST7789) -- not part of the SPI protocol
+## itself, just riding on the same header. JA9/JA10 (pins 9/10) are left
+## free.
+set_property -dict { PACKAGE_PIN H1  IOSTANDARD LVCMOS33 } [get_ports ja_gpio_dc]
+set_property -dict { PACKAGE_PIN K2  IOSTANDARD LVCMOS33 } [get_ports ja_gpio_rst]
+
+## ---------------- SPI master #2 (Pmod JB) ----------------
+## Second, independent instance of rtl/spi_master.v, decoded at SPI1_BASE
+## (rtl/soc.v). Same layout as JA above: bottom row in Digilent Pmod SPI /
+## Type 2A order (~CS, MOSI, MISO, SCK). Pin letters below are JB1/JB2/JB3/
+## JB4 from Digilent's Basys-3-Master.xdc -- cross-check against that
+## file/the board reference manual before relying on real hardware, same
+## as JA above.
+set_property -dict { PACKAGE_PIN A14 IOSTANDARD LVCMOS33 } [get_ports spi1_cs_n]
+set_property -dict { PACKAGE_PIN A16 IOSTANDARD LVCMOS33 } [get_ports spi1_mosi]
+set_property -dict { PACKAGE_PIN B15 IOSTANDARD LVCMOS33 } [get_ports spi1_miso]
+set_property -dict { PACKAGE_PIN B16 IOSTANDARD LVCMOS33 } [get_ports spi1_sck]
+
+## ---------------- I2C master (Pmod JB top row) ----------------
+## rtl/i2c_master.v, decoded at I2C_BASE (rtl/soc.v). Top row of JB only
+## (pins 7/8) -- never JB1-JB6 (pins 1-6), which SPI1 above already owns.
+## True open-drain, both pins need an external pull-up (not provided on
+## the Basys 3 board itself -- an external Pmod/breakout with its own
+## pull-ups, or a device module that includes them, is required). Pin
+## letters below are JB7/JB8 from Digilent's Basys-3-Master.xdc -- same
+## cross-check caveat as JA/JB above. JB9/JB10 (pins 9/10) are left free.
+set_property -dict { PACKAGE_PIN A15 IOSTANDARD LVCMOS33 PULLUP true } [get_ports i2c_scl]
+set_property -dict { PACKAGE_PIN A17 IOSTANDARD LVCMOS33 PULLUP true } [get_ports i2c_sda]
 
 ## ---------------- USB-UART ----------------
 set_property -dict { PACKAGE_PIN B18 IOSTANDARD LVCMOS33 } [get_ports RsRx]

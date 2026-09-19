@@ -2,12 +2,18 @@
 # number of programs share one platform, each directory owning its own CMake
 # target(s):
 #
-#   sdk/       the reusable platform, entirely self-contained: CPU headers,
-#              SoC startup/vectors/SystemInit, linker script, drivers
-#              (compiled once into the picorv-sdk target), picorv-sdk-
-#              toolchain.cmake, and picorv-sdk.cmake -- everything an
-#              external project needs sits together in this one directory
-#              (see sdk/picorv-sdk.cmake's header comment)
+#   sdk/       the reusable CPU/SoC platform, entirely self-contained: CPU
+#              headers, SoC startup/vectors/SystemInit, linker script,
+#              on-chip peripheral drivers (hal/, compiled once into the
+#              picorv-sdk target), picorv-sdk-toolchain.cmake, and
+#              picorv-sdk.cmake -- everything an external project needs
+#              sits together in this one directory (see
+#              sdk/picorv-sdk.cmake's header comment)
+#   devices/   drivers for external chips wired to a Pmod (an SPI display,
+#              an I2C DAC, an SD card over SPI) -- board-level peripherals
+#              riding on top of sdk/, not part of the CPU/SoC platform
+#              itself, so sdk/ stays usable with nothing plugged in at all.
+#              Linked only by the examples that use one (picorv-devices).
 #   boot/      the UART ISP bootloader, built from its own sources
 #   examples/  programs; each examples/<name>/ has its own CMakeLists.txt
 #              building app_<name>, picked up without a line here
@@ -16,7 +22,7 @@
 # (picorv_executable()/picorv_image()) lives in sdk/picorv-sdk.cmake, not
 # here. boot/ and examples/ include() it themselves, same as an external
 # consumer would -- this file only holds what's genuinely specific to *our*
-# build: the three subdirectories and the convenience target the outer
+# build: the four subdirectories and the convenience target the outer
 # Makefile drives.
 #
 # Build into a directory of your choosing; all images (elf/bin/hex/dis) land
@@ -38,8 +44,11 @@ project(picorv_fw LANGUAGES C ASM)
 # ---- subdirectory targets ----------------------------------------------------
 #
 # sdk first: examples/ and boot/ both link against picorv-sdk-headers/
-# picorv-sdk that it defines.
+# picorv-sdk that it defines, and devices/ (next) needs picorv-sdk-headers
+# too (hal/'s spi.h/gpio_out.h/i2c.h). devices/ before examples/: the
+# examples that use a device link picorv-devices.
 add_subdirectory(sdk)
+add_subdirectory(devices)
 add_subdirectory(examples)
 add_subdirectory(boot)
 

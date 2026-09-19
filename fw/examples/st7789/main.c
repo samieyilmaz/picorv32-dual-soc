@@ -1,5 +1,5 @@
 /* ST7789: full-speed redraw demo for the display driver on Pmod JA
- * (fw/sdk/drivers/st7789.h). No timer, no delay -- main() just redraws the
+ * (fw/devices/st7789/st7789.h). No timer, no delay -- main() just redraws the
  * screen back-to-back as fast as it can. A frame counter is the first
  * line, so watching its climb rate shows how fast one clear()/print()/
  * flush() cycle actually runs at the configured SPI clock.
@@ -46,7 +46,7 @@ static void fmt_dec(char *buf, uint32_t v)
 
 int main(void)
 {
-    spi_init(SPI_DIV_VAL, SPI_MODE3);
+    spi_init(JA.spi, SPI_DIV_VAL, SPI_MODE3);
     st7789_init();
 
     uint32_t frame = 0;

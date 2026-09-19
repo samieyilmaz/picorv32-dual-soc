@@ -30,15 +30,33 @@ module top #(
     input  wire        RsRx,            /* B18 */
 
     /* SPI master (rtl/spi_master.v), Pmod JA bottom row: pin1 CS, pin2
-     * MOSI, pin3 MISO, pin4 SCK (Digilent Pmod SPI / Type 2A pinout).
-     * spi_dc/spi_rst are plain GPIO for an attached display (e.g. ST7789),
-     * riding on JA's top row -- pins 7/8. */
+     * MOSI, pin3 MISO, pin4 SCK (Digilent Pmod SPI / Type 2A pinout). */
     output wire        spi_sck,
     output wire        spi_mosi,
     input  wire        spi_miso,
     output wire        spi_cs_n,
-    output wire        spi_dc,
-    output wire        spi_rst,
+
+    /* SPI master #2 (rtl/spi_master.v), a second independent instance on
+     * Pmod JB, same pinout convention as SPI above: bottom row pin1 CS,
+     * pin2 MOSI, pin3 MISO, pin4 SCK. */
+    output wire        spi1_sck,
+    output wire        spi1_mosi,
+    input  wire        spi1_miso,
+    output wire        spi1_cs_n,
+
+    /* GPIO output (rtl/gpio_out.v), a 2-bit instance for Pmod JA's
+     * display: plain GPIO riding on JA's pins 7/8, not part of the SPI
+     * protocol itself. */
+    output wire        ja_gpio_dc,
+    output wire        ja_gpio_rst,
+
+    /* I2C master (rtl/i2c_master.v), Pmod JB top row: pin7 SCL, pin8 SDA.
+     * True open-drain, so these are plain bidirectional pads -- no IOBUF
+     * primitive needed (unlike the QSPI lines below, which go through
+     * spimemio's own oe/do/di split); a continuous tri-state assign is
+     * enough and is what the tri-state block below does. */
+    inout  wire        i2c_scl,
+    inout  wire        i2c_sda,
 
     inout  wire [3:0]  QspiDB,          /* D18 D19 G18 F18 */
     output wire        QspiCSn          /* K19 */
@@ -111,6 +129,8 @@ module top #(
     wire flash_io0_do, flash_io1_do, flash_io2_do, flash_io3_do;
     wire flash_io0_di, flash_io1_di, flash_io2_di, flash_io3_di;
 
+    wire i2c_scl_oe, i2c_sda_oe, i2c_sda_i;
+
     soc #(
         .BOOTROM_INIT (BOOTROM_INIT)
     ) soc_i (
@@ -129,8 +149,18 @@ module top #(
         .spi_mosi (spi_mosi),
         .spi_miso (spi_miso),
         .spi_cs_n (spi_cs_n),
-        .spi_dc   (spi_dc),
-        .spi_rst  (spi_rst),
+
+        .spi1_sck  (spi1_sck),
+        .spi1_mosi (spi1_mosi),
+        .spi1_miso (spi1_miso),
+        .spi1_cs_n (spi1_cs_n),
+
+        .ja_gpio_dc  (ja_gpio_dc),
+        .ja_gpio_rst (ja_gpio_rst),
+
+        .i2c_scl_oe (i2c_scl_oe),
+        .i2c_sda_oe (i2c_sda_oe),
+        .i2c_sda_i  (i2c_sda_i),
 
         .flash_csb    (flash_csb),
         .flash_clk    (flash_clk),
@@ -150,6 +180,15 @@ module top #(
      * SoC, so the pads are a straight feed of its registered outputs. */
     assign seg_n = soc_seg_n;
     assign an_n  = soc_an_n;
+
+    /* ---------------- I2C pads ---------------- */
+
+    /* True open-drain: drive low when *_oe is set, release (high-Z, the
+     * external pull-up takes it high) otherwise. i2c_sda is also read
+     * back continuously for both byte reads and ACK/NACK sampling. */
+    assign i2c_scl = i2c_scl_oe ? 1'b0 : 1'bz;
+    assign i2c_sda = i2c_sda_oe ? 1'b0 : 1'bz;
+    assign i2c_sda_i = i2c_sda;
 
     /* ---------------- flash pads ---------------- */
 

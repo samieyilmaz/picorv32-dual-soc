@@ -29,6 +29,11 @@
  *   0x40020C00             SEG7 display      4-digit 7-segment, hex + DP, hardware
  *                                            scan (rtl/seg7.v)
  *   0x40021000             SPI master        DIV/CTRL/DATA, Pmod JA (rtl/spi_master.v)
+ *   0x40021400             SPI1 master       DIV/CTRL/DATA, Pmod JB, second instance
+ *                                            of the same rtl/spi_master.v block
+ *   0x40021800             JA_GPIO           display DC/RST GPIO, Pmod JA (rtl/gpio_out.v)
+ *   0x40022000             I2C master        DIV/CTRL/DATA, Pmod JB top row (JB7/JB8),
+ *                                            rtl/i2c_master.v
  *   0x40023C00             spimemio config   quad/DDR/dummy-cycle enable -- ours IS the
  *                                            flash controller's config register
  *   0xE000ED00             BUSFAULT          first unmapped bus access, IRQ 5
@@ -107,13 +112,37 @@ module soc #(
     output        ser_tx,
     input         ser_rx,
 
-    /* SPI master (rtl/spi_master.v), wired out to Pmod JA in rtl/top.v */
+    /* SPI master (rtl/spi_master.v), wired out to Pmod JA in rtl/top.v.
+     * CPOL/CPHA/CS only -- DC/RST are separate GPIO below. */
     output        spi_sck,
     output        spi_mosi,
     input         spi_miso,
     output        spi_cs_n,
-    output        spi_dc,
-    output        spi_rst,
+
+    /* SPI master #2 (rtl/spi_master.v), a second independent instance
+     * wired out to Pmod JB in rtl/top.v -- same register shape as SPI
+     * above, just its own DIV/CTRL/DATA block and its own bus. */
+    output        spi1_sck,
+    output        spi1_mosi,
+    input         spi1_miso,
+    output        spi1_cs_n,
+
+    /* GPIO output (rtl/gpio_out.v), a 2-bit instance for Pmod JA's
+     * display: bit0 DC, bit1 RST -- plain levels, no inversion, unrelated
+     * to the SPI protocol above. */
+    output        ja_gpio_dc,
+    output        ja_gpio_rst,
+
+    /* I2C master (rtl/i2c_master.v), wired out to Pmod JB's top row
+     * (JB7/JB8) in rtl/top.v -- unrelated to SPI1 above, which sits on
+     * JB's bottom row (JB1-4) for the SD card. True open-drain: this
+     * module only ever drives a line low or releases it, never drives
+     * high, so it exposes a bare oe per line rather than SPI's push-pull
+     * signals; i2c_sda_i is the only input (no clock-stretching support,
+     * so SCL's own level is never read back). */
+    output        i2c_scl_oe,
+    output        i2c_sda_oe,
+    input         i2c_sda_i,
 
     /* QSPI flash, split into the three-signal form the pads need */
     output        flash_csb,
@@ -187,6 +216,29 @@ module soc #(
     localparam [31:0] SPI_DIV_BASE  = SPI_BASE + 32'h0;  localparam integer SPI_DIV_BITS  = 2;  /*  4 B   */
     localparam [31:0] SPI_CTRL_BASE = SPI_BASE + 32'h4;  localparam integer SPI_CTRL_BITS = 2;  /*  4 B   */
     localparam [31:0] SPI_DATA_BASE = SPI_BASE + 32'h8;  localparam integer SPI_DATA_BITS = 2;  /*  4 B   */
+
+    /* SPI master #2 (rtl/spi_master.v), Pmod JB. One slot up from SPI
+     * above, same DIV/CTRL/DATA layout and the same deliberately-undecoded
+     * +0xC. */
+    localparam [31:0] SPI1_BASE      = 32'h4002_1400;
+    localparam [31:0] SPI1_DIV_BASE  = SPI1_BASE + 32'h0;  localparam integer SPI1_DIV_BITS  = 2;  /*  4 B   */
+    localparam [31:0] SPI1_CTRL_BASE = SPI1_BASE + 32'h4;  localparam integer SPI1_CTRL_BITS = 2;  /*  4 B   */
+    localparam [31:0] SPI1_DATA_BASE = SPI1_BASE + 32'h8;  localparam integer SPI1_DATA_BITS = 2;  /*  4 B   */
+
+    /* GPIO output (rtl/gpio_out.v), a display's DC/RST control pins on
+     * Pmod JA, unrelated to the SPI protocol itself -- see the file header
+     * comment on rtl/gpio_out.v for why these are not part of SPI's CTRL
+     * register. */
+    localparam [31:0] JA_GPIO_BASE  = 32'h4002_1800;  localparam integer JA_GPIO_BITS  = 2;  /*  4 B   */
+
+    /* I2C master (rtl/i2c_master.v), Pmod JB top row (JB7/JB8). Same
+     * three-individually-decoded-register shape as SPI/SPI1 above, and
+     * the same deliberately-undecoded +0xC -- see the register-map
+     * comment in rtl/i2c_master.v. */
+    localparam [31:0] I2C_BASE      = 32'h4002_2000;
+    localparam [31:0] I2C_DIV_BASE  = I2C_BASE + 32'h0;  localparam integer I2C_DIV_BITS  = 2;  /*  4 B   */
+    localparam [31:0] I2C_CTRL_BASE = I2C_BASE + 32'h4;  localparam integer I2C_CTRL_BITS = 2;  /*  4 B   */
+    localparam [31:0] I2C_DATA_BASE = I2C_BASE + 32'h8;  localparam integer I2C_DATA_BITS = 2;  /*  4 B   */
 
     localparam [31:0] SPICFG_BASE   = 32'h4002_3C00;  localparam integer SPICFG_BITS   = 2;  /*  4 B   */
 
@@ -286,6 +338,15 @@ module soc #(
     wire spi_div_sel  = mem_valid && in_region(mem_addr, SPI_DIV_BASE,  SPI_DIV_BITS);
     wire spi_ctrl_sel = mem_valid && in_region(mem_addr, SPI_CTRL_BASE, SPI_CTRL_BITS);
     wire spi_data_sel = mem_valid && in_region(mem_addr, SPI_DATA_BASE, SPI_DATA_BITS);
+    /* SPI1_BASE + 0xC is likewise left undecoded -- see SPI1_BASE above. */
+    wire spi1_div_sel  = mem_valid && in_region(mem_addr, SPI1_DIV_BASE,  SPI1_DIV_BITS);
+    wire spi1_ctrl_sel = mem_valid && in_region(mem_addr, SPI1_CTRL_BASE, SPI1_CTRL_BITS);
+    wire spi1_data_sel = mem_valid && in_region(mem_addr, SPI1_DATA_BASE, SPI1_DATA_BITS);
+    wire ja_gpio_sel   = mem_valid && in_region(mem_addr, JA_GPIO_BASE,   JA_GPIO_BITS);
+    /* I2C_BASE + 0xC is likewise left undecoded -- see I2C_BASE above. */
+    wire i2c_div_sel   = mem_valid && in_region(mem_addr, I2C_DIV_BASE,   I2C_DIV_BITS);
+    wire i2c_ctrl_sel  = mem_valid && in_region(mem_addr, I2C_CTRL_BASE,  I2C_CTRL_BITS);
+    wire i2c_data_sel  = mem_valid && in_region(mem_addr, I2C_DATA_BASE,  I2C_DATA_BITS);
     wire busfault_sel = mem_valid && in_region(mem_addr, BUSFAULT_BASE, BUSFAULT_BITS);
 
     /* Anything unmapped is still acknowledged. Without this a stray access
@@ -296,7 +357,9 @@ module soc #(
     wire unmapped_sel = mem_valid && !bram_sel && !heap_sel && !bootrom_sel && !flash_sel &&
                         !led_sel && !uart_div_sel && !uart_dat_sel &&
                         !spicfg_sel && !sw_sel && !btn_sel && !busfault_sel &&
-                        !seg7_sel && !spi_div_sel && !spi_ctrl_sel && !spi_data_sel;
+                        !seg7_sel && !spi_div_sel && !spi_ctrl_sel && !spi_data_sel &&
+                        !spi1_div_sel && !spi1_ctrl_sel && !spi1_data_sel &&
+                        !ja_gpio_sel && !i2c_div_sel && !i2c_ctrl_sel && !i2c_data_sel;
 
     /* ---------------- BRAM ---------------- */
 
@@ -461,18 +524,22 @@ module soc #(
 
     /* ---------------- LEDs ---------------- */
 
-    reg [15:0] led_reg;
+    /* rtl/gpio_out.v, WIDTH=16 -- the same generic output-register block
+     * JA_GPIO uses, just wired to LD0..LD15 instead of a display's DC/RST
+     * pins. GPIO_TypeDef (picorv_soc.h) already covered LED and JA_GPIO
+     * with one struct; this gives them one hardware block too, rather than
+     * LED alone keeping a hand-rolled register. */
+    wire [31:0] led_rdata;
 
-    always @(posedge clk) begin
-        if (!resetn) begin
-            led_reg <= 16'b0;
-        end else if (led_sel && is_write) begin
-            if (mem_wstrb[0]) led_reg[ 7:0] <= mem_wdata[ 7:0];
-            if (mem_wstrb[1]) led_reg[15:8] <= mem_wdata[15:8];
-        end
-    end
-
-    assign leds = led_reg;
+    gpio_out #(.WIDTH(16)) led (
+        .clk    (clk),
+        .resetn (resetn),
+        .sel    (led_sel),
+        .wstrb  (mem_wstrb),
+        .wdata  (mem_wdata),
+        .rdata  (led_rdata),
+        .pins   (leds)
+    );
 
     /* ---------------- switches / buttons (gpio_in) ---------------- */
 
@@ -560,9 +627,94 @@ module soc #(
         .spi_sck  (spi_sck),
         .spi_mosi (spi_mosi),
         .spi_miso (spi_miso),
-        .spi_cs_n (spi_cs_n),
-        .spi_dc   (spi_dc),
-        .spi_rst  (spi_rst)
+        .spi_cs_n (spi_cs_n)
+    );
+
+    /* ---------------- SPI master #2 (Pmod JB) ---------------- */
+
+    /* Second, independent instance of the same rtl/spi_master.v block as
+     * above, decoded at SPI1_BASE and wired out to Pmod JB in rtl/top.v --
+     * its own bus, own shift engine, own CS bit. */
+    wire [31:0] spi1_div_do;
+    wire [31:0] spi1_ctrl_do;
+    wire [31:0] spi1_data_do;
+    wire        spi1_data_wait;
+
+    spi_master spi1 (
+        .clk    (clk),
+        .resetn (resetn),
+
+        .reg_div_we (spi1_div_sel && is_write ? mem_wstrb : 4'b0000),
+        .reg_div_di (mem_wdata),
+        .reg_div_do (spi1_div_do),
+
+        .reg_ctrl_we (spi1_ctrl_sel && is_write ? mem_wstrb : 4'b0000),
+        .reg_ctrl_di (mem_wdata),
+        .reg_ctrl_do (spi1_ctrl_do),
+
+        .reg_data_we   (spi1_data_sel && is_write),
+        .reg_data_di   (mem_wdata),
+        .reg_data_do   (spi1_data_do),
+        .reg_data_wait (spi1_data_wait),
+
+        .spi_sck  (spi1_sck),
+        .spi_mosi (spi1_mosi),
+        .spi_miso (spi1_miso),
+        .spi_cs_n (spi1_cs_n)
+    );
+
+    /* ---------------- display GPIO (Pmod JA) ---------------- */
+
+    /* rtl/gpio_out.v, a 2-bit instance for Pmod JA: bit0 DC, bit1 RST for
+     * an attached display (e.g. ST7789) -- see the file header comment on
+     * rtl/gpio_out.v for why these moved out of spi_master.v's CTRL
+     * register. */
+    wire [31:0] ja_gpio_rdata;
+
+    gpio_out #(.WIDTH(2)) ja_gpio (
+        .clk    (clk),
+        .resetn (resetn),
+        .sel    (ja_gpio_sel),
+        .wstrb  (mem_wstrb),
+        .wdata  (mem_wdata),
+        .rdata  (ja_gpio_rdata),
+        .pins   ({ja_gpio_rst, ja_gpio_dc})
+    );
+
+    /* ---------------- I2C master (Pmod JB top row) ---------------- */
+
+    /* rtl/i2c_master.v -- three independently-decoded registers, same
+     * reg_*_we/di/do shape as SPI above, plus a DATA-style blocking
+     * contract on BOTH the CTRL (START/STOP pulses) and DATA (byte
+     * write/read) registers -- see rtl/i2c_master.v's header comment. */
+    wire [31:0] i2c_div_do;
+    wire [31:0] i2c_ctrl_do;
+    wire        i2c_ctrl_wait;
+    wire [31:0] i2c_data_do;
+    wire        i2c_data_wait;
+
+    i2c_master i2c (
+        .clk    (clk),
+        .resetn (resetn),
+
+        .reg_div_we (i2c_div_sel && is_write ? mem_wstrb : 4'b0000),
+        .reg_div_di (mem_wdata),
+        .reg_div_do (i2c_div_do),
+
+        .reg_ctrl_we   (i2c_ctrl_sel && is_write ? mem_wstrb : 4'b0000),
+        .reg_ctrl_di   (mem_wdata),
+        .reg_ctrl_do   (i2c_ctrl_do),
+        .reg_ctrl_wait (i2c_ctrl_wait),
+
+        .reg_data_we   (i2c_data_sel && is_write),
+        .reg_data_re   (i2c_data_sel && !is_write),
+        .reg_data_di   (mem_wdata),
+        .reg_data_do   (i2c_data_do),
+        .reg_data_wait (i2c_data_wait),
+
+        .i2c_scl_oe (i2c_scl_oe),
+        .i2c_sda_oe (i2c_sda_oe),
+        .i2c_sda_i  (i2c_sda_i)
     );
 
     /* ---------------- bus fault recorder ---------------- */
@@ -670,7 +822,7 @@ module soc #(
             end
             led_sel: begin
                 mem_ready = 1'b1;
-                mem_rdata = {16'b0, led_reg};
+                mem_rdata = led_rdata;
             end
             sw_sel: begin
                 mem_ready = 1'b1;
@@ -711,6 +863,34 @@ module soc #(
             spi_data_sel: begin
                 mem_ready = !spi_data_wait;
                 mem_rdata = spi_data_do;
+            end
+            spi1_div_sel: begin
+                mem_ready = 1'b1;
+                mem_rdata = spi1_div_do;
+            end
+            spi1_ctrl_sel: begin
+                mem_ready = 1'b1;
+                mem_rdata = spi1_ctrl_do;
+            end
+            spi1_data_sel: begin
+                mem_ready = !spi1_data_wait;
+                mem_rdata = spi1_data_do;
+            end
+            ja_gpio_sel: begin
+                mem_ready = 1'b1;
+                mem_rdata = ja_gpio_rdata;
+            end
+            i2c_div_sel: begin
+                mem_ready = 1'b1;
+                mem_rdata = i2c_div_do;
+            end
+            i2c_ctrl_sel: begin
+                mem_ready = !i2c_ctrl_wait;
+                mem_rdata = i2c_ctrl_do;
+            end
+            i2c_data_sel: begin
+                mem_ready = !i2c_data_wait;
+                mem_rdata = i2c_data_do;
             end
             unmapped_sel: begin
                 mem_ready = 1'b1;

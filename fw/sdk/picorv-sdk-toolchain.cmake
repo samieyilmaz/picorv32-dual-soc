@@ -93,10 +93,13 @@ endif()
 #   ./configure --prefix=<anywhere> --with-arch=rv32im --with-abi=ilp32
 #   make -j$(nproc)   # newlib is the default libc; this also builds and
 #                      # merges in a matching libc_nano.a/libnosys.a
-# Left unset by default is not a hard error here (unlike TOOLCHAIN_DIR
-# above): only a target that actually passes LIBC needs this --
-# picorv-sdk.cmake warns (not FATAL_ERROR) at configure time if it is
-# missing, so every other target keeps building regardless.
+# Left unset by default is not a hard error *here* (unlike TOOLCHAIN_DIR
+# above), since only a target that actually passes LIBC needs this one --
+# but picorv-sdk.cmake's picorv_executable() does FATAL_ERROR at configure
+# time for that target if it's missing when LIBC is requested. There is
+# deliberately no fallback to the toolchain's bundled full newlib any
+# more: that path was tried and its memcmp() hangs permanently on real
+# hardware on a misaligned pointer (see picorv-sdk.cmake's LIBC comment).
 if(NOT DEFINED NEWLIB_NANO_LIBDIR)
   if(DEFINED ENV{PICORV_NEWLIB_NANO})
     set(NEWLIB_NANO_LIBDIR "$ENV{PICORV_NEWLIB_NANO}" CACHE PATH

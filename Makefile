@@ -8,6 +8,8 @@
 #   make simbusfault run the standalone busfault unit test in xsim
 #   make simseg7    run the standalone 7-segment unit test in xsim
 #   make simspi     run the standalone SPI master unit test in xsim
+#   make simgpioout run the standalone GPIO output unit test in xsim
+#   make simi2c     run the standalone I2C master unit test in xsim
 #   make bit        synthesise, implement, write build/top.bit
 #   make mcs        pack the BITSTREAM ALONE into build/top.mcs
 #   make program    write the flash over JTAG (JP1 must be set to QSPI) --

@@ -31,6 +31,9 @@
 #define BUTTON_BASE   (PERIPH_BASE + 0x00020800)
 #define SEG7_BASE     (PERIPH_BASE + 0x00020C00)   /* 7-segment display */
 #define SPI_BASE      (PERIPH_BASE + 0x00021000)   /* SPI master, Pmod JA */
+#define SPI1_BASE     (PERIPH_BASE + 0x00021400)   /* SPI master #2, Pmod JB */
+#define JA_GPIO_BASE  (PERIPH_BASE + 0x00021800)   /* display DC/RST GPIO, Pmod JA */
+#define I2C_BASE      (PERIPH_BASE + 0x00022000)   /* I2C master, Pmod JB top row (JB7/JB8) */
 #define SPIMEM_BASE   (PERIPH_BASE + 0x00023C00)   /* flash controller config */
 
 /* The bus-fault recorder (rtl/busfault.v): an ordinary peripheral on the
@@ -109,8 +112,13 @@ typedef struct {
     volatile uint32_t DATA;     /* +0x4  write: transmit one byte */
 } UART_TypeDef;
 
+/* One plain output register, direct levels, no side effects -- matches
+ * rtl/gpio_out.v, which both instances below are built from. GPIO_BASE
+ * (bits [15:0] -> LD0..LD15) is the original instance; JA_GPIO_BASE
+ * (bits [1:0] only -- see DISP_GPIO_* below, reached as JA.gpio) reuses
+ * the same struct shape for a display's DC/RST control pins. */
 typedef struct {
-    volatile uint32_t OUT;      /* GPIO_BASE  bits [15:0] -> LD0..LD15 */
+    volatile uint32_t OUT;
 } GPIO_TypeDef;
 
 /* SEG7: the 4-digit multiplexed 7-segment display (rtl/seg7.v). A single
@@ -125,19 +133,40 @@ typedef struct {
 
 /* SPI: memory-mapped SPI master on Pmod JA (rtl/spi_master.v), unrelated to
  * SPIMEM below (that one is wired dedicated to the onboard boot flash).
- * CS is a plain software-managed bit -- see SPI_CTRL_* below. A DATA write
- * blocks (stalls the bus) for the whole 8-bit transfer, the same contract
- * UART_TypeDef's DATA has for transmit; the received byte is read back from
- * DATA afterward, with no side effect of its own. +0xC is reserved for a
- * future STATUS/IRQ register and, like UART_BASE+0x8, is deliberately not
- * part of this struct -- rtl/soc.v does not decode it either. See spi.h for
- * the driver. */
+ * CPOL/CPHA/CS only -- see SPI_CTRL_* below; a display's DC/RST control
+ * pins are NOT here, they are plain GPIO on JA_GPIO below (see
+ * DISP_GPIO_* and spi.h/gpio_out.h) -- JA below bundles both as one
+ * handle (JA.spi/JA.gpio) since Pmod JA never has anything else plugged
+ * into it. CS is a plain software-managed bit. A
+ * DATA write blocks (stalls the bus) for the whole 8-bit transfer, the
+ * same contract UART_TypeDef's DATA has for transmit; the received byte is
+ * read back from DATA afterward, with no side effect of its own. +0xC is
+ * reserved for a future STATUS/IRQ register and, like UART_BASE+0x8, is
+ * deliberately not part of this struct -- rtl/soc.v does not decode it
+ * either. See spi.h for the driver.
+ *
+ * SPI1 (SPI1_BASE, Pmod JB) is a second, independent instance of the same
+ * rtl/spi_master.v block and shares this same struct layout -- see SPI1
+ * below. Pmod JB has no GPIO instance of its own (no second display), so
+ * SPI1 is only ever used for the SD card (fw/devices/sdspi/sdspi.h). */
 typedef struct {
     volatile uint32_t DIV;      /* +0x0  RW  SCK = SYS_CLK_HZ / (2*(DIV+1)) */
     volatile uint32_t CTRL;     /* +0x4  RW  SPI_CTRL_* bits below */
     volatile uint32_t DATA;     /* +0x8  RW  write: transfer a byte (blocks);
                                            read: last byte shifted in */
 } SPI_TypeDef;
+
+/* I2C: memory-mapped I2C master on Pmod JB's top row (rtl/i2c_master.v),
+ * unrelated to SPI1 above (Pmod JB's bottom row, SD card only). A CTRL
+ * write (START/STOP) and a DATA access (write or read) both block the bus
+ * until the real I2C-bus action they request is complete -- see I2C_CTRL_*
+ * below and i2c.h for the driver. */
+typedef struct {
+    volatile uint32_t DIV;      /* +0x0  RW  see i2c.h for the DIV formula */
+    volatile uint32_t CTRL;     /* +0x4  RW  I2C_CTRL_* bits below */
+    volatile uint32_t DATA;     /* +0x8  RW  write: transmit a byte (blocks);
+                                           read: receive a byte (blocks) */
+} I2C_TypeDef;
 
 /* SWITCH (16 pins) and BUTTON (4 pins): two
  * instances of the same gpio_in block. DATA is the debounced level, CFG
@@ -168,8 +197,28 @@ typedef struct {
 #define SWITCH        ((GPIOIN_TypeDef *)SWITCH_BASE)
 #define BUTTON        ((GPIOIN_TypeDef *)BUTTON_BASE)
 #define SEG7          ((SEG7_TypeDef *)SEG7_BASE)
-#define SPI           ((SPI_TypeDef *)SPI_BASE)
+#define SPI1          ((SPI_TypeDef *)SPI1_BASE)
+#define I2C           ((I2C_TypeDef *)I2C_BASE)
 #define BUSFAULT      ((BUSFAULT_TypeDef *)BUSFAULT_BASE)
+
+/* Pmod JA is fully committed to one display: SPI (SPI_BASE, CPOL/CPHA/CS/
+ * DATA) and the display's GPIO (JA_GPIO_BASE, DC/RST) are still two
+ * separate hardware blocks at their own bases -- rtl/soc.v decodes them
+ * exactly as it always has, nothing to merge there -- but with nothing
+ * else ever plugged into JA, there is no reason to keep threading them
+ * through software as two unrelated peripherals either. JA bundles both
+ * pointers as one handle instead of exposing SPI_BASE/JA_GPIO_BASE
+ * separately. */
+typedef struct {
+    SPI_TypeDef  *const spi;    /* SPI_BASE:     CPOL/CPHA/CS + DATA, see spi.h */
+    GPIO_TypeDef *const gpio;   /* JA_GPIO_BASE: DC/RST, see DISP_GPIO_* + gpio_out.h */
+} JA_TypeDef;
+
+/* A compound literal, not a stored object: JA.spi/JA.gpio evaluate to the
+ * same two pointers SPI/JA_GPIO used to be, without leaving an unused
+ * static instance behind in every other .c file that only pulls in this
+ * header for something unrelated. */
+#define JA ((JA_TypeDef){ (SPI_TypeDef *)SPI_BASE, (GPIO_TypeDef *)JA_GPIO_BASE })
 
 /* SPIMEM->CFG bit layout (rtl/vendor/spimemio.v cfgreg_do/config_* regs).
  * Bit 31 (EN) picks the mode: 1 = spimemio drives the bus itself (normal,
@@ -208,14 +257,30 @@ typedef struct {
 
 /* SPI->CTRL bit layout (rtl/spi_master.v). CPOL/CPHA pick the standard SPI
  * mode 0-3; CS is a plain software-managed chip-select bit -- 1 asserts it
- * (drives the Pmod JA pin low), 0 deasserts it. DC/RST are plain GPIO for
- * an attached display (e.g. ST7789) riding on JA's top row -- direct
- * levels, no inversion, unrelated to CS/CPOL/CPHA. Bits above 4 read 0. */
+ * (drives the Pmod JA/JB pin low), 0 deasserts it. Bits above 2 read 0 --
+ * an attached display's DC/RST pins are not part of this register any
+ * more, see DISP_GPIO_* below. */
 #define SPI_CTRL_CPOL (1u << 0)
 #define SPI_CTRL_CPHA (1u << 1)
 #define SPI_CTRL_CS   (1u << 2)
-#define SPI_CTRL_DC   (1u << 3)
-#define SPI_CTRL_RST  (1u << 4)
+
+/* I2C->CTRL bit layout (rtl/i2c_master.v). START/STOP are self-clearing
+ * pulses -- write 1 to issue the condition, the write blocks until it is
+ * on the bus, and CTRL always reads 0 back for these two bits. NACK is a
+ * plain level: set it ahead of the last I2C->DATA read of a multi-byte
+ * read so that read drives a NACK instead of an ACK. RXACK is read-only,
+ * latched after every I2C->DATA *write* completes. Bits above 3 read 0. */
+#define I2C_CTRL_START (1u << 0)
+#define I2C_CTRL_STOP  (1u << 1)
+#define I2C_CTRL_NACK  (1u << 2)
+#define I2C_CTRL_RXACK (1u << 3)
+
+/* JA_GPIO->OUT bit layout (rtl/gpio_out.v): plain GPIO for an attached
+ * display's control pins (e.g. ST7789), riding on Pmod JA's top row --
+ * direct levels, no inversion, unrelated to SPI's CPOL/CPHA/CS above.
+ * Bits above 1 read 0. */
+#define DISP_GPIO_DC  (1u << 0)
+#define DISP_GPIO_RST (1u << 1)
 
 /* Per-pin CFG edge modes, 2 bits each: bit0 = rising, bit1 = falling. */
 #define GPIOIN_EDGE_NONE    0u

@@ -18,6 +18,7 @@
 #include "picorv_soc.h"
 #include "flash_spi.h"
 #include "uart.h"
+#include "delay.h"
 
 /* ---- timing ------------------------------------------------------------- */
 
@@ -89,13 +90,6 @@
 
 #define LD_WAIT (1u << 14)   /* LD14: lit while waiting for sync, blinks if stuck */
 
-/* ---- cycle-counted helpers ------------------------------------------------ */
-
-static inline uint32_t cycles_since(uint32_t start)
-{
-    return (uint32_t)(__picorv32_rdcycle() - start);   /* wraps correctly, mod 2^32 */
-}
-
 static inline void reply(uint8_t b)
 {
     UART->DATA = b;
@@ -106,11 +100,11 @@ static inline void reply(uint8_t b)
  * letter), per the receive-timing rule above. Returns -1 on timeout. */
 static int recv_byte(void)
 {
-    uint32_t start = __picorv32_rdcycle();
+    deadline_t d = deadline_start_cycles(FRAME_IDLE_CYCLES);
     int c;
 
     while ((c = uart_getc()) < 0)
-        if (cycles_since(start) >= FRAME_IDLE_CYCLES)
+        if (deadline_expired(d))
             return -1;
     return c;
 }
@@ -163,13 +157,13 @@ static void nak_and_drain(void)
 {
     reply(NAK);
 
-    uint32_t last = __picorv32_rdcycle();
+    deadline_t d = deadline_start_cycles(FRAME_IDLE_CYCLES);
     for (;;) {
         if (uart_getc() >= 0) {
-            last = __picorv32_rdcycle();   /* saw a byte: reset the quiet timer */
+            d = deadline_start_cycles(FRAME_IDLE_CYCLES);   /* saw a byte: reset the quiet timer */
             continue;
         }
-        if (cycles_since(last) >= FRAME_IDLE_CYCLES)
+        if (deadline_expired(d))
             return;
     }
 }
@@ -349,8 +343,8 @@ static void cmd_go(void)
     /* That write only latched ACK into simpleuart's shift register. Let its
      * 10 bits (div + 2 cycles each) go out before jumping, so an app that
      * calls its own uart_init() early can't change the divider mid-byte. */
-    uint32_t start = __picorv32_rdcycle();
-    while (cycles_since(start) < 12u * (UART_DIV_VAL + 2u))
+    deadline_t d = deadline_start_cycles(12u * (UART_DIV_VAL + 2u));
+    while (!deadline_expired(d))
         ;
 
     GPIO->OUT = 0;
@@ -370,7 +364,7 @@ static void cmd_go(void)
 static int wait_for_sync(void)
 {
     uint32_t window = 0;
-    uint32_t start = __picorv32_rdcycle();
+    deadline_t d = deadline_start_cycles(BOOT_WAIT_CYCLES);
 
     GPIO->OUT = LD_WAIT;
 
@@ -383,7 +377,7 @@ static int wait_for_sync(void)
                 return 1;
             }
         }
-        if (cycles_since(start) >= BOOT_WAIT_CYCLES)
+        if (deadline_expired(d))
             return 0;
     }
 }
@@ -395,7 +389,7 @@ static int wait_for_sync(void)
  * instead of staying solid. */
 static void command_loop(int blink)
 {
-    uint32_t last_toggle = __picorv32_rdcycle();
+    deadline_t blink_d = deadline_start_cycles(SYS_CLK_HZ / 4);
     uint32_t led = GPIO->OUT & LD_WAIT;
     uint32_t window = 0;
 
@@ -403,10 +397,10 @@ static void command_loop(int blink)
         int c = uart_getc();
 
         if (c < 0) {
-            if (blink && cycles_since(last_toggle) >= (SYS_CLK_HZ / 4)) {
+            if (blink && deadline_expired(blink_d)) {
                 led ^= LD_WAIT;
                 GPIO->OUT = led;
-                last_toggle = __picorv32_rdcycle();
+                blink_d = deadline_start_cycles(SYS_CLK_HZ / 4);
             }
             continue;
         }

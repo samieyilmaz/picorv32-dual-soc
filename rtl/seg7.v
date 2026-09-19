@@ -20,9 +20,9 @@
  *           DATA[4n+3:4n] is digit n, digit 0 = rightmost = an_n[0]
  *   [19:16] decimal points, DATA[16+n] = DP of digit n, 1 = lit
  *
- * Bus side is combinational and always ready, same contract as led_reg and
- * gpio_in: no wait states, no read side effects, a transfer sampled twice
- * is harmless.
+ * Bus side is combinational and always ready, same contract as LED
+ * (rtl/gpio_out.v) and gpio_in: no wait states, no read side effects, a
+ * transfer sampled twice is harmless.
  *
  * Outputs change only on a scan-strobe edge (never mid-digit), so the pad
  * drivers see a clean registered anode/cathode pair and ghosting between
@@ -57,8 +57,8 @@ module seg7 #(
 
     /* ---------------- DATA register ----------------
      * [15:0] hex value, [19:16] DP enables; see the file header. Written
-     * byte-wise off wstrb like led_reg, so partial stores compose the way
-     * the LED register's do.
+     * byte-wise off wstrb like LED (rtl/gpio_out.v), so partial stores
+     * compose the way LED's do.
      */
     reg [19:0] data;
 

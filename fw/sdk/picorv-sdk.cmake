@@ -110,28 +110,34 @@ endfunction()
 # CMAKE_RUNTIME_OUTPUT_DIRECTORY variables: fine to force build-wide in our
 # own repo, but rude to impose on an external project's unrelated targets.
 #
-# LIBC (opt-in, default off): links this target against a libc so
+# LIBC (opt-in, default off): links this target against newlib-nano so
 # malloc()/free() and printf() work against the HEAP BRAM region
 # (rtl/soc.v HEAP_BASE, picorv_soc.ld's _heap_start/_heap_end), plus
 # picorv-sdk-libc's _sbrk()/_write() stubs (fw/sdk/picorv_soc/source/
-# syscalls.c). Prefers newlib-nano (libc_nano.a/libnosys.a, built
+# syscalls.c). Requires newlib-nano (libc_nano.a/libnosys.a, built
 # separately for this project's exact rv32im/ilp32 target -- see
-# NEWLIB_NANO_LIBDIR in picorv-sdk-toolchain.cmake, since a vendor
-# toolchain's own nano.specs commonly points at archives it doesn't
-# actually ship); falls back to the toolchain's bundled full newlib
+# NEWLIB_NANO_LIBDIR in picorv-sdk-toolchain.cmake) -- there is
+# deliberately no fallback to the toolchain's bundled full newlib
 # (libc.a/libnosys.a, always present alongside the compiler -- see
-# TOOLCHAIN_DIR) when NEWLIB_NANO_LIBDIR isn't set up, so LIBC always
-# works out of the box, just with a larger binary until nano is built.
+# TOOLCHAIN_DIR) any more: that fallback was tried, and its memcmp()
+# hangs permanently on real hardware, calling it from a FatFs-based
+# program with a misaligned pointer (BS_FilSysType32's fixed byte offset 82,
+# not a multiple of 4) -- it optimizes with 4-byte lw/sw without ever
+# checking alignment first, which this SoC's CATCH_MISALIGN picorv32 core
+# traps as a bus error instead of quietly tolerating like most desktop
+# CPUs would. newlib-nano's memcmp()/memcpy()/memset()/strchr()/strlen()
+# were all individually disassembled and confirmed to be plain byte-at-a-
+# time loops (lbu/sb only, no lw/sw), so they don't have this hazard --
+# but since that was only checked for these five specific functions, this
+# stays a hard requirement rather than "safe in general", and a program
+# that hits a genuinely broken newlib-nano function some day should get a
+# clear configure-time error here, not a silent switch to something worse.
 # The global CMAKE_EXE_LINKER_FLAGS (-nostdlib) is left untouched for
-# every other target -- either libc is added here as explicit extra
-# include/lib paths and libraries, not by removing -nostdlib or switching
-# to a --specs= file, so the custom crt0 in startup_picorv_soc.S stays the
+# every other target -- libc is added here as explicit extra include/lib
+# paths and libraries, not by removing -nostdlib or switching to a
+# --specs= file, so the custom crt0 in startup_picorv_soc.S stays the
 # entry point (it, not a generic newlib crt0, knows how to shadow-copy
-# .isr_vector/.itcm/.data out of flash). Only the full-newlib fallback
-# needs --start-group/--end-group (libc.a and libnosys.a refer to each
-# other's symbols there); newlib-nano resolved cleanly in one pass when
-# both were spiked against the real toolchain -- confirmed empirically,
-# not assumed, for both paths.
+# .isr_vector/.itcm/.data out of flash).
 function(picorv_executable target)
   cmake_parse_arguments(PA "LIBC" "LDSCRIPT;OUTPUT_NAME" "SOURCES;LIBS;DEFS" ${ARGN})
   if(NOT PA_LDSCRIPT)
@@ -152,22 +158,11 @@ function(picorv_executable target)
     # has already seen, so the libc libraries below must come after the
     # objects that call malloc()/printf()/etc, which target_link_libraries
     # achieves).
-    if(EXISTS "${NEWLIB_NANO_LIBDIR}/libc_nano.a")
-      target_link_libraries(${target} PRIVATE
-          "-L${NEWLIB_NANO_LIBDIR}" "-lc_nano" "-lnosys" "-lgcc")
-    else()
-      # message(WARNING), not FATAL_ERROR: this function runs at CMake
-      # CONFIGURE time, for the whole project (fw/examples/CMakeLists.txt
-      # unconditionally add_subdirectory(heap)s, which unconditionally
-      # calls this with LIBC -- there's no lazy/deferred evaluation to
-      # hook into here). A FATAL_ERROR here would block configuring the
-      # entire project -- blink/seg7/switches/muldiv/the bootloader
-      # included -- over a toolchain only ${target} needs; this fallback
-      # keeps the build working regardless, just bigger.
-      message(WARNING "picorv_executable(${target} ... LIBC): newlib-nano not found (${NEWLIB_NANO_LIBDIR}/libc_nano.a) -- falling back to the toolchain's full newlib for ${target} (larger binary). See NEWLIB_NANO_LIBDIR's comment in picorv-sdk-toolchain.cmake to build newlib-nano for rv32im/ilp32.")
-      target_link_libraries(${target} PRIVATE
-          "-Wl,--start-group" "-lc" "-lnosys" "-lgcc" "-Wl,--end-group")
+    if(NOT EXISTS "${NEWLIB_NANO_LIBDIR}/libc_nano.a")
+      message(FATAL_ERROR "picorv_executable(${target} ... LIBC): newlib-nano not found (${NEWLIB_NANO_LIBDIR}/libc_nano.a) -- there is no fallback to the toolchain's full newlib any more (see the LIBC comment above for why). Set PICORV_NEWLIB_NANO (env) or -DNEWLIB_NANO_LIBDIR=... to a rv32im/ilp32 newlib-nano build's <prefix>/riscv32-unknown-elf/lib.")
     endif()
+    target_link_libraries(${target} PRIVATE
+        "-L${NEWLIB_NANO_LIBDIR}" "-lc_nano" "-lnosys" "-lgcc")
   endif()
   if(PA_DEFS)
     target_compile_definitions(${target} PRIVATE ${PA_DEFS})

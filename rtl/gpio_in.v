@@ -8,8 +8,8 @@
  * previous sample, evaluated only on that same sampling cycle, sets a
  * sticky PEND bit if the pin's CFG says to watch that edge direction.
  *
- * Bus side is combinational and always ready, exactly like led_reg in
- * soc.v: no wait states, no read side effects, a transfer sampled twice
+ * Bus side is combinational and always ready, exactly like LED
+ * (rtl/gpio_out.v) in soc.v: no wait states, no read side effects, a transfer sampled twice
  * (e.g. by a stalled caller) is harmless.
  */
 

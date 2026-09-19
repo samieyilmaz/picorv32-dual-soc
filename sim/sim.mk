@@ -10,6 +10,8 @@ RTL     := $(ROOT)/rtl/vendor/picorv32.v   \
            $(ROOT)/rtl/busfault.v          \
            $(ROOT)/rtl/seg7.v              \
            $(ROOT)/rtl/spi_master.v        \
+           $(ROOT)/rtl/gpio_out.v          \
+           $(ROOT)/rtl/i2c_master.v        \
            $(ROOT)/rtl/soc.v
 
 # End-to-end UART ISP test: the real RTL plus the bitbang-SPI flash model
@@ -37,6 +39,14 @@ SEG7SRC := $(ROOT)/rtl/seg7.v $(ROOT)/sim/tb_seg7.v
 # Standalone testbench for the SPI master alone -- no soc.v, no firmware
 # build.
 SPISRC := $(ROOT)/rtl/spi_master.v $(ROOT)/sim/tb_spi_master.v
+
+# Standalone testbench for the GPIO output block alone (JA_GPIO/JB_GPIO) --
+# no soc.v, no firmware build.
+GPIOOUTSRC := $(ROOT)/rtl/gpio_out.v $(ROOT)/sim/tb_gpio_out.v
+
+# Standalone testbench for the I2C master alone -- no soc.v, no firmware
+# build.
+I2CSRC := $(ROOT)/rtl/i2c_master.v $(ROOT)/sim/tb_i2c_master.v
 
 # End-to-end UART ISP test: sync, identify, erase, program, verify, jump --
 # see sim/tb_isp.v. The uploaded "app" is a synthetic byte pattern generated
@@ -82,4 +92,16 @@ simspi:
 	cd $(SIMDIR) && $(XELAB) --nolog -debug typical tb_spi_master -s tb_spi_master_sim
 	cd $(SIMDIR) && $(XSIM) tb_spi_master_sim --nolog --runall
 
-.PHONY: simisp simcache simgpio simbusfault simseg7 simspi
+simgpioout:
+	@mkdir -p $(SIMDIR)
+	cd $(SIMDIR) && $(XVLOG) --nolog $(GPIOOUTSRC)
+	cd $(SIMDIR) && $(XELAB) --nolog -debug typical tb_gpio_out -s tb_gpio_out_sim
+	cd $(SIMDIR) && $(XSIM) tb_gpio_out_sim --nolog --runall
+
+simi2c:
+	@mkdir -p $(SIMDIR)
+	cd $(SIMDIR) && $(XVLOG) --nolog $(I2CSRC)
+	cd $(SIMDIR) && $(XELAB) --nolog -debug typical tb_i2c_master -s tb_i2c_master_sim
+	cd $(SIMDIR) && $(XSIM) tb_i2c_master_sim --nolog --runall
+
+.PHONY: simisp simcache simgpio simbusfault simseg7 simspi simgpioout simi2c

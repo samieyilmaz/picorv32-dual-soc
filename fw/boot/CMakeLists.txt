@@ -5,7 +5,7 @@
 # RAM layout, and links only its own sources plus fw/sdk/'s
 # picorv-sdk-drivers library -- never picorv-sdk-startup or picorv-sdk,
 # which target the app's layout and IRQ handlers boot doesn't have. Linking
-# picorv-sdk-drivers (rather than recompiling drivers/uart.c here) also
+# picorv-sdk-drivers (rather than recompiling hal/uart.c here) also
 # brings in picorv-sdk-headers' include dirs transitively.
 #
 # Standalone: `cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=../sdk/picorv-sdk-toolchain.cmake`

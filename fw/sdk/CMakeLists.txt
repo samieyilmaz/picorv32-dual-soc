@@ -13,11 +13,16 @@
 
 add_library(picorv-sdk-headers INTERFACE)
 target_include_directories(picorv-sdk-headers INTERFACE
-    core picorv_soc/include drivers)
+    core picorv_soc/include hal)
 
-# Peripheral drivers -- linked directly by fw/boot/ and, via picorv-sdk, by
-# every fw/examples/<name> program.
-add_library(picorv-sdk-drivers OBJECT drivers/uart.c drivers/seg7.c drivers/st7789.c)
+# hal/ = on-chip peripheral drivers, one per block decoded in rtl/soc.v
+# (register-level, nothing beyond the SoC's own bus) -- this is the whole
+# platform's idea of "hardware", with no notion of what, if anything, is
+# plugged into a Pmod. Drivers for external chips (an SPI display, an I2C
+# DAC, an SD card) live one level up in fw/devices/ instead, linked only
+# by the examples that actually use one. Linked directly by fw/boot/ and,
+# via picorv-sdk, by every fw/examples/<name> program.
+add_library(picorv-sdk-drivers OBJECT hal/uart.c hal/seg7.c)
 target_link_libraries(picorv-sdk-drivers PUBLIC picorv-sdk-headers)
 
 # The app-layout SoC glue: reset entry/vector table, IRQ dispatch,

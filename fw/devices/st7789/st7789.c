@@ -3,14 +3,17 @@
  * bytes, same init sequence values, same row-buffer/flush/font-draw logic;
  * only the language and the hardware binding underneath changed:
  *
- *   - ISPI::transfer()/IGPIO::write() -> spi_transfer() loops bracketed by
+ *   - ISPI::transfer() -> spi_transfer() loops bracketed by
  *     spi_cs_select()/spi_cs_deselect() (this peripheral only shifts one
- *     byte per register write) and spi_dc_command()/spi_dc_data(), all
- *     from spi.h. CS is held for one logical send (one command, one data
- *     run, one chunk) at a time, not per byte.
- *   - The injected IClock -> a local delay_ms(), busy-waiting on the cycle
- *     counter (core_picorv32.h, via picorv_soc.h) -- there is only one
- *     clock source here, nothing to inject.
+ *     byte per register write), from spi.h, against JA.spi. CS is held for
+ *     one logical send (one command, one data run, one chunk) at a time,
+ *     not per byte.
+ *   - IGPIO::write() -> gpio_pin_set()/gpio_pin_clear() (gpio_out.h)
+ *     against K_DC/K_RST below, one gpio_pin_t handle per control pin on
+ *     JA.gpio -- plain GPIO, unrelated to the SPI bus itself.
+ *   - The injected IClock -> delay.h's delay_ms(), busy-waiting on the
+ *     cycle counter (core_picorv32.h, via picorv_soc.h) -- there is only
+ *     one clock source here, nothing to inject.
  *   - m_rowbuf (std::vector) -> a fixed static array in .bss; no heap
  *     needed for this example.
  */
@@ -19,8 +22,19 @@
 
 #include "picorv_soc.h"
 #include "spi.h"
+#include "gpio_out.h"
+#include "delay.h"
 #include "st7789.h"
 #include "st7789_font8x8.h"
+
+/* This display is hardwired to Pmod JA -- see st7789.h's file header for
+ * why the driver stays a singleton rather than threading a handle through
+ * every call. JA.spi/JA.gpio (picorv_soc.h) are the SPI and DC/RST GPIO
+ * blocks bundled as one handle. JA is a compound literal, not a constant
+ * expression, so K_DC/K_RST are macros evaluated at each call site rather
+ * than file-scope `static const gpio_pin_t` -- see gpio_out.h. */
+#define K_DC  ((gpio_pin_t){ JA.gpio, DISP_GPIO_DC  })
+#define K_RST ((gpio_pin_t){ JA.gpio, DISP_GPIO_RST })
 
 /* ST7789 command codes */
 #define K_CMD_SWRESET   0x01u
@@ -55,6 +69,7 @@
 #define K_CHAR_W       (K_FONT_W * K_SCALE_X)     /* 16 */
 #define K_CHAR_H       (K_FONT_H * K_SCALE_Y)     /* 16 */
 #define K_ROWBUF_SIZE  (K_WIDTH * K_CHAR_H * 2u)  /* 7680 */
+#define K_IMAGE_SIZE   (K_WIDTH * K_HEIGHT * 2u)  /* 115200 */
 
 /* Display constants */
 #define K_PIXEL_FORMAT    0x05u
@@ -81,44 +96,29 @@ static uint16_t s_cursor_x;
 static uint16_t s_cursor_y;
 static uint8_t  s_rowbuf[K_ROWBUF_SIZE];
 
-/* Busy-wait delay: there is one clock source on this SoC (SYS_CLK_HZ), so
- * unlike the reference's injected IClock, this is just a free function.
- * Unsigned subtraction on the wrapping cycle counter handles wraparound
- * correctly; ms stays well under the ~85 s wrap period at 50 MHz for every
- * call site below (max 500 ms). */
-static void delay_ms(uint32_t ms)
-{
-    uint32_t cycles = ms * (SYS_CLK_HZ / 1000u);
-    uint32_t start  = __picorv32_rdcycle();
-
-    while ((__picorv32_rdcycle() - start) < cycles) {
-        /* busy wait */
-    }
-}
-
 static void st7789_send_command(uint8_t cmd)
 {
-    spi_dc_command();
-    spi_cs_select();
-    spi_transfer(cmd);
-    spi_cs_deselect();
+    gpio_pin_clear(K_DC);
+    spi_cs_select(JA.spi);
+    spi_transfer(JA.spi, cmd);
+    spi_cs_deselect(JA.spi);
 }
 
 static void st7789_send_data_byte(uint8_t data)
 {
-    spi_dc_data();
-    spi_cs_select();
-    spi_transfer(data);
-    spi_cs_deselect();
+    gpio_pin_set(K_DC);
+    spi_cs_select(JA.spi);
+    spi_transfer(JA.spi, data);
+    spi_cs_deselect(JA.spi);
 }
 
 static void st7789_send_data(const uint8_t *data, uint32_t len)
 {
-    spi_dc_data();
-    spi_cs_select();
+    gpio_pin_set(K_DC);
+    spi_cs_select(JA.spi);
     for (uint32_t i = 0; i < len; i++)
-        spi_transfer(data[i]);
-    spi_cs_deselect();
+        spi_transfer(JA.spi, data[i]);
+    spi_cs_deselect(JA.spi);
 }
 
 static void st7789_set_address_window(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1)
@@ -205,12 +205,13 @@ static uint16_t st7789_style_to_color(st7789_style_t style)
 
 void st7789_init(void)
 {
-    /* Hardware reset pulse */
-    spi_reset_release();
+    /* Hardware reset pulse -- active low: clear holds the pin low, set
+     * lets it go high for normal operation. */
+    gpio_pin_set(K_RST);
     delay_ms(500);
-    spi_reset_assert();
+    gpio_pin_clear(K_RST);
     delay_ms(500);
-    spi_reset_release();
+    gpio_pin_set(K_RST);
     delay_ms(500);
 
     /* Software reset -- wait 150 ms before sending further commands */
@@ -322,6 +323,42 @@ void st7789_flush(void)
                              : K_SPI_CHUNK;
             st7789_send_data(s_rowbuf + offset, chunk);
         }
+    }
+}
+
+/* See st7789.h. Sets the full-screen address window and issues RAMWR;
+ * every st7789_image_write() call after this streams straight into it. */
+void st7789_image_begin(void)
+{
+    st7789_set_address_window(0, 0, K_WIDTH - 1, K_HEIGHT - 1);
+}
+
+/* See st7789.h. A thin wrapper over st7789_send_data() -- the "streaming"
+ * part is entirely the panel's own RAMWR auto-increment (untouched by CS
+ * toggling between calls, the same behavior st7789_draw_image()'s and
+ * st7789_flush()'s internal per-chunk sends already rely on), not
+ * anything this function tracks itself. */
+void st7789_image_write(const uint8_t *chunk, uint32_t len)
+{
+    st7789_send_data(chunk, len);
+}
+
+/* Streams a 240x240 RGB565 buffer (row-major, big-endian per pixel -- the
+ * same wire format st7789_flush_row()/st7789_flush() already send) straight
+ * to the panel, already fully in memory (image can point anywhere
+ * readable -- .rodata or RAM). Just st7789_image_begin()/
+ * st7789_image_write() called back-to-back in fixed K_SPI_CHUNK pieces;
+ * see st7789_image_write() for a caller that can't hand over all 115200
+ * bytes at once. */
+void st7789_draw_image(const uint8_t *image)
+{
+    st7789_image_begin();
+
+    for (uint32_t offset = 0; offset < K_IMAGE_SIZE; offset += K_SPI_CHUNK) {
+        uint32_t chunk = ((K_IMAGE_SIZE - offset) < K_SPI_CHUNK)
+                         ? (K_IMAGE_SIZE - offset)
+                         : K_SPI_CHUNK;
+        st7789_image_write(image + offset, chunk);
     }
 }
 

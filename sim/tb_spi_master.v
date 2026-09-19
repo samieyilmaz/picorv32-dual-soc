@@ -7,12 +7,13 @@
  * against dut.strobe/dut.digit).
  *
  * Checks:
- *   1. Reset values: DIV/CTRL/DATA read 0, spi_cs_n=1, spi_sck=0 (CPOL=0),
- *      spi_dc=0, spi_rst=0.
- *   2. DIV/CTRL byte-wise write/read-back; CTRL bits above [4:0] read 0
+ *   1. Reset values: DIV/CTRL/DATA read 0, spi_cs_n=1, spi_sck=0 (CPOL=0).
+ *   2. DIV/CTRL byte-wise write/read-back; CTRL bits above [2:0] read 0
  *      regardless of what is written; a CTRL write with we[0]=0 is a no-op.
- *   3. CTRL.CS toggles spi_cs_n combinationally, no shift side effect;
- *      CTRL.DC/CTRL.RST drive spi_dc/spi_rst as plain, independent levels.
+ *   3. CTRL.CS toggles spi_cs_n combinationally, no shift side effect.
+ *      (A display's DC/RST control pins used to live as extra CTRL bits
+ *      here; they are plain GPIO now, exercised by sim/tb_gpio_out.v
+ *      instead -- see rtl/gpio_out.v.)
  *   4. A DATA write stalls (reg_data_wait) for exactly the 8-bit transfer
  *      (16 edges * (DIV+1) clocks each), never fewer, never more.
  *   5. Full-duplex transfer, all four {CPOL,CPHA} modes: a known TX byte's
@@ -51,7 +52,7 @@ module tb_spi_master;
     wire [31:0] reg_data_do;
     wire        reg_data_wait;
 
-    wire spi_sck, spi_mosi, spi_cs_n, spi_dc, spi_rst;
+    wire spi_sck, spi_mosi, spi_cs_n;
     reg  spi_miso = 1'b0;
 
     spi_master dut (
@@ -69,9 +70,7 @@ module tb_spi_master;
         .spi_sck  (spi_sck),
         .spi_mosi (spi_mosi),
         .spi_miso (spi_miso),
-        .spi_cs_n (spi_cs_n),
-        .spi_dc   (spi_dc),
-        .spi_rst  (spi_rst)
+        .spi_cs_n (spi_cs_n)
     );
 
     /* MISO stimulus: preloaded byte, one bit shifted out MSB-first on every
@@ -239,8 +238,6 @@ module tb_spi_master;
         check_eq8 ("test1: DATA reads 0 at reset", reg_data_do[7:0], 8'h00);
         check_eq1 ("test1: spi_cs_n deasserted at reset", spi_cs_n, 1'b1);
         check_eq1 ("test1: spi_sck idles low (CPOL=0) at reset", spi_sck, 1'b0);
-        check_eq1 ("test1: spi_dc low at reset", spi_dc, 1'b0);
-        check_eq1 ("test1: spi_rst low at reset", spi_rst, 1'b0);
 
         $display("[%8t ns] test1 (reset values) done", $time);
 
@@ -252,10 +249,10 @@ module tb_spi_master;
         check_eq32("test2: DIV byte0-only write", reg_div_do, 32'hFFFF_FF03);
 
         ctrl_write(32'hFFFF_FFFF, 4'h1);
-        check_eq32("test2: CTRL write clips to [4:0]", reg_ctrl_do, 32'h0000_001F);
+        check_eq32("test2: CTRL write clips to [2:0]", reg_ctrl_do, 32'h0000_0007);
 
         ctrl_write(32'h0000_0000, 4'h0);           /* we[0]=0: no-op */
-        check_eq32("test2: CTRL write ignored when we[0]=0", reg_ctrl_do, 32'h0000_001F);
+        check_eq32("test2: CTRL write ignored when we[0]=0", reg_ctrl_do, 32'h0000_0007);
 
         ctrl_write(32'h0000_0000, 4'h1);           /* clear back to 0 */
         check_eq32("test2: CTRL cleared", reg_ctrl_do, 32'h0000_0000);
@@ -271,20 +268,7 @@ module tb_spi_master;
         ctrl_write(32'h0000_0000, 4'h1);           /* CS=0 */
         check_eq1("test3: CS=0 deasserts spi_cs_n", spi_cs_n, 1'b1);
 
-        /* DC/RST: direct levels, no inversion, independent of CS. */
-        ctrl_write(32'h0000_0008, 4'h1);           /* DC=1 */
-        check_eq1("test3: DC=1 drives spi_dc high", spi_dc, 1'b1);
-        check_eq1("test3: DC=1 leaves spi_rst low", spi_rst, 1'b0);
-
-        ctrl_write(32'h0000_0010, 4'h1);           /* RST=1, DC=0 */
-        check_eq1("test3: RST=1 drives spi_rst high", spi_rst, 1'b1);
-        check_eq1("test3: RST=1 leaves spi_dc low", spi_dc, 1'b0);
-
-        ctrl_write(32'h0000_0000, 4'h1);           /* clear both */
-        check_eq1("test3: DC=0 after clear", spi_dc, 1'b0);
-        check_eq1("test3: RST=0 after clear", spi_rst, 1'b0);
-
-        $display("[%8t ns] test3 (CS/DC/RST bits) done", $time);
+        $display("[%8t ns] test3 (CS bit) done", $time);
 
         /* ---- 4/5/6. transfers in all four SPI modes ---- */
         div_write(32'h0000_0002, 4'hF);            /* DIV=2 -> tick every 3 clocks */

@@ -1,0 +1,56 @@
+/* Driver for an SD/SDHC/SDXC card in SPI mode on SPI1 (Pmod JB) -- spi.h's
+ * second instance. Hardwired singleton, same reasoning as st7789.h: there
+ * is exactly one card slot wired to this board (Pmod JB), so no instance
+ * handle is threaded through every call.
+ *
+ * This is a block device only -- it knows the SD SPI-mode command set
+ * (CMD0/CMD8/ACMD41/CMD58/CMD16/CMD17/CMD24) well enough to bring a card
+ * out of reset and shift 512-byte sectors, and nothing about what those
+ * sectors mean. fw/devices/sdspi/diskio.c layers FatFs (fw/devices/vendor/
+ * fatfs/) on top of it through exactly these three calls.
+ *
+ * Unlike spi.h's other user (st7789.c, which relies on the caller to
+ * spi_init() the bus first), sdspi_init() owns spi_init(SPI1, ...) itself:
+ * the SD SPI protocol *mandates* both the clock mode (CPOL=0/CPHA=0) and a
+ * two-speed clock -- <=400 kHz for the negotiation inside sdspi_init(),
+ * then whatever faster rate the card and wiring support once it is up --
+ * so that is protocol, not application taste, and belongs in the driver
+ * rather than in every caller.
+ *
+ * MMC cards and SD ver1 cards (no CMD8 response) are not supported --
+ * SDSC/SDHC/SDXC ver2+ only. CRC is never enabled: SPI-mode cards default
+ * to no CRC checking on every command except CMD0/CMD8 (sent before the
+ * card has agreed to anything, so those two are always sent with a real
+ * CRC), matching how every minimal SD-over-SPI driver does it.
+ */
+
+#ifndef SDSPI_H
+#define SDSPI_H
+
+#include <stdint.h>
+
+typedef enum {
+    SDSPI_OK = 0,
+    SDSPI_ERR_NO_CARD,       /* no/unresponsive card: CMD0 never returned idle */
+    SDSPI_ERR_LEGACY_CARD,   /* CMD8 came back ILLEGAL_COMMAND -- a real SD ver1 card or an MMC, neither supported */
+    SDSPI_ERR_BAD_VOLTAGE,   /* CMD8 answered but its voltage-pattern echo didn't match what was sent */
+    SDSPI_ERR_INIT_TIMEOUT,  /* ACMD41 never left idle state */
+    SDSPI_ERR_OCR,           /* CMD58 (read OCR) failed */
+    SDSPI_ERR_IO,            /* a read/write command was rejected or timed out */
+} sdspi_status_t;
+
+/* Resets the card into SPI mode and negotiates voltage/capacity (SDSC vs
+ * SDHC/SDXC block addressing) at <=400 kHz, then switches the bus to
+ * fast_div (spi.h's SPI->DIV encoding: SCK = SYS_CLK_HZ / (2*(fast_div+1)))
+ * for every call after this one returns SDSPI_OK. */
+sdspi_status_t sdspi_init(uint32_t fast_div);
+
+/* Reads/writes exactly one 512-byte sector. lba is a sector number (0 is
+ * the very first sector of the card, e.g. the MBR of a partitioned card),
+ * regardless of whether the card underneath is byte- or block-addressed --
+ * sdspi_init() already resolved that difference. buf must point at (at
+ * least) 512 bytes. */
+sdspi_status_t sdspi_read_block(uint32_t lba, uint8_t *buf);
+sdspi_status_t sdspi_write_block(uint32_t lba, const uint8_t *buf);
+
+#endif /* SDSPI_H */

@@ -1,6 +1,8 @@
 /* Memory-mapped SPI master for an external device on a Pmod port, decoded at
  * SPI_BASE = 0x4002_1000 (rtl/soc.v). Register map and rationale:
- * README.md, "SPI master (Pmod JA)".
+ * README.md, "SPI master (Pmod JA)". CPOL/CPHA/CS only -- an attached
+ * device's other control pins (e.g. a display's DC/RST) are not part of
+ * this block, see rtl/gpio_out.v.
  *
  * This is unrelated to rtl/vendor/spimemio.v, which is wired dedicated to
  * the onboard boot flash and its own XIP/bitbang modes -- this block talks
@@ -19,13 +21,12 @@
  *                   drives the boot flash at). Byte-strobed like
  *                   simpleuart's cfg_divider. Reset 0.
  *   +0x4  CTRL  RW  bit0 CPOL, bit1 CPHA (standard SPI mode 0-3), bit2 CS
- *                   (1 = assert chip select -- drives spi_cs_n low), bit3 DC
- *                   and bit4 RST: plain GPIO riding on this register for an
- *                   attached display's control pins (e.g. ST7789 on Pmod
- *                   JA's top row) -- direct levels onto spi_dc/spi_rst, no
- *                   inversion and no relation to CPOL/CPHA/the shift state
- *                   machine, unlike CS. Bits 31:5 reserved, read 0. Reset 0
- *                   (mode 0, CS deasserted, DC/RST both low).
+ *                   (1 = assert chip select -- drives spi_cs_n low). Bits
+ *                   31:3 reserved, read 0. Reset 0 (mode 0, CS deasserted).
+ *                   An attached display's DC/RST control pins are NOT here
+ *                   any more -- they are plain GPIO, unrelated to the SPI
+ *                   protocol this block shifts, and live in rtl/gpio_out.v
+ *                   instead (JA_GPIO in rtl/soc.v).
  *   +0x8  DATA  RW  write: shift wdata[7:0] out MSB-first while shifting a
  *                   byte in from spi_miso; the bus stalls (reg_data_wait,
  *                   wired to hold mem_ready low in rtl/soc.v) until the
@@ -108,9 +109,7 @@ module spi_master (
     output wire        spi_sck,
     output wire        spi_mosi,
     input  wire        spi_miso,
-    output wire        spi_cs_n,
-    output wire        spi_dc,
-    output wire        spi_rst
+    output wire        spi_cs_n
 );
 
     /* ---------------- DIV ---------------- */
@@ -132,23 +131,21 @@ module spi_master (
 
     /* ---------------- CTRL ----------------
      * Only byte 0 carries real bits; the other three wstrb lanes exist on
-     * the bus but there is nothing above bit 4 to write, so only we[0] is
+     * the bus but there is nothing above bit 2 to write, so only we[0] is
      * consulted -- a write that touches only bytes 1-3 (e.g. wstrb=4'b1110)
      * is legal and simply leaves CTRL unchanged, same as SEG7's unused
      * byte 3 in rtl/seg7.v.
      */
-    reg [4:0] ctrl;
-    localparam CPOL_BIT = 0, CPHA_BIT = 1, CS_BIT = 2, DC_BIT = 3, RST_BIT = 4;
+    reg [2:0] ctrl;
+    localparam CPOL_BIT = 0, CPHA_BIT = 1, CS_BIT = 2;
 
     always @(posedge clk) begin
-        if (!resetn)                ctrl <= 5'b00000;
-        else if (reg_ctrl_we[0])    ctrl <= reg_ctrl_di[4:0];
+        if (!resetn)                ctrl <= 3'b000;
+        else if (reg_ctrl_we[0])    ctrl <= reg_ctrl_di[2:0];
     end
 
-    assign reg_ctrl_do = {27'b0, ctrl};
+    assign reg_ctrl_do = {29'b0, ctrl};
     assign spi_cs_n    = ~ctrl[CS_BIT];
-    assign spi_dc      = ctrl[DC_BIT];
-    assign spi_rst     = ctrl[RST_BIT];
 
     /* ---------------- transfer state machine ---------------- */
 
