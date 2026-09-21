@@ -164,7 +164,7 @@ static inline uint32_t __WFI(void)
     .insn r 0x0b, 0, 0x00, \rd, \q, x0
 .endm
 
-/* q[rd] = q; q index (x0..x3) goes in the rd field */
+/* q[q] = rd; q index (x0..x3) goes in the rd field */
 .macro SETQ q, rd
     .insn r 0x0b, 0, 0x01, \q, \rd, x0
 .endm

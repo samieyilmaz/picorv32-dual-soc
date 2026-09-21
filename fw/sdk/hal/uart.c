@@ -26,7 +26,6 @@ void uart_puthex(uint32_t v)
         uart_putc(hex[(v >> i) & 0xf]);
 }
 
-/* Repeated subtraction of powers of ten instead of division. */
 void uart_putdec(uint32_t v)
 {
     static const uint32_t pow10[] = {

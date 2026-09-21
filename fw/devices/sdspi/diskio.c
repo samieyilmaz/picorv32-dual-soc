@@ -9,22 +9,24 @@
  * this lives in fw/devices/sdspi/ rather than with whatever example uses it.
  */
 
+#include "picorv_soc.h"
+#include "clock.h"
 #include "ff.h"
 #include "diskio.h"
 #include "sdspi.h"
 #include "uart.h"
 
-/* SCK = 50 MHz / (2*(DIV+1)), once negotiation is done, with the
- * underpowered-card issue already fixed (see sdspi.c's K_INIT_DIV
- * comment) -- this is purely a question of what this specific wiring can
- * carry. Stepped up one increment at a time from a confirmed-working
- * 1 MHz (DIV=24): 2.5 MHz (DIV=9), 5 MHz (DIV=4) and 8.33 MHz (DIV=2) all
- * confirmed working; 12.5 MHz (DIV=1) and 25 MHz (DIV=0, SD-over-SPI's
- * spec ceiling) both failed disk_read()/f_mount() with DISK_ERR. 8.33 MHz
- * (DIV=2) is the fastest confirmed-working rate on this wiring -- the
- * real ceiling sits somewhere between 8.33 and 12.5 MHz, not pinned down
- * further than that. */
-#define K_FAST_DIV 2u
+/* Once negotiation is done, with the underpowered-card issue already
+ * fixed (see sdspi.c's K_INIT_DIV comment) -- this is purely a question
+ * of what this specific wiring can carry. Stepped up one increment at a
+ * time from a confirmed-working 1 MHz (DIV=24): 2.5 MHz (DIV=9), 5 MHz
+ * (DIV=4) and 8.33 MHz (DIV=2) all confirmed working. 12.5 MHz (DIV=1)
+ * and 25 MHz (DIV=0, SD-over-SPI's spec ceiling) originally failed
+ * disk_read()/f_mount() with DISK_ERR through a level-shifter module on
+ * the SD card's lines; with the card wired bare (no level shifter)
+ * instead, 25 MHz (DIV=0) is confirmed working -- the level shifter, not
+ * this wiring's own ceiling, was the limit. */
+#define K_FAST_DIV CLOCK_HALFPERIOD_DIV(SYS_CLK_HZ, 25000000u)
 
 static int s_ready;
 
@@ -72,10 +74,8 @@ DRESULT disk_read(BYTE pdrv, BYTE *buff, LBA_t sector, UINT count)
     if (pdrv != 0)
         return RES_PARERR;
 
-    for (UINT i = 0; i < count; i++) {
-        if (sdspi_read_block((uint32_t)sector + i, buff + i * 512u) != SDSPI_OK)
-            return RES_ERROR;
-    }
+    if (sdspi_read_blocks((uint32_t)sector, buff, (uint32_t)count) != SDSPI_OK)
+        return RES_ERROR;
     return RES_OK;
 }
 

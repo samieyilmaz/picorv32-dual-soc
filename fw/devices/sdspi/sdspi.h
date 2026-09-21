@@ -41,8 +41,9 @@ typedef enum {
 
 /* Resets the card into SPI mode and negotiates voltage/capacity (SDSC vs
  * SDHC/SDXC block addressing) at <=400 kHz, then switches the bus to
- * fast_div (spi.h's SPI->DIV encoding: SCK = SYS_CLK_HZ / (2*(fast_div+1)))
- * for every call after this one returns SDSPI_OK. */
+ * fast_div (spi.h's SPI->DIV encoding -- see clock.h's
+ * CLOCK_HALFPERIOD_DIV to derive it from a desired SCK) for every call
+ * after this one returns SDSPI_OK. */
 sdspi_status_t sdspi_init(uint32_t fast_div);
 
 /* Reads/writes exactly one 512-byte sector. lba is a sector number (0 is
@@ -52,5 +53,12 @@ sdspi_status_t sdspi_init(uint32_t fast_div);
  * least) 512 bytes. */
 sdspi_status_t sdspi_read_block(uint32_t lba, uint8_t *buf);
 sdspi_status_t sdspi_write_block(uint32_t lba, const uint8_t *buf);
+
+/* Reads count consecutive sectors starting at lba into buf (at least
+ * count*512 bytes) with one CMD18/CMD12 streaming transfer instead of
+ * count separate sdspi_read_block() calls -- see sdspi.c for why that
+ * saves anything. count == 0 is a no-op; count == 1 is exactly
+ * sdspi_read_block(). */
+sdspi_status_t sdspi_read_blocks(uint32_t lba, uint8_t *buf, uint32_t count);
 
 #endif /* SDSPI_H */

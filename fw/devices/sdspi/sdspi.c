@@ -5,14 +5,17 @@
  * (block- vs byte-addressing) out of the OCR. */
 
 #include "picorv_soc.h"
+#include "clock.h"
 #include "spi.h"
 #include "delay.h"
 #include "sdspi.h"
 
 #define K_CMD0   0u   /* GO_IDLE_STATE */
 #define K_CMD8   8u   /* SEND_IF_COND */
+#define K_CMD12  12u  /* STOP_TRANSMISSION */
 #define K_CMD16  16u  /* SET_BLOCKLEN */
 #define K_CMD17  17u  /* READ_SINGLE_BLOCK */
+#define K_CMD18  18u  /* READ_MULTIPLE_BLOCK */
 #define K_CMD24  24u  /* WRITE_SINGLE_BLOCK */
 #define K_CMD41  41u  /* SD_SEND_OP_COND (sent as ACMD41, i.e. after CMD55) */
 #define K_CMD55  55u  /* APP_CMD */
@@ -23,15 +26,15 @@
 #define K_TOKEN_DATA_START 0xFEu
 #define K_OCR_CCS          (1u << 6)  /* OCR byte 0 bit 6 (overall bit 30): 1 = SDHC/SDXC (block-addressed) */
 
-/* SCK = 50 MHz / (2*64) = 390.625 kHz -- the highest rate still inside the
- * <=400 kHz limit the SD spec places on the whole reset/negotiation
- * sequence below. A 100 kHz (DIV=249) diagnostic was tried here at one
- * point to chase intermittent CMD0/CMD55/CMD41/CMD58 failures that turned
- * out to be an underpowered card (a breakout module's regulator wasn't
- * given enough headroom to reach a full 3.3 V) -- it made no difference,
- * correctly ruling out clock speed as the cause before the real one was
- * found, and 63u was restored once it was. */
-#define K_INIT_DIV 63u
+/* 390.625 kHz -- the highest rate still inside the <=400 kHz limit the SD
+ * spec places on the whole reset/negotiation sequence below. A 100 kHz
+ * (DIV=249) diagnostic was tried here at one point to chase intermittent
+ * CMD0/CMD55/CMD41/CMD58 failures that turned out to be an underpowered
+ * card (a breakout module's regulator wasn't given enough headroom to
+ * reach a full 3.3 V) -- it made no difference, correctly ruling out
+ * clock speed as the cause before the real one was found, and this rate
+ * was restored once it was. */
+#define K_INIT_DIV CLOCK_HALFPERIOD_DIV(SYS_CLK_HZ, 390625u)
 
 static int s_block_addressed;  /* 1 = SDHC/SDXC: lba is already the block number. 0 = SDSC: lba*512 is a byte address. */
 
@@ -232,6 +235,51 @@ sdspi_status_t sdspi_read_block(uint32_t lba, uint8_t *buf)
     spi_cs_deselect(SPI1);
     xchg(0xFFu);
     return SDSPI_OK;
+}
+
+/* CMD18 (READ_MULTIPLE_BLOCK) streams count consecutive sectors under one
+ * command instead of paying sdspi_read_block()'s per-sector CMD17 framing
+ * (6-byte command + R1 poll) count times -- each sector still carries its
+ * own K_TOKEN_DATA_START/CRC (that part is inherent to the block-transfer
+ * protocol, not avoidable here), but the command overhead amortizes over
+ * the whole run instead of repeating every 512 bytes. Falls back to
+ * sdspi_read_block() for count<=1, where CMD18+CMD12 would just be CMD17
+ * with extra steps. */
+sdspi_status_t sdspi_read_blocks(uint32_t lba, uint8_t *buf, uint32_t count)
+{
+    if (count <= 1u)
+        return (count == 0u) ? SDSPI_OK : sdspi_read_block(lba, buf);
+
+    if (send_cmd(K_CMD18, block_arg(lba), 0x01u) != 0x00u) {
+        spi_cs_deselect(SPI1);
+        return SDSPI_ERR_IO;
+    }
+
+    sdspi_status_t status = SDSPI_OK;
+    for (uint32_t i = 0; i < count; i++) {
+        uint8_t token = wait_token(200u);
+        if (token != K_TOKEN_DATA_START) {
+            status = SDSPI_ERR_IO;
+            break;
+        }
+        uint8_t *dst = buf + i * 512u;
+        for (int j = 0; j < 512; j++)
+            dst[j] = xchg(0xFFu);
+        xchg(0xFFu); xchg(0xFFu);  /* trailing CRC, unused -- see sdspi.h */
+    }
+
+    /* CMD12 (STOP_TRANSMISSION) even after a mid-stream error, so the card
+     * leaves streaming mode and the next command isn't silently ignored.
+     * Goes through the same send_cmd() R1-poll path as every other
+     * command: the spec's stuff byte ahead of CMD12's real R1 reads back
+     * as 0xFF, which that poll's bit-7 check already treats as "not yet"
+     * rather than mistaking it for the response. */
+    send_cmd(K_CMD12, 0, 0x01u);
+    wait_ready(1000u);
+
+    spi_cs_deselect(SPI1);
+    xchg(0xFFu);
+    return status;
 }
 
 sdspi_status_t sdspi_write_block(uint32_t lba, const uint8_t *buf)

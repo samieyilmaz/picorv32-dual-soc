@@ -32,7 +32,8 @@
 #define SPI_MODE3 (SPI_CTRL_CPOL | SPI_CTRL_CPHA)
 
 /* div sets SCK = SYS_CLK_HZ / (2*(div+1)); mode is one of SPI_MODE0..3.
- * CS starts deasserted. */
+ * CS starts deasserted. Derive div from a desired SCK with clock.h's
+ * CLOCK_HALFPERIOD_DIV(SYS_CLK_HZ, hz) rather than hand-computing it. */
 static inline void spi_init(SPI_TypeDef *spi, uint32_t div, uint32_t mode)
 {
     spi->DIV  = div;

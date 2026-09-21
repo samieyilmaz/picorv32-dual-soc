@@ -38,12 +38,15 @@
 
 /* div sets each internal phase a bit (or a START/STOP edge) takes to
  * DIV+1 clk cycles -- a bit period is 2 phases (1 low, 1 high), so SCL
- * runs at roughly SYS_CLK_HZ / (2*(DIV+1)) while shifting. E.g. at
- * SYS_CLK_HZ = 50 MHz, DIV = 249 gives exactly 100 kHz (standard mode);
- * DIV = 62 gives ~396.8 kHz (fast mode, just under the 400 kHz cap) --
- * pick generously for the slowest device on the bus and the board's
- * actual pull-up rise time, since there is no clock-stretching support
- * (see rtl/i2c_master.v). CTRL starts cleared (NACK deasserted). */
+ * runs at roughly SYS_CLK_HZ / (2*(DIV+1)) while shifting, the same
+ * halfperiod shape as spi.h's DIV -- derive it from a desired SCL with
+ * clock.h's CLOCK_HALFPERIOD_DIV(SYS_CLK_HZ, hz) rather than hand-
+ * computing it. E.g. at SYS_CLK_HZ = 50 MHz, DIV = 249 gives exactly
+ * 100 kHz (standard mode); DIV = 62 gives ~396.8 kHz (fast mode, just
+ * under the 400 kHz cap) -- pick generously for the slowest device on the
+ * bus and the board's actual pull-up rise time, since there is no
+ * clock-stretching support (see rtl/i2c_master.v). CTRL starts cleared
+ * (NACK deasserted). */
 static inline void i2c_init(I2C_TypeDef *i2c, uint32_t div)
 {
     i2c->DIV  = div;

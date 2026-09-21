@@ -341,8 +341,9 @@ static void cmd_go(void)
     reply(ACK);
 
     /* That write only latched ACK into simpleuart's shift register. Let its
-     * 10 bits (div + 2 cycles each) go out before jumping, so an app that
-     * calls its own uart_init() early can't change the divider mid-byte. */
+     * 10 bits go out (div + 2 cycles each), plus 2 bit-times of margin,
+     * before jumping, so an app that calls its own uart_init() early can't
+     * change the divider mid-byte. */
     deadline_t d = deadline_start_cycles(12u * (UART_DIV_VAL + 2u));
     while (!deadline_expired(d))
         ;

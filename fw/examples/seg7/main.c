@@ -23,7 +23,7 @@ __RAMFUNC void Timer_IRQHandler(void)
     Timer_Config(TICK_CYCLES);
 
     static uint32_t count = 0;
-    seg7_dec(count, SEG7_DP(1));    /* DP after digit 1: 1234 reads as 12.34 */
+    seg7_dec(count, SEG7_DP(1));    /* DP on digit 1: 1234 reads as 123.4 */
     count++;
     if (count > 9999u)
         count = 0;

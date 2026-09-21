@@ -30,7 +30,7 @@ typedef enum {
     MCP4725_PD_500K   = 3u, /* powered down, VOUT pulled to GND via 500 kOhm */
 } mcp4725_pd_t;
 
-/* Fast-mode-writes `value` (clamped to 12 bits, 0..4095) to the DAC at
+/* Fast-mode-writes `value` (masked to 12 bits, 0..4095) to the DAC at
  * `addr`. Returns 0 on success (the device ACKed its address), -1 if
  * nothing answered. */
 static inline int mcp4725_write(I2C_TypeDef *i2c, uint8_t addr, uint16_t value, mcp4725_pd_t pd)

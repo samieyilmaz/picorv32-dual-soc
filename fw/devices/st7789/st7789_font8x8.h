@@ -4,7 +4,7 @@
  *
  * Encoding: each byte is one row (top to bottom). Bit 0 (LSB) = leftmost
  * pixel, bit 7 (MSB) = rightmost pixel. Glyphs defined for ASCII 0x20-0x7E;
- * all other entries are blank.
+ * 0x00-0x1F are blank, and 0x7F is a solid block (all bits set).
  */
 
 #ifndef ST7789_FONT8X8_H

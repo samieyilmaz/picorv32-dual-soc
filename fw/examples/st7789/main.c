@@ -6,14 +6,15 @@
  */
 
 #include "picorv_soc.h"
+#include "clock.h"
 #include "spi.h"
 #include "st7789.h"
 
-/* SPI->DIV: SCK = SYS_CLK_HZ / (2*(SPI_DIV_VAL+1)). Only even divisors of
- * SYS_CLK_HZ are reachable, so 20 MHz itself isn't representable -- DIV=0
- * is the closest, 25 MHz (DIV=1 would be 12.5 MHz, further away). */
+/* Only even divisors of SYS_CLK_HZ are reachable, so 20 MHz itself isn't
+ * representable -- CLOCK_HALFPERIOD_DIV rounds to DIV=0 (25 MHz, the
+ * closest; DIV=1 would be 12.5 MHz, further away). */
 #ifndef SPI_DIV_VAL
-#define SPI_DIV_VAL 0u
+#define SPI_DIV_VAL CLOCK_HALFPERIOD_DIV(SYS_CLK_HZ, 20000000u)
 #endif
 
 /* Decimal formatting without '/' or '%' -- repeated subtraction against a

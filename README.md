@@ -412,6 +412,22 @@ no register byte — `C2/C1=00`, `PD1/PD0` power-down mode, `D11:D0` the
 12-bit value) and returns whether it ACKed, at I2C fast mode (`DIV=62`,
 ~396.8 kHz — see [I2C master](#i2c-master-pmod-jb-top-row) above).
 
+`fw/examples/audio_dac/` (`make isp APP=audio_dac`) plays a raw
+12-bit/11.025 kHz mono PCM file off a FAT32 SD card (`SPI1`, Pmod JB
+bottom row, same FatFs stack as [SD card](#sd-card-pmod-jb-and-fatfs)
+below) out through the DAC — the two buses share Pmod JB (top row for
+I2C, bottom row for SPI1) but are otherwise unrelated. The file is
+streamed `K_CHUNK` (512 B, one FAT sector) at a time, since a couple of
+minutes of audio at this format is well past either 64 KB BRAM region;
+each sample write is paced against the CPU cycle counter rather than a
+timer IRQ, since `mcp4725_write()`'s own I2C transfer already takes most
+of one 11025 Hz sample period. Turn an ordinary audio file into the
+expected format with e.g. `ffmpeg -i in.mp3 -ar 11025 -ac 1 -f s16le
+-acodec pcm_s16le out.raw`, then fold each signed 16-bit sample down to
+unsigned 12-bit with `(sample + 32768) >> 4` and write the result as
+little-endian `uint16_t`s to `AUDIO.BIN` in the SD card's root directory
+(FatFs here is `FF_USE_LFN=0`, 8.3 short names only).
+
 ### Display GPIO (Pmod JA)
 
 `JA_GPIO` (`0x40021800`, `rtl/gpio_out.v`) is a plain memory-mapped GPIO
@@ -1128,6 +1144,7 @@ fw/examples/muldiv/    RV32M bring-up check: MUL/MULH/DIV/REM over UART (make is
 fw/examples/heap/      malloc()/free() + printf() against the heap BRAM (make isp APP=heap)
 fw/examples/st7789/    full-speed screen redraw demo, Pmod JA (make isp APP=st7789)
 fw/examples/slideshow/  img0.raw..img9.raw from SD card (FatFs) to ST7789, Pmod JA+JB (make isp APP=slideshow)
+fw/examples/audio_dac/  SD-card-streamed audio to the MCP4725 DAC, I2C fast mode 400 kHz (make isp APP=audio_dac)
 xdc/basys3.xdc   pins + configuration properties
 scripts/*.tcl    project, build, cfgmem, program
 scripts/isp.py   PC upload tool for the bootloader (make isp)

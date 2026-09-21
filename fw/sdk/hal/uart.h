@@ -5,6 +5,7 @@
 
 #include <stdint.h>
 #include "picorv_soc.h"
+#include "clock.h"
 
 #define UART_BAUD 115200u
 
@@ -12,7 +13,7 @@
  * bootloader's UART ISP protocol needs to match scripts/isp.py's rate,
  * not this driver's ordinary console default. */
 #ifndef UART_DIV_VAL
-#define UART_DIV_VAL (SYS_CLK_HZ / UART_BAUD)
+#define UART_DIV_VAL CLOCK_UART_DIV(SYS_CLK_HZ, UART_BAUD)
 #endif
 
 /* Inline on purpose: UART_DIV_VAL is resolved in the calling program's
