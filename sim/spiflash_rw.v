@@ -113,10 +113,13 @@ module spiflash_rw #(
 	reg io1_oe   = 0;
 	reg io1_dout = 0;
 
-	assign #1 io0 = 1'bz;                         // never driven (MOSI is an input)
-	assign #1 io1 = io1_oe ? io1_dout : 1'bz;      // MISO
-	assign #1 io2 = 1'bz;
-	assign #1 io3 = 1'bz;
+	// No "#1" on these assigns: Verilator rejects a delayed tristate
+	// assign ("not in propagation graph"), and nothing here relies on the
+	// 1 ns pad delay -- the bit timing is set by the SPI clock edges.
+	assign io0 = 1'bz;                         // never driven (MOSI is an input)
+	assign io1 = io1_oe ? io1_dout : 1'bz;      // MISO
+	assign io2 = 1'bz;
+	assign io3 = 1'bz;
 
 	// ---------------- erase helper ----------------
 

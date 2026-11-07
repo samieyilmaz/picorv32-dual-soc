@@ -48,60 +48,59 @@ GPIOOUTSRC := $(ROOT)/rtl/gpio_out.v $(ROOT)/sim/tb_gpio_out.v
 # build.
 I2CSRC := $(ROOT)/rtl/i2c_master.v $(ROOT)/sim/tb_i2c_master.v
 
+# One iverilog compile + vvp run per testbench. $(1) = top module, $(2) = source
+# list, $(3) = extra iverilog flags. IVFLAGS (Makefile) picks the language level; the testbenches use
+# SystemVerilog-ish conveniences; the RTL itself is plain Verilog-2001. Output
+# lands in $(SIMDIR) so the .vcd files a "+vcd" run dumps (cwd-relative) stay
+# out of the source tree.
+define run_sim
+	@mkdir -p $(SIMDIR)
+	$(IVERILOG) $(IVFLAGS) -Wall -s $(1) -o $(SIMDIR)/$(1).vvp $(3) $(2)
+	cd $(SIMDIR) && $(VVP) -n $(1).vvp
+endef
+
 # End-to-end UART ISP test: sync, identify, erase, program, verify, jump --
 # see sim/tb_isp.v. The uploaded "app" is a synthetic byte pattern generated
 # inside the testbench itself, not a compiled program, so this needs no
 # firmware build beyond the one bootloader image (real hardware timing --
 # there is no separate sim-timing bootloader build any more) it boots from.
+#
+# Run under Verilator, not iverilog: this test simulates ~480 ms of the whole
+# SoC (a real PicoRV32 running the real bootloader at 1 Mbaud) and takes
+# ~8 s compiled, versus 12+ minutes without finishing in iverilog. --timing
+# is what lets the testbench's #delays / @(posedge clk) run; the image path
+# is a string parameter of the top-level testbench, set with -G (the
+# counterpart of xelab's -generic_top). Warnings are non-fatal: the RTL is
+# not lint-clean under Verilator's stricter rules and that is not what this
+# test is about.
 simisp:
 	$(FW_CONFIGURE)
 	$(FW_BUILD) bootloader
 	@mkdir -p $(SIMDIR)
-	cd $(SIMDIR) && $(XVLOG) --nolog $(ISPSRC)
-	cd $(SIMDIR) && $(XELAB) --nolog -debug typical tb_isp -s tb_isp_sim \
-	    -generic_top BOOTROM_INIT=$(FWOUT)/bootloader.hex
-	cd $(SIMDIR) && $(XSIM) tb_isp_sim --nolog --runall
+	$(VERILATOR) --binary --timing -Wno-fatal -Wno-lint -Wno-style \
+	    --top-module tb_isp -GBOOTROM_INIT=\"$(FWOUT)/bootloader.hex\" \
+	    --Mdir $(SIMDIR)/tb_isp_vl -o tb_isp $(ISPSRC)
+	cd $(SIMDIR) && ./tb_isp_vl/tb_isp
 
 simcache:
-	@mkdir -p $(SIMDIR)
-	cd $(SIMDIR) && $(XVLOG) --nolog $(CACHESRC)
-	cd $(SIMDIR) && $(XELAB) --nolog -debug typical tb_flash_cache -s tb_flash_cache_sim
-	cd $(SIMDIR) && $(XSIM) tb_flash_cache_sim --nolog --runall
+	$(call run_sim,tb_flash_cache,$(CACHESRC),)
 
 simgpio:
-	@mkdir -p $(SIMDIR)
-	cd $(SIMDIR) && $(XVLOG) --nolog $(GPIOSRC)
-	cd $(SIMDIR) && $(XELAB) --nolog -debug typical tb_gpio_in -s tb_gpio_in_sim
-	cd $(SIMDIR) && $(XSIM) tb_gpio_in_sim --nolog --runall
+	$(call run_sim,tb_gpio_in,$(GPIOSRC),)
 
 simbusfault:
-	@mkdir -p $(SIMDIR)
-	cd $(SIMDIR) && $(XVLOG) --nolog $(BUSFAULTSRC)
-	cd $(SIMDIR) && $(XELAB) --nolog -debug typical tb_busfault -s tb_busfault_sim
-	cd $(SIMDIR) && $(XSIM) tb_busfault_sim --nolog --runall
+	$(call run_sim,tb_busfault,$(BUSFAULTSRC),)
 
 simseg7:
-	@mkdir -p $(SIMDIR)
-	cd $(SIMDIR) && $(XVLOG) --nolog $(SEG7SRC)
-	cd $(SIMDIR) && $(XELAB) --nolog -debug typical tb_seg7 -s tb_seg7_sim
-	cd $(SIMDIR) && $(XSIM) tb_seg7_sim --nolog --runall
+	$(call run_sim,tb_seg7,$(SEG7SRC),)
 
 simspi:
-	@mkdir -p $(SIMDIR)
-	cd $(SIMDIR) && $(XVLOG) --nolog $(SPISRC)
-	cd $(SIMDIR) && $(XELAB) --nolog -debug typical tb_spi_master -s tb_spi_master_sim
-	cd $(SIMDIR) && $(XSIM) tb_spi_master_sim --nolog --runall
+	$(call run_sim,tb_spi_master,$(SPISRC),)
 
 simgpioout:
-	@mkdir -p $(SIMDIR)
-	cd $(SIMDIR) && $(XVLOG) --nolog $(GPIOOUTSRC)
-	cd $(SIMDIR) && $(XELAB) --nolog -debug typical tb_gpio_out -s tb_gpio_out_sim
-	cd $(SIMDIR) && $(XSIM) tb_gpio_out_sim --nolog --runall
+	$(call run_sim,tb_gpio_out,$(GPIOOUTSRC),)
 
 simi2c:
-	@mkdir -p $(SIMDIR)
-	cd $(SIMDIR) && $(XVLOG) --nolog $(I2CSRC)
-	cd $(SIMDIR) && $(XELAB) --nolog -debug typical tb_i2c_master -s tb_i2c_master_sim
-	cd $(SIMDIR) && $(XSIM) tb_i2c_master_sim --nolog --runall
+	$(call run_sim,tb_i2c_master,$(I2CSRC),)
 
 .PHONY: simisp simcache simgpio simbusfault simseg7 simspi simgpioout simi2c

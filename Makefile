@@ -2,14 +2,14 @@
 #
 #   make firmware   build every fw/examples/<name> program + the bootloader
 #   make bootloader build the UART ISP bootloader that runs at every reset
-#   make simisp     run the end-to-end UART programming test in xsim
-#   make simcache   run the standalone flash-cache unit test in xsim
-#   make simgpio    run the standalone gpio_in unit test in xsim
-#   make simbusfault run the standalone busfault unit test in xsim
-#   make simseg7    run the standalone 7-segment unit test in xsim
-#   make simspi     run the standalone SPI master unit test in xsim
-#   make simgpioout run the standalone GPIO output unit test in xsim
-#   make simi2c     run the standalone I2C master unit test in xsim
+#   make simisp     run the end-to-end UART programming test
+#   make simcache   run the standalone flash-cache unit test
+#   make simgpio    run the standalone gpio_in unit test
+#   make simbusfault run the standalone busfault unit test
+#   make simseg7    run the standalone 7-segment unit test
+#   make simspi     run the standalone SPI master unit test
+#   make simgpioout run the standalone GPIO output unit test
+#   make simi2c     run the standalone I2C master unit test
 #   make bit        synthesise, implement, write build/top.bit
 #   make mcs        pack the BITSTREAM ALONE into build/top.mcs
 #   make program    write the flash over JTAG (JP1 must be set to QSPI) --
@@ -33,9 +33,13 @@ all: firmware bit
 
 VIVADO_DIR ?= $(HOME)/prog/xilinx/2026.1/Vivado
 VIVADO     ?= $(VIVADO_DIR)/bin/vivado
-XVLOG      ?= $(VIVADO_DIR)/bin/xvlog
-XELAB      ?= $(VIVADO_DIR)/bin/xelab
-XSIM       ?= $(VIVADO_DIR)/bin/xsim
+
+# Simulation uses Icarus Verilog (unit tests) and Verilator (the long full-SoC
+# simisp test), not Vivado's xsim.
+IVERILOG   ?= iverilog
+IVFLAGS    ?= -g2005
+VVP        ?= vvp
+VERILATOR  ?= verilator
 
 # Physical flash offset of the payload -- the +2MB bias in rtl/soc.v's
 # FLASH_PHYS_BASE parameter, restated here because fw/CMakeLists.txt (and

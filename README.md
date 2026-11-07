@@ -707,12 +707,12 @@ were needed to make line fills cheap.
 make firmware   # every fw/examples/<name> program, each its own
                 #                         -> build/fw/<name>.{elf,bin,hex,dis}
 make bootloader # boot ROM image          -> build/fw/bootloader.{elf,bin,hex,dis}
-make simisp     # end-to-end UART programming test in xsim (bootloader only;
+make simisp     # end-to-end UART programming test (bootloader only;
                 #  the uploaded "app" is a synthetic byte pattern, not a
                 #  compiled program -- see the Verification status section)
-make simgpio    # standalone rtl/gpio_in.v unit test in xsim
-make simbusfault # standalone rtl/busfault.v unit test in xsim
-make simseg7    # standalone rtl/seg7.v unit test in xsim
+make simgpio    # standalone rtl/gpio_in.v unit test
+make simbusfault # standalone rtl/busfault.v unit test
+make simseg7    # standalone rtl/seg7.v unit test
 make bit        # synth + impl, bootloader baked in -> build/top.bit
 make mcs        # BITSTREAM ALONE   -> build/top.mcs
 make program    # write flash over JTAG (bitstream only -- never firmware)

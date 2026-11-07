@@ -27,7 +27,7 @@
 #
 # Build into a directory of your choosing; all images (elf/bin/hex/dis) land
 # in the build directory root so the top-level Makefile's consumers -- the
-# xsim tests and scripts/isp.py -- find them at exactly the
+# simulation tests and scripts/isp.py -- find them at exactly the
 # paths they already expect:
 #
 #   cmake -S fw -B build/fw -DCMAKE_TOOLCHAIN_FILE=fw/sdk/picorv-sdk-toolchain.cmake

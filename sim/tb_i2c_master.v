@@ -321,6 +321,11 @@ module tb_i2c_master;
         div_write(div_val, 4'h1);                   /* byte 0 only */
         check_eq32("test2: DIV byte0-only write", reg_div_do, {24'hFFFFFF, div_val[7:0]});
 
+        /* Test 2 leaves DIV at 0xFFFFFF02 (full write, then byte 0 only). The
+         * state-machine tests below need the small divider div_val names, or
+         * each phase would wait ~4 billion clocks, so rewrite all four bytes. */
+        div_write(div_val, 4'hF);
+
         $display("[%8t ns] test2 (DIV read-back) done", $time);
 
         /* ---- 3. CTRL.NACK immediate, CTRL.RXACK read-only ---- */
@@ -356,6 +361,10 @@ module tb_i2c_master;
 
         check_eqint("test4: START blocks for exactly 3*(DIV+1) clocks",
                     wait_cycles, 3 * (div_val + 1));
+        /* ctrl_pulse returns while the DUT is still in S_DONE (reg_ctrl_wait
+         * drops there); S_DONE -> S_IDLE and the bus_open update land one
+         * clock later, so let that clock pass before looking. */
+        @(posedge clk); #1;
         check_eqint("test4: back in IDLE afterward", dut.state, 0);
 
         $display("[%8t ns] test4 (START condition) done", $time);
@@ -450,6 +459,10 @@ module tb_i2c_master;
         slave_ack_response = 1'b0;                   /* ACK both writes */
 
         ctrl_pulse(32'h0000_0001 /* START */, wait_cycles);
+        /* ctrl_pulse returns while the DUT is still in S_DONE (reg_ctrl_wait
+         * drops there); S_DONE -> S_IDLE and the bus_open update land one
+         * clock later, so let that clock pass before looking. */
+        @(posedge clk); #1;
         check_eq1("test8: bus_open set once START completes", dut.bus_open, 1'b1);
 
         data_write_byte(8'h11, wait_cycles);
@@ -466,6 +479,10 @@ module tb_i2c_master;
         data_write_byte(8'h22, wait_cycles);
 
         ctrl_pulse(32'h0000_0002 /* STOP */, wait_cycles);
+        /* ctrl_pulse returns while the DUT is still in S_DONE (reg_ctrl_wait
+         * drops there); S_DONE -> S_IDLE and the bus_open update land one
+         * clock later, so let that clock pass before looking. */
+        @(posedge clk); #1;
         check_eq1("test8: bus_open cleared once STOP completes", dut.bus_open, 1'b0);
 
         $display("[%8t ns] test8 (no glitch between consecutive DATA writes) done", $time);
