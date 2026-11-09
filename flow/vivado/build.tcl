@@ -1,7 +1,7 @@
 # Non-project synthesis / implementation / bitstream for the Basys 3 SoC.
-#   vivado -mode batch -source scripts/build.tcl
+#   vivado -mode batch -source flow/vivado/build.tcl
 
-set root   [file normalize [file join [file dirname [info script]] ..]]
+set root   [file normalize [file join [file dirname [info script]] .. ..]]
 set part   xc7a35tcpg236-1
 set outdir $root/build
 
@@ -21,9 +21,9 @@ read_verilog [list \
     $root/rtl/gpio_out.v          \
     $root/rtl/i2c_master.v        \
     $root/rtl/soc.v               \
-    $root/rtl/top.v               ]
+    $root/board/basys3/top.v    ]
 
-read_xdc $root/xdc/basys3.xdc
+read_xdc $root/board/basys3/basys3.xdc
 
 # BOOTROM_INIT is a string generic -- Vivado infers the string type on its own
 # from a plain NAME=value; adding literal quote characters around the path

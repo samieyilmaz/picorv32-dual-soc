@@ -7,7 +7,7 @@
  * UART_DIV_VAL=48 -- 1 Mbaud -- and its real BOOT_WAIT_CYCLES/
  * FRAME_IDLE_CYCLES windows; there is no separate sim-timing bootloader
  * build, so the receive loop's actual margin is what gets tested) plays the
- * same role as scripts/isp.py and drives the exact
+ * same role as tools/isp.py and drives the exact
  * wire protocol in fw/boot/boot.c: sync, 'I', a rejected out-of-range write,
  * a rejected bad-CRC write, a frame that times out for want of its last
  * bytes, 'E', 'W' in <=256 B chunks over the whole (4-byte-padded) app
@@ -34,10 +34,10 @@
  *     cache was genuinely cold, never warmed by anything the bootloader did
  *     (what the CPU does with the synthetic bytes after that first fetch is
  *     not this test's concern -- a real compiled app is covered by hardware
- *     verification instead, see the README)
+ *     verification instead, see docs/verification.md)
  *
  * Wire protocol reference: the plan's "Wire protocol" section, mirrored
- * here, in fw/boot/boot.c and in scripts/isp.py -- all three must agree.
+ * here, in fw/boot/boot.c and in tools/isp.py -- all three must agree.
  */
 
 `timescale 1ns / 1ps
@@ -66,7 +66,7 @@ module tb_isp #(
 
     /* 'F' confirmation payload, as recv_u32 assembles it: wire bytes
      * 'E','R','A','S'. Must match ERASE_ALL_MAGIC in fw/boot/boot.c and
-     * ERASE_CHIP_MAGIC in scripts/isp.py. */
+     * ERASE_CHIP_MAGIC in tools/isp.py. */
     localparam [31:0] ERASE_ALL_MAGIC = 32'h5341_5245;
 
     /* Per-reply timeouts, in clk cycles. Generous next to the plan's own
@@ -127,7 +127,7 @@ module tb_isp #(
         .flash_io2_di (dq[2]),  .flash_io3_di (dq[3])
     );
 
-    /* The pad tristates that rtl/top.v builds out of IOBUF primitives. */
+    /* The pad tristates that board/basys3/top.v builds out of IOBUF primitives. */
     assign dq[0] = io0_oe ? io0_do : 1'bz;
     assign dq[1] = io1_oe ? io1_do : 1'bz;
     assign dq[2] = io2_oe ? io2_do : 1'bz;

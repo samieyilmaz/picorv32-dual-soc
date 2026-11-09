@@ -6,7 +6,7 @@
  * waiting to program) the app at APP_ENTRY_ADDR itself.
  *
  * The exact wire protocol (sync bytes, ACK/NAK, command layout, CRC32) is
- * a hard contract shared with scripts/isp.py and sim/tb_isp.v -- see the
+ * a hard contract shared with tools/isp.py and sim/tb_isp.v -- see the
  * plan's "Wire protocol" section. Every byte on the wire is little-endian.
  *
  * Flash is only ever touched through flash_spi.c's bitbang driver -- this
@@ -76,7 +76,7 @@
 /* APP_REGION_SIZE (a window SIZE) and FLASH_PHYS_BASE (a window BASE) are
  * numerically equal today -- both 2 MB -- but that is coincidence, not a
  * relationship: one is "how big", the other is "where". Do NOT assume a
- * change to one implies the other; scripts/isp.py's MAX_IMAGE is the SIZE
+ * change to one implies the other; tools/isp.py's MAX_IMAGE is the SIZE
  * counterpart of this constant, at isp.py's own base counterpart -- see the
  * comments there. */
 #define APP_REGION_SIZE  0x00200000u

@@ -10,7 +10,7 @@
 #define UART_BAUD 115200u
 
 /* Overridden by fw/boot/CMakeLists.txt (-DUART_DIV_VAL=48u, 1 Mbaud): the
- * bootloader's UART ISP protocol needs to match scripts/isp.py's rate,
+ * bootloader's UART ISP protocol needs to match tools/isp.py's rate,
  * not this driver's ordinary console default. */
 #ifndef UART_DIV_VAL
 #define UART_DIV_VAL CLOCK_UART_DIV(SYS_CLK_HZ, UART_BAUD)

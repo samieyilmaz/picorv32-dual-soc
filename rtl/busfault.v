@@ -2,7 +2,7 @@
  * `unmapped_sel`: every access that address decode does not recognise still
  * gets acked (soc.v's unmapped_sel path is unchanged), but now it also
  * strobes this block, which latches the first one and raises an interrupt.
- * Register map and rationale: README.md, "Bus fault recorder".
+ * Register map and rationale: docs/peripherals.md, "Bus fault recorder".
  *
  * First-fault-wins: the address with diagnostic value is the FIRST stray
  * access, not whatever happened to arrive last, so a second fault that lands

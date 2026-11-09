@@ -1,5 +1,6 @@
 # PicoRV32 QSPI boot-to-BRAM SoC for the Digilent Basys 3.
 #
+#   make            firmware + the open-source bitstream ("make bit" uses Vivado instead)
 #   make firmware   build every fw/examples/<name> program + the bootloader
 #   make bootloader build the UART ISP bootloader that runs at every reset
 #   make simisp     run the end-to-end UART programming test
@@ -11,6 +12,9 @@
 #   make simgpioout run the standalone GPIO output unit test
 #   make simi2c     run the standalone I2C master unit test
 #   make bit        synthesise, implement, write build/top.bit
+#   make ossbit     synthesise + implement with open-source tools, write build/top_oss.bit
+#   make ossprogram load build/top_oss.bit over JTAG (volatile -- flash untouched)
+#   make ossflash   write build/top_oss.bit to flash (see flow/oss/oss.mk first)
 #   make mcs        pack the BITSTREAM ALONE into build/top.mcs
 #   make program    write the flash over JTAG (JP1 must be set to QSPI) --
 #                   bitstream only; firmware is the bootloader's job (make isp)
@@ -23,12 +27,14 @@
 # invocations shared with sim/sim.mk -- plus the firmware/bootloader targets,
 # the default goal and the utility rules (clean/distclean) below. Rule
 # bodies and source inventories for the other domains live in fragments
-# alongside the sources they orchestrate: sim/sim.mk and scripts/hw.mk, each
-# of which owns its own .PHONY list. Making "all" the first rule here keeps
-# it the default goal even though the fragments come after.
+# alongside the sources they orchestrate: sim/sim.mk, flow/vivado/vivado.mk,
+# flow/oss/oss.mk and tools/isp.mk, each of which owns its own .PHONY list.
+# Making "all" the first rule here keeps it the default goal even though the
+# fragments come after. It builds the open-source bitstream, which needs no
+# Vivado; the Vivado flow stays available as "make bit mcs program".
 .DEFAULT_GOAL := all
 
-all: firmware bit
+all: firmware ossbit
 .PHONY: all
 
 VIVADO_DIR ?= $(HOME)/prog/xilinx/2026.1/Vivado
@@ -44,7 +50,7 @@ VERILATOR  ?= verilator
 # Physical flash offset of the payload -- the +2MB bias in rtl/soc.v's
 # FLASH_PHYS_BASE parameter, restated here because fw/CMakeLists.txt (and
 # through it fw/boot/boot.c and the linker script) needs its own copy.
-# JTAG never touches this region (scripts/mcs.tcl is bitstream-only), so
+# JTAG never touches this region (flow/vivado/mcs.tcl is bitstream-only), so
 # the mcs flow has no reason to know the value.
 FLASH_OFFSET ?= 0x200000
 
@@ -87,7 +93,9 @@ bootloader:
 # ---- rule fragments ---------------------------------------------------------
 
 include sim/sim.mk
-include scripts/hw.mk
+include flow/vivado/vivado.mk
+include flow/oss/oss.mk
+include tools/isp.mk
 
 # ---- utility ----------------------------------------------------------------
 

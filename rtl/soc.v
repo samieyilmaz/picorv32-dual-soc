@@ -91,7 +91,7 @@ module soc #(
      * value has one Verilog-side home; it must be kept in sync by hand
      * against the top-level Makefile's FLASH_OFFSET and the linker script
      * (no mechanical check for it any more). Left at its default everywhere real:
-     * scripts/build.tcl instantiates `top`/`soc` with no generics for this,
+     * flow/vivado/build.tcl instantiates `top`/`soc` with no generics for this,
      * so it only ever gets the value below.
      */
     parameter [31:0]  FLASH_PHYS_BASE    = 32'h0020_0000
@@ -112,7 +112,7 @@ module soc #(
     output        ser_tx,
     input         ser_rx,
 
-    /* SPI master (rtl/spi_master.v), wired out to Pmod JA in rtl/top.v.
+    /* SPI master (rtl/spi_master.v), wired out to Pmod JA in board/basys3/top.v.
      * CPOL/CPHA/CS only -- DC/RST are separate GPIO below. */
     output        spi_sck,
     output        spi_mosi,
@@ -120,7 +120,7 @@ module soc #(
     output        spi_cs_n,
 
     /* SPI master #2 (rtl/spi_master.v), a second independent instance
-     * wired out to Pmod JB in rtl/top.v -- same register shape as SPI
+     * wired out to Pmod JB in board/basys3/top.v -- same register shape as SPI
      * above, just its own DIV/CTRL/DATA block and its own bus. */
     output        spi1_sck,
     output        spi1_mosi,
@@ -134,7 +134,7 @@ module soc #(
     output        ja_gpio_rst,
 
     /* I2C master (rtl/i2c_master.v), wired out to Pmod JB's top row
-     * (JB7/JB8) in rtl/top.v -- unrelated to SPI1 above, which sits on
+     * (JB7/JB8) in board/basys3/top.v -- unrelated to SPI1 above, which sits on
      * JB's bottom row (JB1-4) for the SD card. True open-drain: this
      * module only ever drives a line low or releases it, never drives
      * high, so it exposes a bare oe per line rather than SPI's push-pull
@@ -455,7 +455,7 @@ module soc #(
     );
 
     /* 4 MB QSPI flash device on the Basys 3 -- the "-size 4" of the
-     * bitstream-only image scripts/mcs.tcl packs. Only used by the
+     * bitstream-only image flow/vivado/mcs.tcl packs. Only used by the
      * elaboration-time guard below. */
     localparam [31:0] FLASH_DEVICE_BYTES = 32'h0040_0000;
 
@@ -633,7 +633,7 @@ module soc #(
     /* ---------------- SPI master #2 (Pmod JB) ---------------- */
 
     /* Second, independent instance of the same rtl/spi_master.v block as
-     * above, decoded at SPI1_BASE and wired out to Pmod JB in rtl/top.v --
+     * above, decoded at SPI1_BASE and wired out to Pmod JB in board/basys3/top.v --
      * its own bus, own shift engine, own CS bit. */
     wire [31:0] spi1_div_do;
     wire [31:0] spi1_ctrl_do;

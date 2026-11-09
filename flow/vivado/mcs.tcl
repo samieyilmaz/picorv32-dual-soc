@@ -11,7 +11,7 @@
 # own address range (well below the +2 MB app region), reprogramming over
 # JTAG leaves an already-uploaded app in place.
 
-set root   [file normalize [file join [file dirname [info script]] ..]]
+set root   [file normalize [file join [file dirname [info script]] .. ..]]
 set outdir $root/build
 
 write_cfgmem -format mcs -interface spix4 -size 4 \

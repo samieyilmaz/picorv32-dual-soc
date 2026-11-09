@@ -122,7 +122,7 @@ set_property -dict { PACKAGE_PIN A18 IOSTANDARD LVCMOS33 } [get_ports RsTx]
 
 ## ---------------- Quad-SPI flash ----------------
 ## CCLK is deliberately absent: it cannot be placed on 7-series and is driven
-## through the STARTUPE2 primitive in rtl/top.v instead.
+## through the STARTUPE2 primitive in board/basys3/top.v instead.
 set_property -dict { PACKAGE_PIN D18 IOSTANDARD LVCMOS33 } [get_ports {QspiDB[0]}]
 set_property -dict { PACKAGE_PIN D19 IOSTANDARD LVCMOS33 } [get_ports {QspiDB[1]}]
 set_property -dict { PACKAGE_PIN G18 IOSTANDARD LVCMOS33 } [get_ports {QspiDB[2]}]

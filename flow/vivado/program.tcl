@@ -1,7 +1,7 @@
 # Program the Basys 3 onboard Quad-SPI flash with build/top.mcs.
 # Set jumper JP1 to QSPI so the FPGA boots from flash after PROG.
 
-set root   [file normalize [file join [file dirname [info script]] ..]]
+set root   [file normalize [file join [file dirname [info script]] .. ..]]
 set outdir $root/build
 
 open_hw_manager

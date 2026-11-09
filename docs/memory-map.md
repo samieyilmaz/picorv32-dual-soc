@@ -1,0 +1,127 @@
+# Memory map
+
+| CPU address | Size | Target |
+|---|---|---|
+| `0x00000000`–`0x07FFFFFF` | 128 MB | **Unmapped** — the NULL guard band (see below) |
+| `0x08000000`–`0x081FFFFF` | 2 MB | Flash window, read-only, read through `flash_cache` → physical flash `0x200000`–`0x3FFFFF`; holds `.text`/`.rodata`, executed in place |
+| `0x08001000` | — | App entry: `.boot`, the `Reset_Handler` the bootloader jumps to (`APP_ENTRY_ADDR`) |
+| `0x1FFF0000`–`0x1FFF1FFF` | 8 KB | Boot ROM, read-only (writes dropped but acked): the ISP bootloader, entered at reset (`PROGADDR_RESET`) |
+| `0x20000000`–`0x2000FFFF` | 64 KB | BRAM (`rtl/bram.v`): the IRQ header (`.isr_vector` at the base, `.itcm` at `0x20000080` = `PROGADDR_IRQ`), then `.data`, `.bss`, stack (the bootloader borrows `0x2000F000`–`0x2000FFFF` before the app starts) |
+| `0x30000000`–`0x3000FFFF` | 64 KB | Heap BRAM: a second, independent `rtl/bram.v` instance, dedicated to the heap only — see [Heap BRAM](peripherals.md#heap-bram) below |
+| `0x40000000` | 4 B | UART clock divider |
+| `0x40000004` | 4 B | UART data |
+| `0x40000008` | — | **Unmapped** — reserved for a future UART `STATUS` register, deliberately not decoded (see [UART](peripherals.md#uart)) |
+| `0x40020000` | 4 B | `GPIO` `OUT` — LED output, bits `[15:0]` → LD0–LD15 (`rtl/gpio_out.v`) |
+| `0x40020400` | 16 B | `SWITCH` register block (`DATA`/`CFG`/`PEND`), IRQ 3 |
+| `0x40020800` | 16 B | `BUTTON` register block (`DATA`/`CFG`/`PEND`), IRQ 4 |
+| `0x40020C00` | 4 B | `SEG7` display register: 4-digit 7-segment, `[15:0]` hex digits + `[19:16]` decimal points, hardware scan (`rtl/seg7.v`) |
+| `0x40021000` | 4 B | `SPI` `DIV` — clock divider |
+| `0x40021004` | 4 B | `SPI` `CTRL` — CPOL/CPHA/CS |
+| `0x40021008` | 4 B | `SPI` `DATA` — blocking full-duplex byte transfer (`rtl/spi_master.v`), Pmod JA |
+| `0x4002100C` | — | **Unmapped** — reserved for a future SPI `STATUS`/IRQ register, deliberately not decoded (see [SPI master](peripherals.md#spi-master-pmod-ja)) |
+| `0x40021400` | 4 B | `SPI1` `DIV` — clock divider |
+| `0x40021404` | 4 B | `SPI1` `CTRL` — CPOL/CPHA/CS |
+| `0x40021408` | 4 B | `SPI1` `DATA` — blocking full-duplex byte transfer, second `rtl/spi_master.v` instance, Pmod JB |
+| `0x4002140C` | — | **Unmapped** — reserved for a future `SPI1` `STATUS`/IRQ register, deliberately not decoded (see [SPI master #2](peripherals.md#spi-master-2-pmod-jb)) |
+| `0x40021800` | 4 B | `JA_GPIO` `OUT` — display DC/RST GPIO, Pmod JA (`rtl/gpio_out.v`) |
+| `0x40022000` | 4 B | `I2C` `DIV` — clock divider |
+| `0x40022004` | 4 B | `I2C` `CTRL` — START/STOP/NACK/RXACK |
+| `0x40022008` | 4 B | `I2C` `DATA` — blocking byte write/read (`rtl/i2c_master.v`), Pmod JB top row (JB7/JB8) |
+| `0x4002200C` | — | **Unmapped** — reserved for a future `I2C` `STATUS`/IRQ register, deliberately not decoded (see [I2C master](peripherals.md#i2c-master-pmod-jb-top-row)) |
+| `0x40023C00` | 4 B | `spimemio` config (quad / DDR / dummy cycles) — ours *is* the flash controller's config register |
+| `0xE000ED00` | 16 B | `BUSFAULT` register block (`ADDR`/`INFO`/`PEND`), IRQ 5 — see [Bus fault recorder](peripherals.md#bus-fault-recorder) |
+
+Peripherals are spaced 1 KB apart, but spacing is not decoding: each is decoded
+exact-size (a 4 B or 16 B window), so the gaps between slots — and every
+unimplemented register inside one, UART `+0x8` included — fall into the unmapped
+catch-all and are recorded by `BUSFAULT` rather than reading zero.
+
+BRAM, the boot ROM and the flash window are each decoded as an exact-size window (a
+single bit-slice compare sized to match real backing capacity), not the
+oversized 16 MB top-byte windows the upstream picosoc reference design
+uses — that keeps an out-of-bounds access falling into the unmapped
+catch-all (acked, reads as zero) instead of silently aliasing back into
+real memory.
+
+The firmware side of this table (`fw/sdk/picorv_soc/include/picorv_soc.h`)
+is a hand-copy of `rtl/soc.v`'s decode table, so the two must be kept in sync
+by hand; `rtl/soc.v` additionally asserts at elaboration time that
+`PROGADDR_RESET` lands inside the boot ROM, `PROGADDR_IRQ` inside BRAM, and
+`STACKADDR` at the top of BRAM.
+
+## The NULL guard band
+
+**Nothing is decoded below `0x08000000` — the bottom 128 MB of the map.** BRAM
+could start at zero — it used to — but then address 0 was live, writable memory
+holding the IRQ vector table, so a null-pointer store silently overwrote the
+table and only surfaced later as a wild jump out of the dispatcher. Moving BRAM
+to `0x20000000` and the flash window to `0x08000000` (the band grew from 64 KB
+to its current 128 MB in the process) leaves everything below the flash window
+to the unmapped catch-all, and every access that lands there is now
+*reported*, not just survived:
+
+| Access through a null pointer | Result |
+|---|---|
+| store | dropped by `unmapped_sel` (still acked, so no hang) — the vector table cannot be corrupted — **and recorded** by `BUSFAULT` (below), which raises IRQ 5 |
+| read | returns zero **and recorded** by `BUSFAULT`, IRQ 5 |
+| call | fetches `0x00000000`, an illegal instruction → `CATCH_ILLINSN` reports it as IRQ 1 (or `trap`/LD15 if interrupts are still masked) — the fetch itself is *also* an unmapped access, so `BUSFAULT` records it too, with `INFO`'s instruction-fetch bit set |
+
+All three used to be survivable but only one — the call — was actually
+*visible*: a null load returned a quiet zero and a null store vanished, with
+nothing to tell a program either had happened. `rtl/busfault.v`, instantiated
+in `soc.v` as `BUSFAULT` (`0xE000ED00`), closes that gap: it sits beside
+`unmapped_sel` and latches the **first** access that decode does not claim —
+anywhere in the map, not just the guard band — recording the address and
+whether it was a write and/or an instruction fetch, then raising IRQ 5.
+`unmapped_sel` itself is unchanged (still acks immediately, still reads zero);
+the recorder only observes it. "First" matters because a second stray access
+before the first is serviced only sets an overflow bit and leaves the
+original address alone -- the first one is the one with diagnostic value.
+See [Bus fault recorder](peripherals.md#bus-fault-recorder) for the register layout, and
+`fw/sdk/picorv_soc/source/irq_picorv_soc.c`'s
+`Fault_Handler` for how a program reports it (address, read/write/fetch, and
+the overflow flag) over UART before parking.
+
+The band spans everything below `0x08000000`, so struct-relative accesses off a
+null base (`((struct foo *)0)->field`) land in it many times over. This was
+verified in simulation by a retired full-SoC testbench that watched
+`unmapped_sel` directly over a real app run (see [Verification status](verification.md)); the
+property still holds by construction (`unmapped_sel` and `BUSFAULT` are
+unchanged), but the current test suite no longer runs a real app in
+simulation to exercise it, so this is otherwise only checked on hardware.
+Unlike the upstream
+picosoc reference map, UART no longer shares `spimemio`'s address block:
+picosoc packs UART's registers at spimemio+4/+8, which leaves no room to grow
+UART without interleaving it further with a neighbour, so UART instead gets its
+own base at the bottom of the peripheral region — see the UART rows of the table above. LED
+sits at the bottom of the GPIO group (`0x40020000`) since picosoc's map has no
+LED register of its own.
+
+The flash device is 4 MB, so the CPU address `0x08000000` cannot be a flash
+*offset* — it is a **CPU address**, and the decoder biases the window by +2 MB
+to physical flash `0x200000`. That places the payload just above the FPGA
+bitstream while `fw/sdk/picorv_soc/linker/picorv_soc.ld` keeps a clean
+`0x08000000` origin.
+
+**Several places hold that 2 MB offset, or a value locked to it, and must
+agree:** the `FLASH_PHYS_BASE` parameter in `rtl/soc.v` (named now, not the
+bare bit-concatenation it used to be), `FLASH_OFFSET` in both the top
+`Makefile` and `fw/CMakeLists.txt` (the former passes it to the latter),
+`FLASH_PHYS_BASE` in `fw/boot/boot.c`
+(the bootloader's app-region base — derived from `fw/CMakeLists.txt`'s
+`FLASH_OFFSET` via a `-D`, not restated as a literal), and the CPU-side pair
+`FLASH_BASE` in `rtl/soc.v` / `FLASH` in
+`fw/sdk/picorv_soc/linker/picorv_soc.ld`, which must equal each other.
+(`flow/vivado/mcs.tcl` holds no copy: JTAG carries the bitstream only, so the
+image flow never needs the bias.)
+These have to be trusted to "move together" by eye. `rtl/soc.v` also asserts
+at elaboration time that its own `FLASH_PHYS_BASE` default is 2 MB-aligned
+and that base+window fits inside the 4 MB device.
+
+Note the base-vs-size trap this bias creates in `fw/boot/boot.c`: its
+`FLASH_PHYS_BASE` (a base) and `APP_REGION_SIZE` (a size) are both `0x200000`
+today, but only because the bias and the window happen to both be 2 MB — one
+is not derived from the other. `tools/isp.py` has the same pair (a hardcoded `MAX_IMAGE`
+size used only by its offline `--selftest` scaffolding, and the base the fake
+board reports in its synthetic `'I'` reply); the real upload path never uses
+either; it reads both base and size out of the real board's own `'I'` reply.

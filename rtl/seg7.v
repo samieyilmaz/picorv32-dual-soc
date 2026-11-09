@@ -1,6 +1,6 @@
 /* 4-digit multiplexed 7-segment display driver for the Basys 3 onboard
  * display, decoded at 0x4002_0C00 (SEG7_BASE in rtl/soc.v). Register map
- * and rationale: README.md, "7-segment display".
+ * and rationale: docs/peripherals.md, "7-segment display".
  *
  * The panel is the common-anode multiplexed kind: all four digits share the
  * 8 segment cathode pins (A..G + DP, a segment lights when its cathode is

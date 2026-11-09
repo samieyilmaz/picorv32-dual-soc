@@ -1,0 +1,489 @@
+# Peripherals
+
+Everything below the CPU address decode: each block's registers, pins and quirks.
+
+## Heap BRAM
+
+`0x30000000`–`0x3000FFFF` is a second, independent `rtl/bram.v` instance
+(same 64 KB module as the main BRAM in the [Memory map](memory-map.md), just instantiated again with its
+own `sel`/`ready`), dedicated to the heap and nothing else — no code,
+`.data`, `.bss` or stack is ever placed here. It is a separate block rather
+than space carved out of the existing BRAM specifically so a runaway
+allocator can only run into its own region's unmapped catch-all (and get
+recorded by `BUSFAULT`), never corrupt `.data`/`.bss`/the stack.
+
+`fw/sdk/picorv_soc/linker/picorv_soc.ld` bounds the whole region with
+`_heap_start`/`_heap_end` (asserted at link time to match `HEAP_BASE` in the [Memory map](memory-map.md))
+and defines no output section there — there is nothing to place at link
+time, only runtime allocations. `fw/sdk/picorv_soc/source/syscalls.c`
+implements newlib-nano's `_sbrk()` as a bump allocator between those two
+symbols, plus `_write()` routed to the UART driver so `printf()` works
+too; both are opt-in per program via `picorv_executable()`'s `LIBC` flag
+(`fw/sdk/picorv-sdk.cmake`). Every other program (blink, seg7, switches,
+muldiv, st7789, the bootloader) stays fully freestanding, exactly as before.
+`fw/examples/heap/` is the one example that turns `LIBC` on, demonstrating
+`malloc()`/`free()` and `printf()` against this region.
+
+**newlib-nano, not the vendor toolchain's bundled full newlib, and not
+picolibc.** The Xilinx RISC-V GCC ships a `nano.specs` file but not the
+actual `libc_nano.a`/`libnosys.a` archives it points at — linking against
+it fails outright (`cannot find -lc_nano`). A real, working `rv32im`/
+`ilp32` newlib-nano has to come from a toolchain built for exactly that
+target: clone
+[riscv-collab/riscv-gnu-toolchain](https://github.com/riscv-collab/riscv-gnu-toolchain)
+and, from its root,
+
+```
+./configure --prefix=<anywhere> --with-arch=rv32im --with-abi=ilp32
+make -j$(nproc)
+```
+
+(newlib is the default libc — a plain `make` builds it, and automatically
+builds and merges in a matching `libc_nano.a`/`libnosys.a` for that exact
+target too). Point `PICORV_NEWLIB_NANO` (env) or `-DNEWLIB_NANO_LIBDIR=...`
+at the resulting `<prefix>/riscv32-unknown-elf/lib`; every other program
+never needs this at all, since it never touches `LIBC`. `heap`/`slideshow`
+(the two `LIBC` consumers) do **not** fall back to the main toolchain's
+full newlib if it's left unset — `picorv_executable(... LIBC)` is a hard
+`FATAL_ERROR` at configure time instead. That fallback existed once and
+was deliberately removed: the toolchain's bundled full newlib's
+`memcmp()` was caught hanging permanently on real hardware, called from
+FatFs with a pointer offset that isn't a multiple of 4
+(`BS_FilSysType32`'s fixed byte offset, 82) — it optimizes with
+4-byte `lw`/`sw` without checking alignment first, which this SoC's
+`CATCH_MISALIGN` picorv32 core traps as a bus error instead of silently
+tolerating like most desktop CPUs would; since this is a bare core with
+no misaligned-access trap emulation and the failing example never
+unmasks IRQs, the trap just stalls the CPU forever with no fault
+reported. newlib-nano's `memcmp()`/`memcpy()`/`memset()`/`strchr()`/
+`strlen()` were each individually disassembled and confirmed to be plain
+byte-at-a-time loops (`lbu`/`sb` only, never `lw`/`sw`), so this doesn't
+affect them — but precisely because that was only checked for these five
+functions, `LIBC` treats a missing newlib-nano as a hard error rather
+than silently reintroducing a build known to be broken here. The prebuilt
+"elf" release tarballs on that project's GitHub
+releases page are **not** usable here even though they also target
+`rv32im` — they're single-target hard-float builds, confirmed by their
+link failing with `can't link double-float modules with soft-float
+modules` against this soft-float target; building from source with the
+flags above avoids that mismatch entirely.
+
+picolibc was evaluated too (a from-scratch `.text`/`.data`/`.bss`
+`malloc()`+`printf()` comparison, all three at `-Os`, same `rv32im`/
+`ilp32` target): it beats the vendor toolchain's full newlib by a wide
+margin, but only modestly beats a *properly built* newlib-nano overall,
+and newlib-nano actually wins on `.bss` — the number that matters most
+here, since that's what comes out of the 64 KB BRAM budget (`.text` is
+free either way; it executes in place from the 2 MB flash window). Given
+that and picolibc's added build-time cost (a vendored submodule, a
+meson/ninja dependency), newlib-nano was kept as the simpler choice.
+
+## Switches and buttons
+
+`SWITCH` (16 pins, IRQ 3) and `BUTTON` (4 pins, IRQ 4) are two instances of
+the same `rtl/gpio_in.v` block, decoded exactly like the other peripherals:
+each is 16 bytes, unused offsets read 0 and ignore writes, and no register
+has a read side effect.
+
+| Offset | Name | Access | Meaning |
+|---|---|---|---|
+| `+0x0` | `DATA` | RO | debounced pin levels, 1 = on / pressed |
+| `+0x4` | `CFG` | RW | 2 bits per pin: `CFG[2n]` = rising enable, `CFG[2n+1]` = falling enable — `00` off, `01` rising, `10` falling, `11` both |
+| `+0x8` | `PEND` | RW1C | sticky per-pin edge flag, set on whichever edge `CFG` selects; write 1 to clear |
+
+A block's `irq` output is `|PEND` — a level held until firmware clears it.
+`SWITCH` bit *n* is switch *n*; `BUTTON` bit 0 = U, 1 = L, 2 = R, 3 = D. btnC
+is not one of these bits — it stays the CPU reset, wired directly in
+`board/basys3/top.v`, never routed through `gpio_in`.
+
+Pins (Basys 3 master XDC, all LVCMOS33, active-high): `sw[0]`…`sw[15]` →
+V17 V16 W16 W17 W15 V15 W14 W13 V2 T3 T2 R3 W2 U1 T1 R2; `btnU btnL btnR
+btnD` → T18 W19 T17 U17.
+
+Both blocks debounce in hardware rather than in firmware: each pin runs
+through a 2-FF synchroniser and is then resampled every 10 ms (`SAMPLE_CYCLES`
+at 50 MHz). Only that sampling edge can change `DATA` or set a `PEND` bit, so
+a bounce burst shorter than one sample period collapses to at most one
+recorded transition; it does not filter a real noise glitch that happens to
+land on the sample instant.
+
+picorv32's external IRQ lines latch by default (`LATCHED_IRQ`): the core
+clears the serviced bits on entry and then immediately ORs the live `irq`
+input back in, so a level that is still high at that instant is re-latched
+before the handler ever runs, producing one spurious dispatch per real event.
+`rtl/soc.v` sets `.LATCHED_IRQ(32'h0000_0007)` so only the core-internal
+bits 0–2 (timer/ebreak/bus error, genuinely one-cycle events) keep that
+latching behaviour; bits 3–31, including `SWITCH` (3), `BUTTON` (4) and
+`BUSFAULT` (5, below), are true level-sensitive inputs that drop out of
+`irq_pending` the instant their source clears. The consequence for firmware: a
+handler **must** clear the `PEND` bits it services before returning. On a
+level line an uncleared bit doesn't produce a stray extra interrupt, it keeps
+the line asserted forever — the core re-enters the same handler immediately
+after `retirq`.
+
+## 7-segment display
+
+`SEG7` (`0x40020C00`, `rtl/seg7.v`) drives the Basys 3's built-in 4-digit
+display — the common-anode multiplexed kind: all four digits share the 8
+segment cathode pins (A–G + DP, active low) and each digit has its own
+anode pin (active low, driven on the board through PNP transistors). Only
+one digit can be lit at a time, so the block scans them in hardware — 1 ms
+per digit at 50 MHz (`SCAN_CYCLES`), i.e. each digit re-lights at 250 Hz —
+and hex-decodes the nibbles itself. Firmware writes one register and is
+done; there is no refresh loop, no scan timer, no racing the display.
+
+| Offset | Name | Access | Meaning |
+|---|---|---|---|
+| `+0x0` | `DATA` | RW | `[15:0]` four hex digits, `DATA[4n+3:4n]` = digit *n*, digit 0 = rightmost; `[19:16]` decimal points, `DATA[16+n]` = DP of digit *n*, 1 = lit; `[31:20]` read 0, ignore writes |
+
+Outputs are registered and reload only on a scan-strobe edge, so the
+anode/cathode pair hits the pins cleanly and a `DATA` store shows up at the
+next digit boundary (at most 1 ms later). The bus side is combinational
+and always ready, the same contract as `LED`/`JA_GPIO`
+(`rtl/gpio_out.v`) and `gpio_in`. Pins
+(Basys 3 master XDC, all LVCMOS33): `seg_n[0]`…`seg_n[7]` (CA…CG, DP) →
+W7 W6 U8 V8 U5 V5 U7 V7; `an_n[0]`…`an_n[3]` (AN0…AN3) → U2 U4 V4 W4.
+`fw/sdk/hal/seg7.h` is the driver: `seg7_hex()`, `seg7_dp()`, and
+`seg7_dec()` (decimal 0–9999 via hardware DIV/REM, saturating).
+`fw/examples/seg7/` is a timer-driven 0–9999 decimal counter.
+
+## SPI master (Pmod JA)
+
+`SPI` (`0x40021000`, `rtl/spi_master.v`) is a memory-mapped SPI master wired
+out to Pmod JA — unrelated to `spimemio` below, which is wired dedicated to
+the onboard boot flash and its own XIP/bitbang modes. It talks to whatever
+external SPI device (sensor, ADC, display, …) is plugged into JA. It only
+ever shifts the SPI protocol itself (clock, data, chip select) — an
+attached device's other control pins (e.g. a display's DC/RST) are plain
+GPIO and live in a separate block; see [Display GPIO](#display-gpio-pmod-ja)
+below.
+
+| Offset | Name | Access | Meaning |
+|---|---|---|---|
+| `+0x0` | `DIV` | RW | clock divider: `SCK = clk / (2*(DIV+1))`. `DIV=0` → 25 MHz (`clk/2`, the same rate `spimemio` drives the boot flash at) |
+| `+0x4` | `CTRL` | RW | bit0 `CPOL`, bit1 `CPHA` (standard SPI mode 0–3), bit2 `CS` (1 = assert chip select — drives the JA1 pin low); bits `[31:3]` read 0 |
+| `+0x8` | `DATA` | RW | write: shift `wdata[7:0]` out MSB-first while shifting a byte in; **the bus stalls until the 8-bit transfer completes**, the same blocking contract `UART`'s `DATA` has for transmit. Read: the last byte shifted in, no side effect, no stall |
+| `+0xC` | — | — | **Unmapped** — reserved for a future `STATUS`/IRQ register, deliberately not decoded (same convention as UART `+0x8` above) |
+
+CS is a plain software-managed bit (the same manual idea `spimemio`'s own
+bitbang mode uses via `SPICFG_CFG_CSB`), so a multi-byte transfer is
+`CTRL |= CS; DATA = b0; rx0 = DATA; DATA = b1; rx1 = DATA; …; CTRL &= ~CS`.
+Since the write itself blocks, there is no busy flag to poll and no IRQ in
+this first version. Internally, an `IDLE → SHIFT → DONE → IDLE` state
+machine (see `rtl/spi_master.v`'s header comment) latches the outgoing byte
+exactly once per transfer and asserts `mem_ready` for exactly the one cycle
+`DONE` is reached, the same one-cycle-transfer reasoning `rtl/soc.v`'s
+`BUSFAULT` section relies on.
+
+Pins (Pmod JA bottom row, Digilent Pmod SPI / Type 2A order, all LVCMOS33):
+`spi_cs_n` → J1 (JA1), `spi_mosi` → L2 (JA2), `spi_miso` → J2 (JA3),
+`spi_sck` → G2 (JA4). `fw/sdk/hal/spi.h` is the driver: `spi_init()`,
+`spi_cs_select()`/`spi_cs_deselect()`, and `spi_transfer()` — every
+function takes the `SPI_TypeDef *` instance to operate on (`JA.spi` or
+`SPI1`) as its first argument, the same shape `fw/sdk/hal/gpio_in.h`
+already uses for `SWITCH`/`BUTTON`.
+
+## SPI master #2 (Pmod JB)
+
+`SPI1` (`0x40021400`) is a second, independent instance of the exact same
+`rtl/spi_master.v` block as `SPI` above — same register layout, same
+`IDLE → SHIFT → DONE` shift engine, its own bus and its own CS bit —
+wired out to Pmod JB instead of JA. Pins (Pmod JB bottom row, same
+Digilent Pmod SPI / Type 2A order as JA, all LVCMOS33): `spi1_cs_n` → A14
+(JB1), `spi1_mosi` → A16 (JB2), `spi1_miso` → B15 (JB3), `spi1_sck` → B16
+(JB4). Driven through the same `fw/sdk/hal/spi.h`, just passing `SPI1`
+instead of `JA.spi`. There is no display on Pmod JB and no `JB_GPIO` block —
+the only screen is on Pmod JA (see [Display GPIO](#display-gpio-pmod-ja)
+below) — so `SPI1` is only ever used for the SD card
+([SD card](#sd-card-pmod-jb-and-fatfs) below). JB7/JB8 carry the I2C master
+below instead of being left free; JB9/JB10 are the only pins still free.
+
+## I2C master (Pmod JB top row)
+
+`I2C` (`0x40022000`, `rtl/i2c_master.v`) is a memory-mapped I2C master
+wired out to Pmod JB's top row — unrelated to `SPI1` above, which owns
+JB's bottom row for the SD card. It is a from-scratch port of the
+*protocol* implemented by
+[chance189/I2C_Master](https://github.com/chance189/I2C_Master) (START /
+address / ACK-NACK / STOP bit-banging over open-drain SCL/SDA) onto this
+SoC's own register/bus shape, not a line-for-line translation — that
+reference exposes an async `req_trans`/`busy` handshake sized for one
+specific sensor; this block instead follows `SPI`'s contract exactly: a
+register access blocks the bus until the real I2C-bus action it requests
+is complete, so firmware never polls a busy flag.
+
+| Offset | Name | Access | Meaning |
+|---|---|---|---|
+| `+0x0` | `DIV` | RW | clock divider: each internal phase lasts `DIV+1` clk cycles; a bit period is 2 phases, so `SCL ≈ SYS_CLK_HZ / (2*(DIV+1))` while shifting |
+| `+0x4` | `CTRL` | RW | bit0 `START` (self-clearing pulse: issues a START, or a repeated START if a transaction is already open — the write blocks until it's on the bus), bit1 `STOP` (same shape, issues a STOP), bit2 `NACK` (plain level — set before the *last* `DATA` read of a multi-byte read), bit3 `RXACK` (read-only — latched after every `DATA` *write*: 0 = the slave ACKed, 1 = it NACKed) |
+| `+0x8` | `DATA` | RW | write: transmit a byte MSB-first, then sample the slave's ACK/NACK into `CTRL.RXACK`. Read: receive a byte MSB-first, driving ACK (or NACK if `CTRL.NACK` is set) on the 9th clock. **Either direction blocks the bus** for the whole 9-clock exchange — the one register here where a plain bus *read* has a hardware side effect, the same shape `UART`'s `DATA` already has for receive |
+| `+0xC` | — | — | **Unmapped** — reserved for a future `STATUS`/IRQ register, deliberately not decoded (same convention as `SPI` `+0xC` above) |
+
+SCL and SDA are true open-drain (`rtl/i2c_master.v` only ever drives a
+line low or releases it, relying on an external pull-up to bring it
+high) — there is no clock-stretching support, matching the ported
+reference. A write transaction to an 8-bit-sub-address device is:
+
+```c
+i2c_start(I2C);
+if (!i2c_write(I2C, (addr << 1) | 0)) goto no_device; // NACK: nothing answered
+i2c_write(I2C, reg);
+i2c_write(I2C, value);
+i2c_stop(I2C);
+```
+
+Pins (Pmod JB top row, all LVCMOS33, weak on-chip `PULLUP` since the
+Basys 3 has none of its own on the Pmod headers): `i2c_scl` → A15 (JB7),
+`i2c_sda` → A17 (JB8) — JB9/JB10 are left free. `fw/sdk/hal/i2c.h` is
+the driver: `i2c_init()`, `i2c_start()`/`i2c_stop()`, and
+`i2c_write()`/`i2c_read()` — every function takes the `I2C_TypeDef *`
+instance (just `I2C`, there is only one) as its first argument, the same
+shape `spi.h` uses.
+
+`fw/devices/mcp4725/mcp4725.h` drives an MCP4725 12-bit I2C DAC (default
+address `0x60`, e.g. the Adafruit breakout) on top of `i2c.h`:
+`mcp4725_write()` sends the device's Fast Mode Write command (two bytes,
+no register byte — `C2/C1=00`, `PD1/PD0` power-down mode, `D11:D0` the
+12-bit value) and returns whether it ACKed, at I2C fast mode (`DIV=62`,
+~396.8 kHz — see [I2C master](#i2c-master-pmod-jb-top-row) above).
+
+`fw/examples/audio_dac/` (`make isp APP=audio_dac`) plays a raw
+12-bit/11.025 kHz mono PCM file off a FAT32 SD card (`SPI1`, Pmod JB
+bottom row, same FatFs stack as [SD card](#sd-card-pmod-jb-and-fatfs)
+below) out through the DAC — the two buses share Pmod JB (top row for
+I2C, bottom row for SPI1) but are otherwise unrelated. The file is
+streamed `K_CHUNK` (512 B, one FAT sector) at a time, since a couple of
+minutes of audio at this format is well past either 64 KB BRAM region;
+each sample write is paced against the CPU cycle counter rather than a
+timer IRQ, since `mcp4725_write()`'s own I2C transfer already takes most
+of one 11025 Hz sample period. Turn an ordinary audio file into the
+expected format with e.g. `ffmpeg -i in.mp3 -ar 11025 -ac 1 -f s16le
+-acodec pcm_s16le out.raw`, then fold each signed 16-bit sample down to
+unsigned 12-bit with `(sample + 32768) >> 4` and write the result as
+little-endian `uint16_t`s to `AUDIO.BIN` in the SD card's root directory
+(FatFs here is `FF_USE_LFN=0`, 8.3 short names only).
+
+## Display GPIO (Pmod JA)
+
+`JA_GPIO` (`0x40021800`, `rtl/gpio_out.v`) is a plain memory-mapped GPIO
+output register — one bit per pin, direct levels, no debounce/edge/IRQ
+(the output-side counterpart to `gpio_in.v`; `GPIO`/LED at `0x40020000` is
+a second instance of the exact same block, just WIDTH=16 instead of
+WIDTH=2 — see [Memory map](memory-map.md#memory-map) above). It exists for the display's
+non-SPI control pins that ride on the JA header, i.e. an ST7789 display's
+DC (data/command select) and RST (hardware reset) lines — **not** part of
+the SPI protocol `SPI` shifts, so they were pulled out of `spi_master.v`'s
+`CTRL` register into their own block instead of overloading it. `SPI` and
+`JA_GPIO` stay two separate hardware blocks at their own bases in
+`rtl/soc.v` — nothing changed there — but `picorv_soc.h` bundles both
+pointers as one `JA` handle (`JA.spi`, `JA.gpio`) since Pmod JA is fully
+committed to this one display and there is no reason to thread the two
+peripherals through software separately.
+
+| Offset | Name | Access | Meaning |
+|---|---|---|---|
+| `+0x0` | `OUT` | RW | bit0 `DC`, bit1 `RST` — direct levels, no inversion; bits `[31:2]` read 0 |
+
+Pins: `JA_GPIO`'s `OUT` drives JA's top row, `ja_gpio_dc` → H1 (JA7),
+`ja_gpio_rst` → K2 (JA8) — JA9/JA10 are left free.
+`fw/sdk/hal/gpio_out.h` is the driver: a `gpio_pin_t` names one bit of
+the block (`{ JA.gpio, DISP_GPIO_DC }`, say), and `gpio_pin_set()`/
+`gpio_pin_clear()`/`gpio_pin_write()` operate on that handle — the same
+"instance pointer + bit" idea `spi.h`/`gpio_in.h` use, just packaged as a
+single value so a driver like `st7789.c` can hold one handle per pin
+instead of repeating the block/bit pair at every call site. `JA` is a
+compound literal (`picorv_soc.h`), not a constant expression, so a handle
+built from `JA.gpio` has to be a macro evaluated at each call site rather
+than a file-scope `static const` — see `st7789.c`'s `K_DC`/`K_RST`.
+
+`fw/examples/st7789/` drives a 240×240 ST7789 panel through
+`fw/devices/st7789/st7789.h` — a plain-C port of a reference C++ driver (init
+sequence, font table and row-buffer/flush strategy kept as-is; the `ISPI`/
+`IGPIO`/`IClock` interfaces it used are dropped, since this driver only
+ever talks to the one display hardwired to `JA.spi`/`JA.gpio` (Pmod JA), so
+there is nothing to abstract over — `spi.h` itself still threads an
+`SPI_TypeDef *` per call, to reach `SPI1` (Pmod JB, SD card only) too).
+The example redraws the screen back-to-back with no delay
+— a frame counter as the first line, so watching its climb rate shows how
+fast one `clear()`/`print()`/`flush()` cycle runs at the configured SPI
+clock.
+
+`st7789_draw_image()` streams a full-screen 240×240 RGB565 frame (115200
+bytes) straight to the panel via RAMWR's own auto-increment addressing,
+but it needs the whole frame already sitting in memory — fine for the
+example's own demo image, small enough to live in flash. A source that
+can't hand over all 115200 bytes at once (see
+[SD card slideshow](#sd-card-slideshow-pmod-ja--pmod-jb) below, reading
+one off an SD card in small chunks) instead uses the lower-level pair
+`st7789_draw_image()` is itself now built on: `st7789_image_begin()` sets
+the address window and issues RAMWR once, then `st7789_image_write()` is
+called as many times as needed (any chunk size) for a running total of
+115200 bytes — the panel's own addressing, not the driver, tracks
+position across calls, the same way it already silently did across
+`st7789_draw_image()`'s and `st7789_flush()`'s internal per-chunk sends.
+
+## SD card (Pmod JB) and FatFs
+
+`fw/devices/sdspi/sdspi.h` is a block-device driver for an SD/SDHC/SDXC card
+in SPI mode, hardwired to `SPI1` (Pmod JB) the same way `st7789.c` is
+hardwired to `JA.spi`/`JA.gpio` — a singleton, since there is exactly one
+card slot wired to this board. Unlike `st7789.c`, which relies on its caller to
+`spi_init()` the bus first, `sdspi_init()` owns `spi_init(SPI1, ...)`
+itself: the SD-over-SPI protocol mandates both the clock mode (CPOL=0/
+CPHA=0) and a two-speed clock — ≤400 kHz for the reset/negotiation sequence
+(`CMD0` → `CMD8` → `ACMD41` → `CMD58`, Physical Layer Simplified Spec
+section 7), then whatever faster rate the caller asks for once the card is
+up — so that is protocol, not application taste, and belongs in the driver.
+`sdspi_read_block()`/`sdspi_write_block()` shift one 512-byte sector each,
+transparently converting a plain sector number to whatever addressing the
+card actually wants (SDHC/SDXC are block-addressed; SDSC needs the sector
+number multiplied by 512 and an explicit `CMD16` block-length of 512 during
+init) — the one difference `sdspi_init()` resolves once so nothing above it
+has to. MMC cards and SD ver1 cards (no `CMD8` response) are not supported.
+
+`sdspi.h` only knows sectors, not filesystems. `fw/devices/vendor/fatfs/` is
+[FatFs](https://elm-chan.org/fsw/ff/00index_e.html) R0.16, vendored
+unmodified (`ff.c`/`ff.h`/`diskio.h`) the same way `rtl/vendor/`/
+`sim/vendor/` hold unmodified upstream RTL — a generic FAT12/16/32 module
+that never touches hardware itself. `fw/devices/sdspi/` supplies the two
+pieces FatFs expects a project to provide, alongside `sdspi.h`/`sdspi.c`
+themselves: `ffconf.h` (FatFs's stock config, with three settings changed
+for this board — 8-bit `FF_CODE_PAGE` 437 instead of 932, `FF_FS_TINY=1`
+to share one 512 B sector window across the whole filesystem instead of
+giving every open `FIL` its own, and `FF_FS_NORTC=1` since this SoC has no
+RTC to source `get_fattime()` from — see the file for the reasoning
+behind each) and `diskio.c` (the `disk_status()`/`disk_initialize()`/
+`disk_read()`/`disk_write()`/`disk_ioctl()` glue calling straight through
+to `sdspi_init()`/`sdspi_read_block()`/`sdspi_write_block()` for the one
+physical drive this board has). A program that wants FatFs adds
+`diskio.c` and `fw/devices/vendor/fatfs/ff.c` as explicit `SOURCES` (neither
+is part of `picorv-devices`, unlike `sdspi.c` itself, since FatFs is a
+much heavier dependency only some programs want); `ffconf.h` is found
+automatically since `fw/devices/sdspi/` is already on picorv-devices'
+include path. `ff.c` is a generic library, not written for a freestanding
+target, so it calls `memcpy()`/`memset()`/`memcmp()`/`strchr()`/
+`strlen()` freely — [the slideshow example](#sd-card-slideshow-pmod-ja--pmod-jb)
+below is the second `LIBC` consumer after `fw/examples/heap/`, linking
+newlib-nano for exactly those five symbols (see
+[Heap BRAM](#heap-bram) for how `LIBC` resolves nano and why there's no
+fallback).
+
+**Bring-up note: a library not written for a bare core can hang on a
+misaligned pointer.** `check_fs()` calls `memcmp(fs->win + 82, "FAT32   ",
+8)` to check the FAT32 signature at its fixed boot-sector offset (82,
+never a multiple of 4). The toolchain's bundled *full* newlib — linked
+here before `LIBC` was changed to require nano outright — has a
+`memcmp()` that compares 4 bytes at a time via `lw` without ever checking
+pointer alignment first, on the general RISC-V assumption that a
+misaligned load either works or gets transparently emulated. Neither is
+true on this bare picorv32 core: `CATCH_MISALIGN` traps it as a bus error
+(see `BusError_IRQn` above) instead, and with no OS-level emulation and
+no `IRQ_EnableIRQ()` call in this example, that trap just stalls the CPU
+forever with nothing reported over UART — indistinguishable from a dead
+SPI bus except that it reproduced 100% of the time at that exact call,
+not intermittently like the voltage issue below. newlib-nano's
+implementation is a plain byte-at-a-time loop instead, with no such
+hazard. If a *library* call hangs completely silently right after
+hardware you've been debugging starts working, suspect an alignment
+assumption the library made for a "normal" target, not the hardware.
+
+**Bring-up note: an underpowered card looks like a protocol bug.** A
+breadboard SD breakout module's onboard AMS1117 regulator expects a 5 V
+input (common on modules meant for 5 V Arduino boards) — fed the Pmod's
+3.3 V instead, it had too little headroom to reach its rated output and
+sagged to ~2.4 V, below the ~2.7 V an SD card needs. The symptom wasn't a
+clean failure: `CMD0`/`CMD8` would succeed, then `ACMD41`/`CMD58` would
+time out, or vice versa, with the exact failure point varying between
+otherwise-identical runs — which is what pointed at hardware rather than
+`sdspi.c` itself (a real logic bug doesn't change behavior between runs of
+unchanged code). If a card negotiates a wildly different amount before
+failing across repeated runs, check the actual voltage reaching it before
+suspecting the driver.
+
+## SD card slideshow (Pmod JA + Pmod JB)
+
+`fw/examples/slideshow/` ties the SD card and the ST7789 display together
+in one program: it reads `img0.raw`..`img9.raw` (240×240 RGB565, raw,
+exactly `st7789_draw_image()`'s wire format — 115200 bytes each) off a
+FAT32 card via [`sdspi.h`/FatFs](#sd-card-pmod-jb-and-fatfs) above, and
+streams each one straight to the panel from `fw/examples/st7789/`'s
+display driver (see [Display GPIO](#display-gpio-pmod-ja) above). It
+walks the root directory once at startup with `f_opendir()`/
+`f_readdir()`, noting which of the ten expected names are actually
+present, then loops through them forever with a fixed delay between
+frames.
+
+The reason this needs `st7789_image_begin()`/`st7789_image_write()`
+instead of the simpler `st7789_draw_image()` (see the ST7789 section
+above) is a memory constraint specific to this SoC: a full frame is
+115200 bytes, but neither BRAM region — the main one (`.data`/`.bss`/
+stack) or the dedicated heap one — is even as large as *one* frame (64 KB
+each; see [Memory map](memory-map.md#memory-map) and [Heap BRAM](#heap-bram)). There is
+nowhere on this board to hold a whole decoded frame at once, so each one
+is read off the card and pushed to the display 512 bytes (one FAT sector)
+at a time, with only that one small chunk ever in memory.
+
+The two SPI buses run entirely independently and never interact: `JA.spi`/
+`JA.gpio` (Pmod JA) for the display, driven directly by this example the
+same way `fw/examples/st7789/` does; `SPI1` (Pmod JB) for the card,
+entirely owned by `sdspi_init()` inside `f_mount()` (see
+[`sdspi.h`/FatFs](#sd-card-pmod-jb-and-fatfs) above). This example never
+touches `SPI1` directly, only the FatFs API.
+
+## UART
+
+`UART` (`0x40000000`, `rtl/vendor/simpleuart.v`) sits at the bottom of the
+peripheral region rather than sharing `spimemio`'s address block the way the
+upstream picosoc reference map does (there, UART sits at spimemio+4/+8,
+interleaved with the flash config register):
+
+| Offset | Name | Access | Meaning |
+|---|---|---|---|
+| `+0x0` | `DIV` | RW | clock divider: a bit is `DIV + 2` clocks, so `SYS_CLK_HZ / baud - 2` |
+| `+0x4` | `DATA` | RW | write: transmit one byte; read: received byte, or `0xFFFFFFFF` if none is waiting |
+| `+0x8` | — | — | **reserved for a future `STATUS` register — deliberately not decoded** |
+
+`+0x8` is left out of `rtl/soc.v`'s decode on purpose: `reg_div_sel` and
+`reg_dat_sel` only claim `+0x0` and `+0x4`, so an access to `+0x8` — like
+every other offset inside UART's 1 KB slot — falls through to `unmapped_sel`
+and is caught by `BUSFAULT` (IRQ 5, see [Bus fault recorder](#bus-fault-recorder)) instead of quietly reading zero.
+That was the whole reason UART got its own base — under the old shared
+layout, adding `STATUS` would have meant wedging a third register into
+spimemio's block and interleaving the two peripherals further.
+A read-loudly fault on the not-yet-implemented register is preferable to a
+silent, always-zero one that looks like a real value.
+
+## Bus fault recorder
+
+`BUSFAULT` (`0xE000ED00`, IRQ 5, `rtl/busfault.v`) is not a `gpio_in`
+instance — it has no debounce and nothing to sample — but it is decoded like
+every other peripheral: a 16-byte exact-size window at the top of the map:
+
+| Offset | Name | Access | Meaning |
+|---|---|---|---|
+| `+0x0` | `ADDR` | RO | the address of the first unclaimed bus access since the last clear |
+| `+0x4` | `INFO` | RO | bit 0 = that access was a write; bit 1 = it was an instruction fetch |
+| `+0x8` | `PEND` | RW1C | bit 0 = a fault is recorded (`ADDR`/`INFO` valid); bit 1 = overflow — another fault arrived while bit 0 was still set |
+
+`irq` is `|PEND`, same as `gpio_in`. **First fault wins:** while bit 0 is set,
+a further fault only sets the overflow bit and leaves `ADDR`/`INFO` alone —
+the first stray access is the one worth knowing about, not whichever one
+happened to land last. Set-wins-over-clear applies here exactly as it does to
+`gpio_in`'s `PEND`: a fault landing the same cycle software writes the W1C
+clear is not lost.
+
+The one thing this block depends on that `gpio_in` does not: its `fault`
+input must be asserted for **exactly one clock per faulting transaction**, or
+a single stray access could be double-counted as an overflow. `rtl/soc.v`
+guarantees this by deriving the strobe from its own `mem_ready`
+(`unmapped_sel && mem_ready`) rather than the raw address decode — see the
+comment beside that wire for why picorv32's registered `mem_valid` makes that
+exactly one cycle. `sim/tb_busfault.v` (`make simbusfault`) proves the
+consequence directly: a single fault leaves the overflow bit clear.
+
+`BUSFAULT->PEND` is sticky across the bootloader-to-app jump and is
+deliberately **not** cleared by `SystemInit()` — see the comment there
+(`fw/sdk/picorv_soc/source/system_picorv_soc.c`): a fault the boot ROM
+caused is real information an app should see, not something to paper over.
+`make simisp` confirms the bootloader itself causes zero unmapped accesses,
+so this never fires in practice.

@@ -1,7 +1,7 @@
 /* Debounced, edge-interruptible GPIO input block. Two of these are
  * instantiated in soc.v: one WIDTH=16 for the slide switches, one WIDTH=4
- * for the buttons. Register map and rationale: README.md, "Switches and
- * buttons".
+ * for the buttons. Register map and rationale: docs/peripherals.md, "Switches
+ * and buttons".
  *
  * Pipeline per pin: 2-FF synchroniser -> sampled into `level` once every
  * SAMPLE_CYCLES clocks (the debounce period) -> an edge against the

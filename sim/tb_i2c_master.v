@@ -9,7 +9,7 @@
  * The I2C bus is open-drain: sda_bus/scl_bus below model the wired-AND
  * with an idealised always-present pull-up (`oe ? 0 : 1`), driven by
  * whichever of the DUT and the testbench's own "slave" stimulus asserts
- * oe on a given cycle -- same wired-AND idea rtl/top.v's real tri-state
+ * oe on a given cycle -- same wired-AND idea board/basys3/top.v's real tri-state
  * assigns use, just without the physical rise-time delay a real pull-up
  * has (nothing here relies on it).
  *

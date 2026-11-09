@@ -7,3 +7,4 @@ build/
 xsim.dir/
 *.pb
 .vscode/
+__pycache__/

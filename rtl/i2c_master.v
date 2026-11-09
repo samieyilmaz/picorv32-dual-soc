@@ -1,6 +1,6 @@
 /* Memory-mapped I2C master for an external device on Pmod JB's top row
  * (JB7/JB8), decoded at I2C_BASE = 0x4002_2000 (rtl/soc.v). Register map and
- * rationale: README.md, "I2C master (Pmod JB)".
+ * rationale: docs/peripherals.md, "I2C master (Pmod JB top row)".
  *
  * This is a from-scratch port of the *protocol* implemented by
  * https://github.com/chance189/I2C_Master (START/address/ACK-NACK/STOP
@@ -77,7 +77,7 @@
  *
  * ---------------- electrical model ----------------
  * SCL and SDA are true open-drain, like the QSPI flash lines in rtl/soc.v/
- * rtl/top.v: this module only ever *drives low* (i2c_*_oe = 1) or
+ * board/basys3/top.v: this module only ever *drives low* (i2c_*_oe = 1) or
  * *releases* (i2c_*_oe = 0, relying on the board's external pull-ups to
  * pull the line high) -- it never drives a line high itself. Unlike the
  * flash lines there is no separate "do" data output: since open-drain can

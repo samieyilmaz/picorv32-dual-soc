@@ -1,6 +1,6 @@
 /* Memory-mapped SPI master for an external device on a Pmod port, decoded at
  * SPI_BASE = 0x4002_1000 (rtl/soc.v). Register map and rationale:
- * README.md, "SPI master (Pmod JA)". CPOL/CPHA/CS only -- an attached
+ * docs/peripherals.md, "SPI master (Pmod JA)". CPOL/CPHA/CS only -- an attached
  * device's other control pins (e.g. a display's DC/RST) are not part of
  * this block, see rtl/gpio_out.v.
  *
@@ -12,7 +12,7 @@
  * independently-selected registers) rather than gpio_in.v's single sel+addr
  * style, because that is what lets the third register offset (+0xC) stay
  * genuinely undecoded in rtl/soc.v -- see the DATA register note below and
- * the UART_BASE+0x8 precedent in rtl/soc.v/README.md.
+ * the UART_BASE+0x8 precedent in rtl/soc.v and docs/memory-map.md.
  *
  * Registers (all three individually decoded 4 B windows in rtl/soc.v):
  *
