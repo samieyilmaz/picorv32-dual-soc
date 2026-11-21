@@ -70,6 +70,8 @@ blank machine, follow [Getting started](docs/getting-started.md).
 | [Verification status](docs/verification.md) | what is tested in simulation and what on hardware |
 | [Limitations](docs/limitations.md) | two things this design does not do |
 | [Bring-up notes](docs/bring-up.md) | board-level gotchas found along the way |
+| [Dual-core design](docs/dual-core-design.md) | **proposal, not implemented**: two identical tiles, IPC, peripheral ownership |
+| [Dual-core plan](docs/dual-core-plan.md) | the implementation steps and their acceptance criteria |
 
 ## Configuration
 
