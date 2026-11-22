@@ -17,10 +17,12 @@
  * file-contiguous sectors straight to disk_read() in one call whenever
  * the destination isn't its own internal window (see ff.c's direct-
  * transfer path), and disk_read() (fw/devices/sdspi/diskio.c) forwards
- * that whole run to sdspi_read_blocks()'s CMD18/CMD12 multi-block read --
- * one command instead of one per sector. Reading K_CHUNK=512 (the old
- * size) never got to use any of that, since a single-sector request is
- * indistinguishable from sdspi_read_block() either way.
+ * that whole run to sdspi_read_blocks()'s CMD18 multi-block read -- one
+ * command per chunk instead of one per sector, with the stream kept open
+ * across the sequential chunks of a frame (sdspi_stream_end() closes it,
+ * see sdspi.h). Reading K_CHUNK=512 (the old size) never got to use any
+ * of that, since a single-sector request is indistinguishable from
+ * sdspi_read_block() either way.
  */
 
 #include "picorv_soc.h"
@@ -29,6 +31,7 @@
 #include "uart.h"
 #include "st7789.h"
 #include "ff.h"
+#include "sdspi.h"
 
 #define K_CHUNK          8192u              /* 16 FAT sectors -- see file header for why not 512 */
 #define K_ROW_BYTES      (240u * 2u)        /* one display row, RGB565 -- st7789_image_write()'s
@@ -179,6 +182,11 @@ static void show_image(unsigned slot)
         uart_puts(": size is not 240x240 RGB565 (115200 bytes) -- drawing it anyway\n");
     }
 
+    /* The frame time, read plus draw, f_open and the pause between frames left
+     * out: the same interval and the same line format fw/examples/dualslide/
+     * prints, so the two programs' numbers can be compared directly (this one
+     * reads and draws one after the other, the two-core one overlaps them). */
+    uint32_t t0 = __picorv32_rdcycle();
     st7789_image_begin();
     while (size > 0) {
         UINT want = (size < K_CHUNK) ? (UINT)size : K_CHUNK;
@@ -191,8 +199,19 @@ static void show_image(unsigned slot)
         }
         size -= got;
     }
+    uint32_t cycles = __picorv32_rdcycle() - t0;
+    uart_puts("slideshow: ");
+    uart_puts(name);
+    uart_puts(": ");
+    uart_putdec(cycles / (SYS_CLK_HZ / 1000u));
+    uart_puts(" ms\n");
 
     f_close(&s_file);
+
+    /* The 2 s pause that follows must not leave the card selected with a
+     * read open: close the stream sdspi_read_blocks() keeps open between
+     * sequential reads (fw/devices/sdspi/sdspi.h). */
+    sdspi_stream_end();
 }
 
 int main(void)

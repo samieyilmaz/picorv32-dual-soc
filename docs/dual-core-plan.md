@@ -29,8 +29,9 @@ bootloader's borrowed region now `0x20007000`; 40 of 50 RAMB36, 10 spare). Step 
 configures from the flash, the single-core examples that need no extra hardware
 (`blink`, `seg7`, `switches`, `muldiv`, `heap`), the display example `st7789`,
 the SD-card example `slideshow` and both two-core test images (`dualcore`,
-`dualcore_sync`) pass on a Basys 3; `audio_dac` (needs the DAC) and the two-core
-slideshow remain.
+`dualcore_sync`) and the two-core slideshow `dualslide` pass on a Basys 3
+(158 ms per frame from the UART); `audio_dac` (needs the DAC), per-core cache
+counters and a re-run of `dualcore_sync` after the doorbell-wake fix remain.
 
 ## Rules for every step
 
@@ -173,7 +174,30 @@ slideshow remain.
 Not delegated: needs the Basys 3. **Done:** bitstream written to the flash and
 configured from it, the five hardware-free single-core examples, and
 `dualcore` / `dualcore_sync` (both `0x600D` on the LEDs), `st7789` with a
-display on Pmod JA, and `slideshow` with an SD card on Pmod JB. **Open:**
-`audio_dac` (the DAC), a two-core
-slideshow (core0 reads the SD card, core1 draws) and per-core cache hit/miss
-counters.
+display on Pmod JA, `slideshow` with an SD card on Pmod JB, and the two-core
+slideshow `fw/examples/dualslide/` (core0 reads the SD card, core1 draws: the
+images appear, 158 ms per frame over 21 frames, no error line; it also passes in
+simulation, `make simdual` mode 4, mutation-checked). **Open:** `audio_dac` (the
+DAC), per-core cache hit/miss counters, a re-run of `dualcore_sync` on the board
+(its image changed with the doorbell-wake fix). The single-core `slideshow` now
+prints its frame time too: 253 ms, against `dualslide`'s 158 ms (1.60 times
+faster. The profiling image `dualslide_prof` shows that the SD side limits the
+pipeline (155.1 ms of `f_read` per frame against 127.1 ms of drawing, core 1
+idle 29.2 ms), and that about 34 ms of it is the 0.3 ms every 1 KB `f_read`
+costs on top of the byte loop; see the design doc. A firmware-only byte-loop
+cleanup (no RTL) then took it to 132 ms (7.6 frames a second, 1.92 times the
+single-core 253 ms): `read` 128.9 ms, `draw` 78.4 ms, core 1 idle 51.4 ms, images
+unchanged; then keeping the SD multi-block read open between sequential calls
+(firmware only, host-tested with a mock card) reached **97 ms** (10.3 frames a
+second, 2.6 times the single-core 253 ms): `read` 94.2 ms, `draw` 78.5 ms.
+The first change to the hardware, a FIFO/burst path in the SPI masters
+(`TXW`/`RXN`/`RXW`, [Peripherals](peripherals.md)), then reached **48 ms** (20.8
+frames a second, 5.3 times the single-core 253 ms; the single-core `slideshow`
+itself fell from 253 to 85 ms): `read` 42.2 ms, `draw` 45.3 ms, core 1 waiting
+1.5 ms, images unchanged and the display showing them correctly. Its first
+board run hung every SD block read and found two bugs the simulations had
+missed (the RX engine did not stop at a full FIFO, and `RXW` returned its bytes
+in the wrong order); see the design doc. Loading the display words with a plain
+`lw` instead of building them from bytes (firmware only) then reached **45 ms**
+(22.2 frames a second, 5.6 times the single-core 253 ms): `draw` 37.4 ms, 0.5 ms
+above the wire, `read` 42.2 ms now the limit.

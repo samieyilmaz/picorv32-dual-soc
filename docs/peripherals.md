@@ -162,18 +162,55 @@ below.
 |---|---|---|---|
 | `+0x0` | `DIV` | RW | clock divider: `SCK = clk / (2*(DIV+1))`. `DIV=0` → 25 MHz (`clk/2`, the same rate `spimemio` drives the boot flash at) |
 | `+0x4` | `CTRL` | RW | bit0 `CPOL`, bit1 `CPHA` (standard SPI mode 0–3), bit2 `CS` (1 = assert chip select — drives the JA1 pin low); bits `[31:3]` read 0 |
-| `+0x8` | `DATA` | RW | write: shift `wdata[7:0]` out MSB-first while shifting a byte in; **the bus stalls until the 8-bit transfer completes**, the same blocking contract `UART`'s `DATA` has for transmit. Read: the last byte shifted in, no side effect, no stall |
-| `+0xC` | — | — | **Unmapped** — reserved for a future `STATUS`/IRQ register, deliberately not decoded (same convention as UART `+0x8` above) |
+| `+0x8` | `DATA` | RW | write: shift `wdata[7:0]` out MSB-first while shifting a byte in; **the bus stalls until the 8-bit transfer completes**, the same blocking contract `UART`'s `DATA` has for transmit. Read: pop one byte off the RX FIFO when it has one (a side effect), otherwise the last byte shifted in — the fallback is the only case the byte path ever hits, see below |
+| `+0xC` | `STATUS` | RO | bit0 `BUSY` (engine shifting, TX FIFO undrained, or an `RXN` count outstanding), bits `[12:7]` TX FIFO byte count, bits `[21:16]` RX FIFO byte count, the rest read 0 |
+| `+0x10` | `TXW` | W | queue 4 bytes into the TX FIFO, `wdata[7:0]` first (the memory order of a `lw`). **The store stalls until all 4 are queued** — instantly while the FIFO has room, otherwise until the engine drains |
+| `+0x14` | `RXN` | W | clock `wdata[15:0]` more bytes in (`MOSI` held `0xFF` — a card's data dummy), pushing each onto the RX FIFO; **clears the RX FIFO first** so no stale byte can be read as this stream's payload. Returns immediately. **The engine only starts a byte when the RX FIFO has room for its response**, so a consumer that stalls (a flash cache miss costs hundreds of clocks) parks the stream instead of losing bytes — see below |
+| `+0x18` | `RXW` | R | pop 4 bytes off the RX FIFO, first byte in `wdata[7:0]` (memory order). **The load stalls until 4 are queued**; a read past the `RXN` count stalls forever, so sub-word tails (an SD block's 2-byte CRC) go through `DATA` reads instead |
+
+The block has two paths for one shift engine. The **byte path** (`DATA`,
+plus `DIV`/`CTRL`) is for commands, token polls and status: a `DATA` write
+blocks through its own 8-bit shift exactly as it always did, and its
+response byte lands in the shift register only — never in the FIFO — so
+`spi_transfer()`'s write-then-read behaves exactly as before. The
+**burst path** (`TXW`/`RXN`/`RXW`) is for the hot loops (a display image,
+an SD block read): the CPU queues bytes or starts a dummy receive, the
+engine shifts unbroken at 16 clocks per byte with no gap at all (only a
+CPU-sourced byte pays the one-cycle `DONE`), and the CPU feeds or drains a
+32-byte LUT-RAM FIFO on each side. Two rules keep the paths correct
+together, both enforced by the drivers (`fw/sdk/hal/spi.h`), not by the
+hardware: one path per CS window (a byte-path write issued while the burst
+path is still streaming is not started by the hardware), and pops stay
+within the `RXN` count. `STATUS.BUSY` is the test before dropping CS — a
+deselect with bytes still queued would truncate the transfer.
+
+The RX side needs that backpressure for a reason found the hard way: the
+CPU is not an ideal consumer. It runs from flash through a cache, and a
+miss on the single-bit flash costs a few hundred clocks, while the engine
+clocks a byte every 16 and the FIFO holds 32. A first revision let the
+engine run on regardless, dropped the bytes that did not fit and still
+counted `RXN` down, so an SD block read ended with the consumer waiting in
+`RXW` for bytes that no longer existed — on the board a hang at a different
+word on every run (engine idle, count 0, a byte or two left queued). It
+passed every simulation, because the testbench consumer never paused.
+Now a byte starts only when its response will fit, `RXN` counts only bytes
+that were really clocked, and the transmit burst (`TXW`) deliberately does
+*not* wait on the RX FIFO: its responses have no consumer and are simply
+dropped when it is full, so a display write can never stall on bytes nobody
+reads. `RXW` returns bytes in memory order — the first byte clocked in is
+`wdata[7:0]` — the mirror image of `TXW`.
 
 CS is a plain software-managed bit (the same manual idea `spimemio`'s own
 bitbang mode uses via `SPICFG_CFG_CSB`), so a multi-byte transfer is
 `CTRL |= CS; DATA = b0; rx0 = DATA; DATA = b1; rx1 = DATA; …; CTRL &= ~CS`.
-Since the write itself blocks, there is no busy flag to poll and no IRQ in
-this first version. Internally, an `IDLE → SHIFT → DONE → IDLE` state
-machine (see `rtl/spi_master.v`'s header comment) latches the outgoing byte
-exactly once per transfer and asserts `mem_ready` for exactly the one cycle
-`DONE` is reached, the same one-cycle-transfer reasoning `rtl/soc.v`'s
-`BUSFAULT` section relies on.
+Since the byte-path write itself blocks, there is no busy flag to poll for
+it and no IRQ anywhere in this block. Internally, an
+`IDLE → SHIFT → DONE → IDLE` state machine (see `rtl/spi_master.v`'s header
+comment) latches the outgoing byte exactly once per transfer and asserts
+`mem_ready` for exactly the one cycle `DONE` is reached, the same
+one-cycle-transfer reasoning `rtl/soc.v`'s `BUSFAULT` section relies on;
+FIFO- and `RXN`-sourced bytes skip `DONE` entirely and reload the shift
+register on the previous byte's last edge.
 
 Pins (Pmod JA bottom row, Digilent Pmod SPI / Type 2A order, all LVCMOS33):
 `spi_cs_n` → J1 (JA1), `spi_mosi` → L2 (JA2), `spi_miso` → J2 (JA3),
@@ -441,6 +478,28 @@ same way `fw/examples/st7789/` does; `SPI1` (Pmod JB) for the card,
 entirely owned by `sdspi_init()` inside `f_mount()` (see
 [`sdspi.h`/FatFs](#sd-card-pmod-jb-and-fatfs) above). This example never
 touches `SPI1` directly, only the FatFs API.
+
+### Two-core variant (`dualslide`)
+
+`fw/examples/dualslide/` is the same slideshow split across the two cores
+(`make isp APP=dualslide`; it prints to the UART like `slideshow`). Core 0
+owns the UART and the SD card (`SPI1`, FatFs: mount, root scan, chunked
+reads); core 1 owns the display (`JA.spi`, `JA.gpio`: `st7789_init()`, then
+`st7789_image_begin()`/`st7789_image_write()`), so reading the next chunk
+overlaps drawing the previous one. Both run one image, and
+`ipc_setup()` gives `DEV_SPI` and `DEV_JA_GPIO` to core 1 (everything else
+stays core 0's). The chunks travel through three 1 KB buffers in the mailbox
+RAM's application half (a multiple of the 512-byte FAT sector, so FatFs still
+issues two-sector multi-block reads; 8 KB chunks do not fit in 4 KB), handed
+over by two queues: `ds_free` (core 1 to core 0: empty buffer indices) and
+`ds_full` (core 0 to core 1: `{buffer, length, flags}` descriptors), plus a
+semaphore for "frame finished". A buffer belongs to exactly one core at a
+time and is never touched after it is handed over. Core 0 prints, per frame,
+the milliseconds the pipelined read-and-draw took, to compare with the
+single-core `slideshow`; core 1 reports problems through the log ring, which
+core 0 drains to the UART. In simulation (`make simdual`, `+MODE=4`) the
+`dualslide_synth` image replaces the SD card with a known byte pattern and
+the testbench checks the bytes on the display's SPI wires.
 
 ## UART
 

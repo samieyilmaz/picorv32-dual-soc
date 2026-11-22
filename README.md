@@ -121,11 +121,13 @@ sim/tb_gpio_in.v standalone gpio_in unit testbench (make simgpio)
 sim/tb_busfault.v standalone busfault unit testbench (make simbusfault)
 sim/tb_seg7.v    standalone seg7 unit testbench (make simseg7)
 sim/tb_spi_master.v  standalone spi_master unit testbench (make simspi)
+sim/tb_spi_stress.v  randomised stress of spi_master's RX burst path (make simspi)
 sim/tb_gpio_out.v  standalone gpio_out unit testbench (make simgpioout)
 sim/tb_i2c_master.v  standalone i2c_master unit testbench (make simi2c)
 sim/tb_ipc.v     IPC block + arb2 testbench, two bus-functional masters (make simipc)
-sim/tb_dual.v    both cores on the real SoC, four dualcore firmware images (make simdual)
+sim/tb_dual.v    both cores on the real SoC, six two-core firmware images (make simdual)
 sim/spiflash_rw.v  writable single-lane flash model (erase/program)
+sim/sdcard_model.v  behavioral SPI-mode SD card (reads), SPI1 of make simdual's mode 5
 sim/tb_isp.v     end-to-end UART programming testbench (make simisp)
 fw/sdk/core/core_picorv32.h
                  CPU layer: custom IRQ instructions, IRQ_EnableIRQ,
@@ -179,6 +181,9 @@ fw/examples/audio_dac/  SD-card-streamed audio to the MCP4725 DAC, I2C fast mode
 fw/examples/dualcore/   the two-core programs: the first two-core program, core1
                  stopped mid-transfer, peripheral ownership, and the mutex/
                  semaphore/queue/message-pool/log-ring test (make simdual)
+fw/examples/dualslide/  the slideshow on two cores: core 0 reads the SD card, core 1 draws,
+                 through shared buffers; also a synthetic-frame image for make simdual
+                 (make isp APP=dualslide)
 flow/vivado/           Vivado batch scripts: build, cfgmem, program
 flow/oss/              open-source bitstream flow (oss.mk, xc7compress.py)
 tools/isp.py           PC upload tool for the bootloader (make isp)

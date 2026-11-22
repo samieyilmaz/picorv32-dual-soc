@@ -18,11 +18,17 @@
 | `0x40021000` | 4 B | `SPI` `DIV` — clock divider |
 | `0x40021004` | 4 B | `SPI` `CTRL` — CPOL/CPHA/CS |
 | `0x40021008` | 4 B | `SPI` `DATA` — blocking full-duplex byte transfer (`rtl/spi_master.v`), Pmod JA |
-| `0x4002100C` | — | **Unmapped** — reserved for a future SPI `STATUS`/IRQ register, deliberately not decoded (see [SPI master](peripherals.md#spi-master-pmod-ja)) |
+| `0x4002100C` | 4 B | `SPI` `STATUS` — busy + FIFO counts, read-only |
+| `0x40021010` | 4 B | `SPI` `TXW` — queue 4 bytes into the TX FIFO (burst path) |
+| `0x40021014` | 4 B | `SPI` `RXN` — clock N bytes in, clears the RX FIFO first |
+| `0x40021018` | 4 B | `SPI` `RXW` — pop 4 bytes off the RX FIFO, blocking until 4 queued |
 | `0x40021400` | 4 B | `SPI1` `DIV` — clock divider |
 | `0x40021404` | 4 B | `SPI1` `CTRL` — CPOL/CPHA/CS |
 | `0x40021408` | 4 B | `SPI1` `DATA` — blocking full-duplex byte transfer, second `rtl/spi_master.v` instance, Pmod JB |
-| `0x4002140C` | — | **Unmapped** — reserved for a future `SPI1` `STATUS`/IRQ register, deliberately not decoded (see [SPI master #2](peripherals.md#spi-master-2-pmod-jb)) |
+| `0x4002140C` | 4 B | `SPI1` `STATUS` — same layout as `SPI` `STATUS` |
+| `0x40021410` | 4 B | `SPI1` `TXW` — queue 4 bytes into the TX FIFO |
+| `0x40021414` | 4 B | `SPI1` `RXN` — clock N bytes in, clears the RX FIFO first |
+| `0x40021418` | 4 B | `SPI1` `RXW` — pop 4 bytes off the RX FIFO, blocking until 4 queued |
 | `0x40021800` | 4 B | `JA_GPIO` `OUT` — display DC/RST GPIO, Pmod JA (`rtl/gpio_out.v`) |
 | `0x40022000` | 4 B | `I2C` `DIV` — clock divider |
 | `0x40022004` | 4 B | `I2C` `CTRL` — START/STOP/NACK/RXACK |

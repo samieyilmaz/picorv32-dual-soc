@@ -8,40 +8,86 @@
  * the onboard boot flash and its own XIP/bitbang modes -- this block talks
  * to whatever is plugged into the Pmod header.
  *
- * Interface mirrors rtl/vendor/simpleuart.v's reg_*_we/di/do style (three
- * independently-selected registers) rather than gpio_in.v's single sel+addr
- * style, because that is what lets the third register offset (+0xC) stay
- * genuinely undecoded in rtl/soc.v -- see the DATA register note below and
- * the UART_BASE+0x8 precedent in rtl/soc.v and docs/memory-map.md.
+ * Interface mirrors rtl/vendor/simpleuart.v's reg_*_we/di/do style
+ * (independently-selected registers) rather than gpio_in.v's single sel+addr
+ * style, because that is what lets each register offset stay a separate
+ * small decode in rtl/soc.v (see the UART_BASE+0x8 precedent there and in
+ * docs/memory-map.md).
  *
- * Registers (all three individually decoded 4 B windows in rtl/soc.v):
+ * Registers (each an individually decoded 4 B window in rtl/soc.v):
  *
- *   +0x0  DIV   RW  clock divider: SCK = clk / (2*(DIV+1)). DIV=0 -> clk/2
- *                   (25 MHz at the SoC's 50 MHz, the same rate spimemio
- *                   drives the boot flash at). Byte-strobed like
- *                   simpleuart's cfg_divider. Reset 0.
- *   +0x4  CTRL  RW  bit0 CPOL, bit1 CPHA (standard SPI mode 0-3), bit2 CS
- *                   (1 = assert chip select -- drives spi_cs_n low). Bits
- *                   31:3 reserved, read 0. Reset 0 (mode 0, CS deasserted).
- *                   An attached display's DC/RST control pins are NOT here
- *                   any more -- they are plain GPIO, unrelated to the SPI
- *                   protocol this block shifts, and live in rtl/gpio_out.v
- *                   instead (JA_GPIO in rtl/soc.v).
- *   +0x8  DATA  RW  write: shift wdata[7:0] out MSB-first while shifting a
- *                   byte in from spi_miso; the bus stalls (reg_data_wait,
- *                   wired to hold mem_ready low in rtl/soc.v) until the
- *                   8-bit transfer completes -- the same blocking contract
- *                   simpleuart's DATA register has for transmit. Read: the
- *                   last byte shifted in, combinational, no side effect,
- *                   no stall.
- *   +0xC  --    --  reserved for a future STATUS/IRQ register, deliberately
- *                   not decoded in rtl/soc.v -- an access there falls
- *                   through to unmapped_sel/BUSFAULT (IRQ 5) instead of
- *                   quietly reading zero, exactly like UART_BASE+0x8.
+ *   +0x0  DIV    RW  clock divider: SCK = clk / (2*(DIV+1)). DIV=0 -> clk/2
+ *                    (25 MHz at the SoC's 50 MHz, the same rate spimemio
+ *                    drives the boot flash at). Byte-strobed like
+ *                    simpleuart's cfg_divider. Reset 0.
+ *   +0x4  CTRL   RW  bit0 CPOL, bit1 CPHA (standard SPI mode 0-3), bit2 CS
+ *                    (1 = assert chip select -- drives spi_cs_n low). Bits
+ *                    31:3 reserved, read 0. Reset 0 (mode 0, CS deasserted).
+ *                    An attached display's DC/RST control pins are NOT here
+ *                    any more -- they are plain GPIO, unrelated to the SPI
+ *                    protocol this block shifts, and live in rtl/gpio_out.v
+ *                    instead (JA_GPIO in rtl/soc.v).
+ *   +0x8  DATA   RW  write: shift wdata[7:0] out MSB-first while shifting a
+ *                    byte in from spi_miso; the bus stalls (reg_data_wait,
+ *                    wired to hold mem_ready low in rtl/soc.v) until the
+ *                    8-bit transfer completes -- the same blocking contract
+ *                    simpleuart's DATA register has for transmit. Read: pops
+ *                    one byte from the RX FIFO when it has one, else returns
+ *                    the last byte shifted in (rx_sr), combinational, no
+ *                    stall -- the byte-path equivalent of one RXW word when
+ *                    the FIFO is empty, which is the only case the byte path
+ *                    ever hits (see "two paths" below).
+ *   +0xC  STATUS RO  bit0 busy (engine shifting, or TX FIFO nonempty, or an
+ *                    RXN count outstanding), bits[15:8] TX FIFO byte count,
+ *                    bits[23:16] RX FIFO byte count, the rest read 0. This
+ *                    is the slot the original design reserved -- it was
+ *                    deliberately undecoded (BUSFAULT) until this FIFO/burst
+ *                    revision filled it, exactly like UART_BASE+0x8 still is.
+ *   +0x10 TXW    W   write: push 4 bytes into the TX FIFO, wdata[7:0] first
+ *                    (memory order of a little-endian lw, so firmware copies
+ *                    a word straight out of a buffer). The bus stalls
+ *                    (reg_txw_wait) until all 4 bytes are queued. While the
+ *                    FIFO has room the store costs ~5 clocks total; only
+ *                    when the FIFO is full does it wait for the engine to
+ *                    drain -- the CPU runs ahead and the wire never gaps.
+ *   +0x14 RXN    W   write: clock wdata[15:0] more bytes in (MOSI held 0xFF
+ *                    -- an SD card's data-dummy, a display's don't-care),
+ *                    pushing each received byte onto the RX FIFO; clears the
+ *                    RX FIFO first, so a stale byte can never be read as
+ *                    payload. Returns immediately (no stall). The engine only
+ *                    starts a byte when the RX FIFO has room for its
+ *                    response, so a consumer that is slow (or stalled by a
+ *                    cache miss) parks the stream instead of losing bytes:
+ *                    the consumer's RXW reads pace the engine.
+ *   +0x18 RXW    R   read: pop 4 bytes off the RX FIFO, first byte in
+ *                    wdata[7:0] (memory order again). The bus stalls
+ *                    (reg_rxw_wait) until 4 bytes are queued -- normally one
+ *                    wait, since the engine fills a byte every 16 clocks and
+ *                    the CPU consumes a word in fewer. Reads must stay within
+ *                    the RXN count: past it the FIFO only ever empties, and
+ *                    an RXW against an empty, done engine would stall
+ *                    forever. A trailing 2-byte CRC is therefore consumed
+ *                    with two DATA reads, not one RXW.
  *
- * CS is a plain software-managed bit (the same manual idea spimemio's own
- * bitbang mode uses via SPICFG_CFG_CSB), so a multi-byte transfer is:
- * CTRL |= CS; DATA = b0; rx0 = DATA; DATA = b1; rx1 = DATA; ...; CTRL &= ~CS.
+ * ---------------- two paths, and the rule that keeps them apart ----------
+ *
+ * The byte path (DATA) and the burst path (TXW/RXN/RXW) are two sources for
+ * the same shift engine, and each received byte lands in exactly one place:
+ *
+ *   - a byte started by a DATA write sends its response to rx_sr only (the
+ *     DATA read then returns it, no FIFO involvement) -- command/token
+ *     traffic stays byte-for-byte identical to the pre-FIFO block;
+ *   - a byte started by the FIFO engine (TXW queued, or an RXN dummy)
+ *     sends its response to the RX FIFO.
+ *
+ * A per-byte "source" bit (cur_fifo) picked at start tracks which. The two
+ * must not be mixed inside one CS window: a DATA write issued while the
+ * FIFO path is streaming is not started by this hardware (the write's ack
+ * comes at the next byte boundary with the byte never sent) -- all firmware
+ * here keeps DATA writes to command windows and TXW/RXN to data windows.
+ * RXW/DATA reads likewise: a stream's bytes all come from the same RXN
+ * count, so RXW stays inside it and DATA only pops what the byte path (or a
+ * trailing RXN) produced.
  *
  * ---------------- transfer state machine ----------------
  * IDLE -> SHIFT -> DONE -> IDLE, exactly one cycle in DONE. This shape
@@ -63,6 +109,12 @@
  *     sees a stale reg_data_we against a fresh IDLE state from the same
  *     transaction -- no double-shift.
  *
+ * FIFO- and RXN-sourced bytes skip DONE entirely: on a byte's last edge the
+ * next byte (if one is queued) is loaded straight into tx_sr and the state
+ * stays SHIFT -- no IDLE, no DONE, so the wire runs one byte every 16 clocks
+ * with no gap at all. Only a CPU-sourced (DATA) byte pays the DONE cycle,
+ * because the DATA write's blocking contract above is defined on it.
+ *
  * ---------------- SPI mode ----------------
  * CPOL only sets the idle level of spi_sck and, through that, which
  * physical direction each toggle is; it does not change the sample/shift
@@ -78,9 +130,10 @@
  * already presents bit 7 before the first edge, required for CPHA=0, which
  * samples the far end on that very first edge) and shifts left one bit per
  * shift edge; rx_sr shifts in spi_miso on each sample edge. spi_mosi always
- * reflects tx_sr[7]; DATA reads back rx_sr, which holds the complete byte
- * from the last sample edge onward (edge 14 for CPHA=0, edge 15 for
- * CPHA=1) -- either way, already final by the time DONE is reached.
+ * reflects tx_sr[7]; the byte path's DATA read and the FIFO path's RX push
+ * both take rx_sr, which holds the complete byte from the last sample edge
+ * onward (edge 14 for CPHA=0, edge 15 for CPHA=1) -- either way, already
+ * final by the time DONE (or the push at the last edge) is reached.
  *
  * CPHA=1's first shift edge is edge 0 (is_shift_edge fires on even edges
  * when CPHA=1), but bit 7 was already placed by the preload above -- an
@@ -103,8 +156,24 @@ module spi_master (
 
     input  wire         reg_data_we,  /* DATA selected && is_write */
     input  wire [31:0]  reg_data_di,
+    input  wire         reg_data_re,  /* DATA selected && is_read; pops the RX FIFO */
     output wire [31:0]  reg_data_do,
     output wire         reg_data_wait,
+
+    output wire [31:0]  reg_stat_do,  /* STATUS, read-only */
+
+    input  wire [3:0]   reg_txw_we,   /* mem_wstrb when TXW is  selected+written, else 0 */
+    input  wire [31:0]  reg_txw_di,
+    output wire [31:0]  reg_txw_do,   /* reads 0; TXW is write-only */
+    output wire         reg_txw_wait,
+
+    input  wire [3:0]   reg_rxn_we,   /* mem_wstrb when RXN is  selected+written, else 0 */
+    input  wire [31:0]  reg_rxn_di,
+    output wire [31:0]  reg_rxn_do,   /* reads back the outstanding count */
+
+    input  wire         reg_rxw_re,   /* RXW selected && is_read */
+    output wire [31:0]  reg_rxw_do,
+    output wire         reg_rxw_wait,
 
     output wire        spi_sck,
     output wire        spi_mosi,
@@ -147,6 +216,89 @@ module spi_master (
     assign reg_ctrl_do = {29'b0, ctrl};
     assign spi_cs_n    = ~ctrl[CS_BIT];
 
+    /* ---------------- FIFOs ----------------
+     * Both are 32 x 8 LUT RAM (distributed), not BRAM: 32 bytes is 8 LUT6s
+     * per FIFO, nothing next to the ~70-cycle path this block is on, and
+     * the point of the FIFO is to let the CPU run ~2 bytes ahead of a wire
+ *     that takes 16 clocks per byte, not to buffer whole blocks -- the
+     * block lives in the DMA RAM / private RAM of the DMA design this
+     * feeds (docs/dual-core-plan.md). A deeper FIFO would change nothing:
+     * RXN-mode backpressure (the consumer's RXW reads pacing the engine)
+     * and TXW's blocking-on-full are both already correct at any depth.
+     *
+     * Pointers are 5-bit and wrap mod 32; count = tail - head (mod 32),
+     * empty when equal, full at 31 used. No nearly-full/nearly-empty
+     * gray-coded anything: single clock domain, both sides here.
+     */
+
+    localparam integer FIFO_BITS = 5;   /* 32 bytes */
+    localparam integer FIFO_DEPTH = (1 << FIFO_BITS);
+
+    reg [7:0] tx_mem [0:FIFO_DEPTH-1];
+    reg [FIFO_BITS-1:0] tx_head, tx_tail;
+    wire [7:0] tx_out = tx_mem[tx_head];
+
+    reg [7:0] rx_mem [0:FIFO_DEPTH-1];
+    reg [FIFO_BITS-1:0] rx_head, rx_tail;
+    wire [7:0] rx_out = rx_mem[rx_head];
+
+    /* Used-byte counters, not derived (tail-head) counts. A difference in
+     * mod-32 pointer arithmetic wraps back to a small number once the real
+     * count passes 32, and a push gate keyed on that wrapped value happily
+     * overwrites bytes the engine has not read yet -- observed in sim as a
+     * CPU that queues faster than the engine drains silently losing every
+     * byte past 32 (the wire stopped at exactly one FIFO worth of data)
+     * and substituting lapped bytes for queued ones. Explicit counters
+     * saturate at the real capacity, 0..32, and never wrap. Each counter
+     * has exactly one always block, which sees every push and pop of its
+     * FIFO, so there are no double drivers and no lost updates either. */
+    reg [5:0] tx_used;
+    reg [5:0] rx_used;
+
+    /* ---------------- TXW: queue 4 bytes, one per cycle ----------------
+     * txw_cnt counts the bytes already queued for the current reg_txw_we
+     * assertion (0..4). The bus transaction cannot complete (reg_txw_wait)
+     * until 4 are queued, and reg_txw_we is high for the whole stalled
+     * transaction -- so the "reset when we drops" below is what keeps a
+     * second TXW write (which always has a we-low gap, picorv32 deasserts
+     * mem_valid synchronously after its one fire) from re-queuing the same
+     * bytes: while we is high the counter only ever moves toward 4, and at
+     * 4 the transaction fires. Same one-fire shape as the DATA engine
+     * below, at register-write granularity. */
+    reg [2:0] txw_cnt;   /* bytes queued for the current write, 0..4 */
+
+    wire txw_push = reg_txw_we && (txw_cnt != 3'd4) && (tx_used != 6'd32);
+
+    wire [7:0] txw_byte = (txw_cnt == 3'd0) ? reg_txw_di[ 7: 0] :
+                          (txw_cnt == 3'd1) ? reg_txw_di[15: 8] :
+                          (txw_cnt == 3'd2) ? reg_txw_di[23:16] :
+                                              reg_txw_di[31:24];
+
+    assign reg_txw_wait = reg_txw_we && (txw_cnt != 3'd4);
+    assign reg_txw_do   = 32'b0;
+
+    /* ---------------- RXW: pop 4 bytes, one per cycle ----------------
+     * Same shape as TXW, mirrored for reads: rxw_cnt counts bytes popped
+     * (0..4), reg_rxw_wait holds until 4 are off the FIFO, and the strobe
+     * must drop between transactions for the counter to reset (a second
+     * RXW read always has one). The accumulator shifts each popped byte in
+     * at the TOP and moves the rest down (acc <= {rx_out, acc[31:8]}), so
+     * after 4 pops the first byte has travelled to wdata[7:0] -- memory
+     * order, matching TXW. (The opposite shift, acc <= {acc[23:0], rx_out},
+     * is big-endian: it put the first byte in [31:24], disagreeing with this
+     * comment and with the driver, which stores the low byte first -- every
+     * word of an SD block would have come back byte-swapped.) An RXW issued with
+     * fewer than 4 bytes queued simply waits for the engine to fill; an
+     * RXW issued past the RXN count waits forever, by design (see the
+     * register table above for why the 2-byte SD CRC goes through DATA). */
+    reg  [2:0]  rxw_cnt;
+    reg [31:0]  rxw_acc;
+
+    wire rxw_pop = reg_rxw_re && (rxw_cnt != 3'd4) && (rx_used != 6'd0);
+
+    assign reg_rxw_wait = reg_rxw_re && (rxw_cnt != 3'd4);
+    assign reg_rxw_do   = rxw_acc;
+
     /* ---------------- transfer state machine ---------------- */
 
     localparam [1:0] IDLE = 2'd0, SHIFT = 2'd1, DONE = 2'd2;
@@ -157,8 +309,53 @@ module spi_master (
     reg  [3:0]  edge_cnt;   /* 0..15: two edges per bit, 8 bits */
     reg  [31:0] half_cnt;
     reg         sck_r;
+    reg         cur_fifo;  /* this byte's response goes to the RX FIFO, not rx_sr */
 
-    wire start        = reg_data_we && (state == IDLE);
+    wire start_data = reg_data_we && (state == IDLE);
+    /* RXN backpressure. A byte's response is pushed into the RX FIFO at its
+     * last edge, and a push into a full FIFO is dropped -- so an RXN byte may
+     * only START when there will be room for its response, or the RXN count
+     * would run down while the bytes it was meant to deliver are thrown away
+     * and the consumer's RXW waits forever for bytes that no longer exist.
+     * That is exactly what happened on the board the first time: the CPU
+     * stalls now and then (a flash cache miss costs hundreds of clocks) while
+     * the engine clocks a byte every 16, so a 32-byte FIFO overflows within a
+     * 512-clock stall; an SD block read then hung at a different word on every
+     * run, with the engine idle, RXN at 0 and one byte left queued.
+     *
+     *   idle start:      nothing is in flight, the response lands at the end
+     *                    of this byte: room iff used < 32.
+     *   seamless reload: the byte finishing NOW pushes first (+1), so the next
+     *                    byte's push (>= 16 clocks later, pops can only help)
+     *                    has room iff used + 1 < 32, i.e. used <= 30.
+     *
+     * Only RXN bytes wait. TXW bytes also push a response, but a transmit
+     * burst has no consumer for it (the display never reads), so there the
+     * push is simply dropped on a full FIFO and the wire never stalls. A
+     * pending but blocked RXN also holds off the TX FIFO (start_fifo needs no
+     * RXN pending) rather than let a TXW byte slip between the stream's bytes
+     * -- the two paths are not mixed in one window anyway. */
+    wire rxn_pending  = (rxn_cnt != 0);
+    wire rx_room_idle = (rx_used != 6'd32);
+    wire rx_room_seam = (rx_used <= 6'd30);
+
+    wire start_rxn  = (state == IDLE) && !start_data && rxn_pending && rx_room_idle;
+    wire start_fifo = (state == IDLE) && !start_data && !rxn_pending && (tx_used != 0);
+    wire start_any  = start_data || start_rxn || start_fifo;
+
+    /* The two TX FIFO pop events, seen by the tx_used counter: the IDLE
+     * start above, and a seamless reload that pulls a FIFO byte (an RXN
+     * reload pulls a dummy, nothing off the FIFO). The seamless leg MUST
+     * carry tick: the seamless wire is true on every non-tick cycle once
+     * edge_cnt sits at 15 (last_edge only means "at the boundary tick"),
+     * and an ungated pop here would drain tx_used ~div times faster than
+     * the FSM actually pops -- the counter then hits 0 while bytes are
+     * still queued, next_fifo reads false, the chain stops after one
+     * byte, and the stuck FIFO + an early busy-clear cascade from there
+     * (observed at div=8 in sim; at div=0 the tick comes every cycle, so
+     * the ungated wire happened to be right). */
+    wire tx_pop = start_fifo || (tick && seamless && !next_rxn);
+
     assign reg_data_wait = reg_data_we && (state != DONE);
 
     wire tick             = (half_cnt == div);
@@ -176,6 +373,17 @@ module spi_master (
      * edge 0 there is a sample edge, never a shift edge. */
     wire suppress_first_shift = ctrl[CPHA_BIT] && (edge_cnt == 4'd0);
 
+    /* At the last edge of a FIFO-sourced byte, the next byte (if one is
+     * queued) loads straight into tx_sr and the state stays SHIFT: no DONE,
+     * no IDLE, so the wire runs 16 clocks per byte with no gap. A pending
+     * DATA write deliberately breaks the chain -- see "two paths" above.
+     * A CPU-sourced byte always pays DONE, because reg_data_wait's
+     * one-fire contract is defined on it. */
+    wire next_rxn  = rxn_pending;
+    wire next_fifo = (tx_used != 0);
+    wire seamless  = last_edge && cur_fifo && !reg_data_we &&
+                     ((next_rxn && rx_room_seam) || (!next_rxn && next_fifo));
+
     always @(posedge clk) begin
         if (!resetn) begin
             state    <= IDLE;
@@ -184,11 +392,23 @@ module spi_master (
             edge_cnt <= 4'd0;
             half_cnt <= 32'd0;
             sck_r    <= 1'b0;
+            cur_fifo <= 1'b0;
+            tx_head  <= {FIFO_BITS{1'b0}};
         end else begin
             case (state)
                 IDLE: begin
-                    if (start) begin
-                        tx_sr    <= reg_data_di[7:0];
+                    if (start_any) begin
+                        if (start_data) begin
+                            tx_sr    <= reg_data_di[7:0];
+                            cur_fifo <= 1'b0;
+                        end else if (start_rxn) begin
+                            tx_sr    <= 8'hFF;          /* SD/display receive dummy */
+                            cur_fifo <= 1'b1;
+                        end else begin
+                            tx_sr    <= tx_out;
+                            tx_head  <= tx_head + 1'b1; /* pop, byte above is read this cycle */
+                            cur_fifo <= 1'b1;
+                        end
                         sck_r    <= ctrl[CPOL_BIT];
                         edge_cnt <= 4'd0;
                         half_cnt <= 32'd0;
@@ -205,8 +425,31 @@ module spi_master (
                             tx_sr <= {tx_sr[6:0], 1'b0};
                         if (is_sample_edge) rx_sr <= {rx_sr[6:0], spi_miso};
 
-                        if (last_edge) state    <= DONE;
-                        else           edge_cnt <= edge_cnt + 1'b1;
+                        if (last_edge) begin
+                            /* (A full FIFO-sourced byte's response is pushed
+                             * to the RX FIFO by the rx block below, which
+                             * sees this same cycle's last_edge/cur_fifo and
+                             * corrects rx_sr for a CPHA=1 card's sample at
+                             * this very edge.) */
+
+                            if (seamless) begin
+                                if (next_rxn) begin
+                                    tx_sr    <= 8'hFF;
+                                end else begin
+                                    tx_sr    <= tx_out;
+                                    tx_head  <= tx_head + 1'b1;
+                                end
+                                cur_fifo <= 1'b1;
+                                sck_r    <= ctrl[CPOL_BIT];
+                                edge_cnt <= 4'd0;
+                                half_cnt <= 32'd0;
+                                /* state stays SHIFT */
+                            end else begin
+                                state <= DONE;
+                            end
+                        end else begin
+                            edge_cnt <= edge_cnt + 1'b1;
+                        end
                     end else begin
                         half_cnt <= half_cnt + 1'b1;
                     end
@@ -221,8 +464,147 @@ module spi_master (
         end
     end
 
+    /* ---------------- STATUS ----------------
+     * busy covers everything that could still put a byte on the wire or
+     * take one off it: the engine mid-shift, TX FIFO undrained, RXN
+     * outstanding. A driver uses it to decide "may I now change CS / start
+     * the next window", never to pace a burst (RXW's own blocking paces
+     * that). */
+    wire busy = (state != IDLE) || (rxn_cnt != 0) || (tx_used != 0);
+
+    /* [0] busy; [12:7] TX FIFO used bytes; [21:16] RX FIFO used bytes; the
+     * rest read 0. The counts are 6-bit (0..32 of a 32-deep FIFO), placed
+     * so the firmware's (STAT >> 16) & 0xFF read of the RX count still
+     * works. */
+    assign reg_stat_do = {10'b0, rx_used, 3'b0, tx_used, 6'b0, busy};
+
+    /* ---------------- register writes/reads not owned by the FSM ---------------- */
+
+    /* TXW queueing. tx_used only grows while this runs (the engine pops at
+     * most one byte per 16 clocks), so a start with >=4 free never stalls
+     * mid-word, and one with less just waits for room -- the CPU's store
+     * completes either way, 4 bytes queued. The stall holds even at a full
+     * FIFO (push paused, engine pops, push resumes), which is what keeps
+     * the 4 bytes of one word from interleaving with another write's. */
+    always @(posedge clk) begin
+        if (!resetn) begin
+            txw_cnt <= 3'd0;
+            tx_tail <= {FIFO_BITS{1'b0}};
+        end else begin
+            if (!reg_txw_we)         txw_cnt <= 3'd0;
+            else if (txw_push) begin
+                tx_mem[tx_tail] <= txw_byte;
+                tx_tail <= tx_tail + 1'b1;
+                txw_cnt <= txw_cnt + 3'd1;
+            end
+        end
+    end
+
+    /* The TX FIFO's used-byte counter: one block, sees every push (txw
+     * above) and every pop (the FSM's start_fifo and seamless reload).
+     * Push and pop in the same cycle cancel, so the net is exact. */
+    always @(posedge clk) begin
+        if (!resetn)
+            tx_used <= 6'd0;
+        else
+            tx_used <= tx_used + {5'b0, txw_push} - {5'b0, tx_pop};
+    end
+
+    /* RXN: latch a new count, and take the RX FIFO clear with it in the one
+     * block below, so no byte from before this RXN can ever be read as this
+     * stream's payload. Firmware only writes RXN with the engine idle
+     * (between the token poll and the first RXW of a block), so the clear
+     * cannot race a staged RXW or an in-flight pop. */
+
+    reg [15:0] rxn_cnt;
+
+    assign reg_rxn_do = {16'b0, rxn_cnt};
+
+    /* DATA read: pop one byte when the FIFO has one (the read strobe is
+     * high for exactly the one cycle the transaction fires -- s_ready for
+     * a DATA read is constant 1, so picorv32 completes it on the first
+     * cycle and drops mem_valid synchronously); when the FIFO is empty,
+     * fall back to rx_sr with no side effect, which is every legacy byte
+     * path's case: its bytes never enter the FIFO (cur_fifo=0), so the
+     * response to a DATA write is always read back through rx_sr. */
+    /* Everything that moves the RX FIFO lives in this one block -- the
+     * engine's push (a full FIFO-sourced byte), the RXN clear, the RXW
+     * staging pop and the byte path's DATA-read pop -- so no pointer or
+     * the used counter ever has two drivers, and same-cycle combinations
+     * are settled arithmetically: both pops add their own bit to head and
+     * subtract their own bit from used, which is the correct outcome even
+     * in the driver-forbidden mixed case. */
+    wire rxn_we      = reg_rxn_we[0];
+    wire data_rd_pop = reg_data_re && (rx_used != 6'd0);
+    wire rx_push_now = (state == SHIFT) && tick && last_edge && cur_fifo &&
+                       (rx_used != 6'd32);
+
+    always @(posedge clk) begin
+        if (!resetn) begin
+            rx_head <= {FIFO_BITS{1'b0}};
+            rx_tail <= {FIFO_BITS{1'b0}};
+            rx_used <= 6'd0;
+        end else if (rxn_we) begin
+            /* clear: nothing queued; firmware only writes RXN with the
+             * engine idle, so no push is in flight to race this (see
+             * rtl/spi_master.v's register table). */
+            rx_head <= rx_tail;
+            rx_used <= 6'd0;
+        end else begin
+            if (rx_push_now) begin
+                /* rx_sr is final by now: at edge 15 a CPHA=1 card samples
+                 * it right here, so the push takes this cycle's own sample
+                 * into account rather than the one-cycle-old rx_sr a plain
+                 * reference would read. */
+                rx_mem[rx_tail] <= is_sample_edge ? {rx_sr[6:0], spi_miso} : rx_sr;
+                rx_tail <= rx_tail + 1'b1;
+            end
+            rx_head <= rx_head + (rxw_pop ? 1'b1 : 1'b0) + (data_rd_pop ? 1'b1 : 1'b0);
+            rx_used <= rx_used + {5'b0, rx_push_now}
+                               - {5'b0, rxw_pop}
+                               - {5'b0, data_rd_pop};
+        end
+    end
+
+    /* rxw staging and rxn's whole state (latch and drain). rxn_cnt has one
+     * block because the engine's RXN dummy bytes decrement it too (at an
+     * IDLE start and a seamless reload): a second always block for the
+     * RXN write would make it a multiply-driven net, which yosys rejects
+     * outright ("net is multiply driven") and any tolerant tool would
+     * resolve arbitrarily. A write overlapping a drain is the
+     * driver-forbidden mixed case and the write wins here (firmware only
+     * writes RXN with the engine idle anyway). */
+    wire rxn_drain = start_rxn || (tick && seamless && next_rxn);
+
+    always @(posedge clk) begin
+        if (!resetn) begin
+            rxn_cnt <= 16'd0;
+        end else if (rxn_we) begin
+            rxn_cnt <= reg_rxn_di[15:0];
+        end else if (rxn_drain) begin
+            rxn_cnt <= rxn_cnt - 16'd1;
+        end
+    end
+
+    always @(posedge clk) begin
+        if (!resetn) begin
+            rxw_cnt <= 3'd0;
+            rxw_acc <= 32'b0;
+        end else begin
+            if (!reg_rxw_re) begin
+                rxw_cnt <= 3'd0;
+            end else if (rxw_pop) begin
+                rxw_acc <= {rx_out, rxw_acc[31:8]};
+                rxw_cnt <= rxw_cnt + 3'd1;
+            end
+        end
+    end
+
+    assign reg_data_do = (rx_used != 6'd0) ? {24'b0, rx_out} : {24'b0, rx_sr};
+
+    /* ---------------- pins ---------------- */
+
     assign spi_sck  = (state == SHIFT) ? sck_r : ctrl[CPOL_BIT];
     assign spi_mosi = (state == SHIFT || state == DONE) ? tx_sr[7] : 1'b0;
-    assign reg_data_do = {24'b0, rx_sr};
 
 endmodule

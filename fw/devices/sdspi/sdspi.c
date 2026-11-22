@@ -38,6 +38,16 @@
 
 static int s_block_addressed;  /* 1 = SDHC/SDXC: lba is already the block number. 0 = SDSC: lba*512 is a byte address. */
 
+/* Sequential-read stream state -- see stream_close() and
+ * sdspi_read_blocks() below. While s_stream_open is 1 the card is still
+ * inside a CMD18 transfer, CS is still asserted, and the next block it
+ * will send is s_stream_next. Every public entry point that talks to the
+ * card but is not itself a continuation of that stream must call
+ * stream_close() first, or its command would be sent into a card that is
+ * still in the middle of a read. */
+static int      s_stream_open;
+static uint32_t s_stream_next;
+
 static uint8_t xchg(uint8_t b)
 {
     return spi_transfer(SPI1, b);
@@ -135,8 +145,98 @@ static uint32_t block_arg(uint32_t lba)
     return s_block_addressed ? lba : (lba * 512u);
 }
 
+/* Ends an open CMD18 transfer: CMD12 (STOP_TRANSMISSION), the busy wait
+ * that follows its R1b, CS release and a trailing clock byte. A no-op
+ * when no stream is open. Returns SDSPI_ERR_IO if the card gave no R1 for
+ * CMD12, which the callers inside this file ignore (best effort: there is
+ * nothing more to try, and the next command's own checks will report a
+ * card that is really gone).
+ *
+ * This is deliberately the very sequence sdspi_read_blocks() used to run
+ * at the end of every call, byte for byte: it is only ever reached with
+ * the last block's CRC just read and nothing clocked since, which is
+ * exactly the card state the old code ended in, so a card that handled
+ * the old sequence handles this one -- what changed is only how long the
+ * clock may sit stopped before it runs. It goes through the same
+ * send_cmd() R1-poll path as every other command: the spec's stuff byte
+ * ahead of CMD12's real R1 reads back as 0xFF, which that poll's bit-7
+ * check already treats as "not yet" rather than mistaking it for the
+ * response. send_cmd()'s own CS toggle is part of that unchanged
+ * sequence. */
+static sdspi_status_t stream_close(void)
+{
+    if (!s_stream_open)
+        return SDSPI_OK;
+    s_stream_open = 0;
+
+    uint8_t r1 = send_cmd(K_CMD12, 0, 0x01u);
+    wait_ready(1000u);
+
+    spi_cs_deselect(SPI1);
+    xchg(0xFFu);
+    return (r1 & 0x80u) ? SDSPI_ERR_IO : SDSPI_OK;
+}
+
+/* Shifts one 512-byte data block into dst, then consumes its trailing
+ * 2-byte CRC, on the burst path (rtl/spi_master.v's RXN/RXW): one
+ * spi_read_start() clocks the whole block in (MOSI held 0xFF, the card's
+ * data dummy) while the CPU pops it 4 bytes per spi_read_word() -- the
+ * wire's 16-clock byte floor with the CPU's ~15-clock word loop hidden
+ * underneath it, where the old xchg() loop made every loop instruction
+ * ADD to the shift time instead. The RXW loads' blocking is the pacing:
+ * when the FIFO is empty the bus stalls until the engine has produced.
+ *
+ * The CRC is NOT another spi_read_word(): the block is 514 bytes, so a
+ * fourth word would block forever against an engine that stops at 514
+ * (pops must stay within the RXN count, see spi.h). The CRC goes through
+ * an RXN of its own, then spi_rx_wait() (the bytes are still being
+ * clocked when the CPU arrives) and two DATA pops, which on the burst
+ * path drain the same RX FIFO one byte at a time. */
+static void read_block_data(uint8_t *dst)
+{
+    spi_read_start(SPI1, 512u);
+    for (int i = 0; i < 512; i += 4) {
+        uint32_t w = spi_read_word(SPI1);
+        dst[i]     = (uint8_t)w;
+        dst[i + 1] = (uint8_t)(w >>  8);
+        dst[i + 2] = (uint8_t)(w >> 16);
+        dst[i + 3] = (uint8_t)(w >> 24);
+    }
+    spi_read_start(SPI1, 2u);              /* trailing CRC, unused -- see sdspi.h */
+    spi_rx_wait(SPI1, 2u);
+    (void)spi_read_byte(SPI1);
+    (void)spi_read_byte(SPI1);
+}
+
+/* Reads count more blocks from the open stream into buf and advances
+ * s_stream_next. Requires s_stream_open. On a missing data token the
+ * stream is closed (best-effort CMD12, same as a normal end) and
+ * SDSPI_ERR_IO is returned with s_stream_open left 0: after an error the
+ * card's position is not trustworthy, so the next read starts a fresh
+ * CMD18 rather than assuming a continuation. */
+static sdspi_status_t stream_read(uint8_t *buf, uint32_t count)
+{
+    for (uint32_t i = 0; i < count; i++) {
+        uint8_t token = wait_token(200u);
+        if (token != K_TOKEN_DATA_START) {
+            (void)stream_close();
+            return SDSPI_ERR_IO;
+        }
+        read_block_data(buf + i * 512u);
+    }
+    s_stream_next += count;
+    return SDSPI_OK;
+}
+
+sdspi_status_t sdspi_stream_end(void)
+{
+    return stream_close();
+}
+
 sdspi_status_t sdspi_init(uint32_t fast_div)
 {
+    /* A re-init must not start with a read still open on the card. */
+    (void)stream_close();
     s_block_addressed = 0;
 
     spi_init(SPI1, K_INIT_DIV, SPI_MODE0);
@@ -215,8 +315,18 @@ sdspi_status_t sdspi_init(uint32_t fast_div)
     return SDSPI_OK;
 }
 
+/* A single block that happens to be the next one of an open stream is
+ * read from the stream (no command at all); anything else ends the stream
+ * first and does a plain CMD17. FatFs interleaves single-sector FAT and
+ * directory reads between data runs: that costs one stream break, and the
+ * next data read simply reopens it. */
 sdspi_status_t sdspi_read_block(uint32_t lba, uint8_t *buf)
 {
+    if (s_stream_open && lba == s_stream_next)
+        return stream_read(buf, 1u);
+
+    (void)stream_close();
+
     if (send_cmd(K_CMD17, block_arg(lba), 0x01u) != 0x00u) {
         spi_cs_deselect(SPI1);
         return SDSPI_ERR_IO;
@@ -228,62 +338,68 @@ sdspi_status_t sdspi_read_block(uint32_t lba, uint8_t *buf)
         return SDSPI_ERR_IO;
     }
 
-    for (int i = 0; i < 512; i++)
-        buf[i] = xchg(0xFFu);
-    xchg(0xFFu); xchg(0xFFu);  /* trailing CRC, unused -- see sdspi.h */
+    read_block_data(buf);
 
     spi_cs_deselect(SPI1);
     xchg(0xFFu);
     return SDSPI_OK;
 }
 
-/* CMD18 (READ_MULTIPLE_BLOCK) streams count consecutive sectors under one
- * command instead of paying sdspi_read_block()'s per-sector CMD17 framing
- * (6-byte command + R1 poll) count times -- each sector still carries its
- * own K_TOKEN_DATA_START/CRC (that part is inherent to the block-transfer
- * protocol, not avoidable here), but the command overhead amortizes over
- * the whole run instead of repeating every 512 bytes. Falls back to
- * sdspi_read_block() for count<=1, where CMD18+CMD12 would just be CMD17
- * with extra steps. */
+/* CMD18 (READ_MULTIPLE_BLOCK) streams consecutive sectors under one
+ * command instead of paying a per-sector CMD17 (6-byte command + R1
+ * poll); each sector still carries its own K_TOKEN_DATA_START/CRC (that
+ * is inherent to the block-transfer protocol). count <= 1 falls back to
+ * sdspi_read_block(), where CMD18+CMD12 would just be CMD17 with extra
+ * steps.
+ *
+ * The stream is left OPEN when the call returns: no CMD12, CS still
+ * asserted, no clock running. The caller (FatFs, via disk_read(), 1 KB
+ * at a time for a file read) usually asks for the very next sectors right
+ * away, and restarting the card each time -- a fresh CMD18 at an
+ * arbitrary address costs the card a start-up latency of its own, plus
+ * the command, response and CMD12 busy-wait traffic -- was about 0.3 ms
+ * per call, ~34 ms of a 129 ms frame. So a request that starts exactly at
+ * s_stream_next just continues: wait for the next data token and shift
+ * the blocks out, no command. Anything else closes the stream first
+ * (stream_close()) and starts a new CMD18.
+ *
+ * CS stays low and the clock simply stops between calls: in SPI mode the
+ * card shifts out only while it is clocked and has no timeout on the
+ * host, so a stopped clock just pauses the transfer where it is. What it
+ * must NOT see is another command other than CMD12 while a read is open,
+ * hence every other public entry point closes the stream first. The
+ * price is that a caller which stops reading for a while must call
+ * sdspi_stream_end(), or the card stays selected with a read open (see
+ * sdspi.h).
+ *
+ * Errors: if the CMD18 is rejected nothing is open, CS is released and
+ * SDSPI_ERR_IO is returned as before. If a data token never arrives, in a
+ * continuation or a fresh read, the stream is closed with a best-effort
+ * CMD12 and left closed, and SDSPI_ERR_IO is returned as before: the
+ * next call starts from a clean CMD18. */
 sdspi_status_t sdspi_read_blocks(uint32_t lba, uint8_t *buf, uint32_t count)
 {
     if (count <= 1u)
         return (count == 0u) ? SDSPI_OK : sdspi_read_block(lba, buf);
 
-    if (send_cmd(K_CMD18, block_arg(lba), 0x01u) != 0x00u) {
-        spi_cs_deselect(SPI1);
-        return SDSPI_ERR_IO;
-    }
+    if (!(s_stream_open && lba == s_stream_next)) {
+        (void)stream_close();
 
-    sdspi_status_t status = SDSPI_OK;
-    for (uint32_t i = 0; i < count; i++) {
-        uint8_t token = wait_token(200u);
-        if (token != K_TOKEN_DATA_START) {
-            status = SDSPI_ERR_IO;
-            break;
+        if (send_cmd(K_CMD18, block_arg(lba), 0x01u) != 0x00u) {
+            spi_cs_deselect(SPI1);
+            return SDSPI_ERR_IO;
         }
-        uint8_t *dst = buf + i * 512u;
-        for (int j = 0; j < 512; j++)
-            dst[j] = xchg(0xFFu);
-        xchg(0xFFu); xchg(0xFFu);  /* trailing CRC, unused -- see sdspi.h */
+        s_stream_open = 1;
+        s_stream_next = lba;
     }
 
-    /* CMD12 (STOP_TRANSMISSION) even after a mid-stream error, so the card
-     * leaves streaming mode and the next command isn't silently ignored.
-     * Goes through the same send_cmd() R1-poll path as every other
-     * command: the spec's stuff byte ahead of CMD12's real R1 reads back
-     * as 0xFF, which that poll's bit-7 check already treats as "not yet"
-     * rather than mistaking it for the response. */
-    send_cmd(K_CMD12, 0, 0x01u);
-    wait_ready(1000u);
-
-    spi_cs_deselect(SPI1);
-    xchg(0xFFu);
-    return status;
+    return stream_read(buf, count);
 }
 
 sdspi_status_t sdspi_write_block(uint32_t lba, const uint8_t *buf)
 {
+    (void)stream_close();
+
     if (send_cmd(K_CMD24, block_arg(lba), 0x01u) != 0x00u) {
         spi_cs_deselect(SPI1);
         return SDSPI_ERR_IO;

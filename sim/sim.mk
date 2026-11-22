@@ -49,6 +49,9 @@ SEG7SRC := $(ROOT)/rtl/seg7.v $(ROOT)/sim/tb_seg7.v
 # build.
 SPISRC := $(ROOT)/rtl/spi_master.v $(ROOT)/sim/tb_spi_master.v
 
+# Randomised stress for the same block's RX burst path (see its header).
+SPISTRESSSRC := $(ROOT)/rtl/spi_master.v $(ROOT)/sim/tb_spi_stress.v
+
 # Standalone testbench for the GPIO output block alone (JA_GPIO/JB_GPIO) --
 # no soc.v, no firmware build.
 GPIOOUTSRC := $(ROOT)/rtl/gpio_out.v $(ROOT)/sim/tb_gpio_out.v
@@ -65,7 +68,7 @@ IPCSRC := $(ROOT)/rtl/arb2.v $(ROOT)/rtl/ipc.v $(ROOT)/rtl/gpio_out.v $(ROOT)/si
 
 # Two-core test on the real SoC (the dualcore example images, see
 # sim/tb_dual.v): the same RTL as simisp plus the flash model.
-DUALSRC := $(RTL) $(ROOT)/sim/spiflash_rw.v $(ROOT)/sim/tb_dual.v
+DUALSRC := $(RTL) $(ROOT)/sim/spiflash_rw.v $(ROOT)/sim/sdcard_model.v $(ROOT)/sim/tb_dual.v
 
 # One iverilog compile + vvp run per testbench. $(1) = top module, $(2) = source
 # list, $(3) = extra iverilog flags. IVFLAGS (Makefile) picks the language level; the testbenches use
@@ -103,11 +106,14 @@ simisp:
 
 # Two-core test: boots the real SoC straight into the app (the app image goes
 # into the flash model, the first ROM words jump to it -- sim/tb_dual.v says
-# why) and runs four images on one Verilator build: dualcore (core 1 writes
+# why) and runs six images on one Verilator build: dualcore (core 1 writes
 # the mailbox RAM and sends a FIFO word, and uses the peripheral it was given),
 # dualcore_stop (core 1 stopped in the middle of an SPI byte), dualcore_own
 # (peripheral ownership, interrupt routing, the GPIO aliases) and
-# dualcore_sync (the upper API layer; the 20000 mutex counter). The test needs
+# dualcore_sync (the upper API layer; the 20000 mutex counter) and
+# dualslide_synth (the two-core slideshow with a synthetic frame stream: the
+# bytes core 1 shifts out of the display SPI are checked) and dualcore_sd (the
+# real SD driver against a modelled card, through the SPI burst path). The test needs
 # variable addresses of the dualcore and dualcore_sync images, which it reads
 # from the link map: symaddr gives the hex address of a symbol without the 0x.
 symaddr = $$(awk '$$2 == "$(2)" && $$1 ~ /^0x/ { sub(/^0x/, "", $$1); print $$1; exit }' $(FWOUT)/$(1).map)
@@ -119,6 +125,8 @@ simdual:
 	$(FW_BUILD) dualcore_stop_image
 	$(FW_BUILD) dualcore_own_image
 	$(FW_BUILD) dualcore_sync_image
+	$(FW_BUILD) dualcore_sd_image
+	$(FW_BUILD) dualslide_synth_image
 	@mkdir -p $(SIMDIR)
 	$(VERILATOR) --binary --timing -Wno-fatal -Wno-lint -Wno-style \
 	    --top-module tb_dual -GBOOTROM_INIT=\"$(FWOUT)/bootloader.hex\" \
@@ -131,6 +139,8 @@ simdual:
 	cd $(SIMDIR) && ./tb_dual_vl/tb_dual +MODE=2 +APP=$(FWOUT)/dualcore_own.hex
 	cd $(SIMDIR) && ./tb_dual_vl/tb_dual +MODE=3 +APP=$(FWOUT)/dualcore_sync.hex \
 	    +CNT=$(call symaddr,dualcore_sync,dc_counter)
+	cd $(SIMDIR) && ./tb_dual_vl/tb_dual +MODE=4 +APP=$(FWOUT)/dualslide_synth.hex
+	cd $(SIMDIR) && ./tb_dual_vl/tb_dual +MODE=5 +APP=$(FWOUT)/dualcore_sd.hex
 
 simcache:
 	$(call run_sim,tb_flash_cache,$(CACHESRC),)
@@ -149,6 +159,7 @@ simseg7:
 
 simspi:
 	$(call run_sim,tb_spi_master,$(SPISRC),)
+	$(call run_sim,tb_spi_stress,$(SPISTRESSSRC),)
 
 simgpioout:
 	$(call run_sim,tb_gpio_out,$(GPIOOUTSRC),)
@@ -159,4 +170,17 @@ simi2c:
 simipc:
 	$(call run_sim,tb_ipc,$(IPCSRC),)
 
-.PHONY: simisp simdual simcache simarb simgpio simbusfault simseg7 simspi simgpioout simi2c simipc
+# Host-side test of the REAL fw/devices/sdspi/sdspi.c (no RISC-V toolchain,
+# no Verilator): the driver is compiled unmodified with the host gcc against
+# the mock headers in sim/host/, which shadow the SDK headers and wire SPI1
+# to a software SD card in SPI mode (sim/sdspi_host_test.c). It checks the
+# sequential-read stream -- the open CMD18 -- against a card that enforces
+# the host-side rules, because the RTL simulation has no SD model.
+simsd:
+	mkdir -p $(SIMDIR)
+	gcc -std=c11 -Wall -Wextra -Werror -O1 -I$(ROOT)/sim/host \
+	    -I$(ROOT)/fw/devices/sdspi -o $(SIMDIR)/sdspi_host_test \
+	    $(ROOT)/sim/sdspi_host_test.c $(ROOT)/fw/devices/sdspi/sdspi.c
+	$(SIMDIR)/sdspi_host_test
+
+.PHONY: simisp simdual simcache simarb simgpio simbusfault simseg7 simspi simgpioout simi2c simipc simsd

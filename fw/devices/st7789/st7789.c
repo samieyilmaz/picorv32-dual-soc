@@ -112,13 +112,66 @@ static void st7789_send_data_byte(uint8_t data)
     spi_cs_deselect(JA.spi);
 }
 
+/* The hot loop of every frame (115,200 bytes of an image). It runs on the
+ * burst path (rtl/spi_master.v's TXW/RXN/RXW FIFOs), not the byte path:
+ * a DATA store blocks the core for the whole 8-bit shift, so the wire
+ * gapped for as long as the CPU took to come back with the next byte
+ * (~18 clocks/byte after the byte-loop cleanup); with spi_write_word()
+ * the CPU queues 4 bytes in one store and runs ahead, the FIFO keeps the
+ * engine fed, and the wire runs its floor of 16 clocks/byte with no gap.
+ *
+ * The loop has to keep up with the wire, which takes 64 clocks per word, and
+ * the way the word is made decides that. Built from four byte loads, three
+ * shifts and three ORs it costs roughly 80-90 clocks (the core has no barrel
+ * shifter, so the shift by 24 alone is ~14), the CPU then falls behind the
+ * wire, and the display side of a frame measured 45.3 ms against the wire's
+ * 36.9. For a word-aligned buffer -- every image buffer here is -- the word is
+ * simply loaded: a RISC-V little-endian lw puts the byte at the lowest address
+ * in [7:0], which is the order TXW sends first, so the value is identical to
+ * what the byte loop builds, at ~25 clocks. A pointer that is not word-aligned
+ * (a stack array, an odd offset) still takes the byte loop, which loads
+ * nothing wider than a byte.
+ *
+ * Ordering rules of the burst path (see spi.h): CS must not drop while
+ * bytes are still queued -- a deselect is only safe after SPI_STAT_BUSY
+ * clears -- and the byte path must not queue behind a live burst stream,
+ * so the short tail (len not a multiple of 4; real image writes are
+ * always multiples) waits the engine out before its DATA writes. */
+typedef uint32_t __attribute__((may_alias)) st7789_word_t;
+
 static void st7789_send_data(const uint8_t *data, uint32_t len)
 {
+    SPI_TypeDef *spi = JA.spi;
+    const uint8_t *end4 = data + (len & ~3u);
+    const uint8_t *end  = data + len;
+
     gpio_pin_set(K_DC);
-    spi_cs_select(JA.spi);
-    for (uint32_t i = 0; i < len; i++)
-        spi_transfer(JA.spi, data[i]);
-    spi_cs_deselect(JA.spi);
+    spi_cs_select(spi);
+    if (((uintptr_t)data & 3u) == 0u) {
+        const st7789_word_t *w    = (const st7789_word_t *)data;
+        const st7789_word_t *wend = (const st7789_word_t *)end4;
+        while (w != wend)
+            spi_write_word(spi, *w++);
+        data = end4;
+    } else {
+        while (data != end4) {
+            uint32_t w = (uint32_t)data[0]        |
+                         ((uint32_t)data[1] << 8) |
+                         ((uint32_t)data[2] << 16)|
+                         ((uint32_t)data[3] << 24);
+            spi_write_word(spi, w);
+            data += 4;
+        }
+    }
+    if (data != end) {
+        while (spi_status(spi) & SPI_STAT_BUSY)
+            ;
+        while (data != end)
+            spi_write(spi, *data++);
+    }
+    while (spi_status(spi) & SPI_STAT_BUSY)
+        ;
+    spi_cs_deselect(spi);
 }
 
 static void st7789_set_address_window(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1)

@@ -579,6 +579,15 @@ static inline void ipc_sleep_until(deadline_t d)
     uint32_t left = deadline_left(d);
     if (!left)
         return;
+    /* The doorbell can only wake this core if its own mask lets the reserved
+     * bit through: DB_IE is per core and 0 after reset, and IRQ 7 is
+     * |(DB_PEND & DB_IE), so without this line the other core's ring never
+     * reaches waitirq and every sleep lasts until its timeout alarm (the
+     * waits still return the right answer, only a whole timeout late -- which
+     * is why nothing but a test with an upper bound on the wait can see it).
+     * Idempotent, and the read-modify-write cannot race the other core: it
+     * writes only ITS OWN DB_IE. */
+    IPC->DB_IE |= IPC_EV_SYNC;
     uint32_t tm = IRQ_GetEnableIRQ(Timer_IRQn);
     if (tm)
         IRQ_DisableIRQ(Timer_IRQn);      /* the alarm must not dispatch theirs */

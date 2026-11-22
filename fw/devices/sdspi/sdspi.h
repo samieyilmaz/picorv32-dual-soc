@@ -61,4 +61,17 @@ sdspi_status_t sdspi_write_block(uint32_t lba, const uint8_t *buf);
  * sdspi_read_block(). */
 sdspi_status_t sdspi_read_blocks(uint32_t lba, uint8_t *buf, uint32_t count);
 
+/* Closes the sequential-read stream that sdspi_read_blocks() leaves open
+ * between calls (CMD12, busy wait, CS release); a no-op when none is
+ * open. Reads that continue exactly where the last one ended reuse the
+ * open CMD18 transfer instead of restarting the card, so the card is left
+ * SELECTED with a read in progress and the SPI clock stopped. Every other
+ * call in this file closes the stream itself before talking to the card,
+ * but a caller that stops reading for a while (end of a file, a pause, a
+ * long wait before the next read) MUST call this first, or the card stays
+ * selected with a read open for the whole pause. Returns SDSPI_ERR_IO if
+ * the card did not answer CMD12; the stream is closed from the driver's
+ * point of view either way. */
+sdspi_status_t sdspi_stream_end(void);
+
 #endif /* SDSPI_H */

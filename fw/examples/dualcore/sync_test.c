@@ -8,6 +8,10 @@
  * What it covers, in order (core 0 drives, core 1 answers; dc_go is the
  * command, dc_step the progress, both in the mailbox RAM):
  *
+ *   A0. the doorbell wake, on the program's FIRST sleeping wait: core 1 holds
+ *      the mutex for HOLD_MS, core 0 waits for it with a timeout far longer
+ *      than that and must be woken about when core 1 unlocks, not by the
+ *      timeout. (Later waits cannot tell: see ipc_sleep_until().)
  *   A. the counter. Both cores lock one mutex 10000 times each from their
  *      main loops and increment one shared counter under it. Exactly 20000
  *      is the check: the increment is a read-modify-write, so any run where
@@ -353,6 +357,29 @@ int main(void)
      * and everything it talks through is the IPC block and the mailbox. */
     if (ipc_setup(0, 0, core1_main) != IPC_OK)
         fail(1);
+
+    /* A0. the doorbell wake, on the first sleeping wait of the run. Core 1 takes
+     * the mutex and holds it for HOLD_MS; core 0 waits for it with a timeout far
+     * longer than that. What ends the wait is core 1's unlock ringing the
+     * reserved doorbell bit, so it must end about when the mutex is released.
+     * Without the wake (the doorbell line never enabled) the sleeper is left to
+     * its timeout alarm and waits about T_LONG instead -- and still gets IPC_OK,
+     * so only the upper bound below can tell. It has to be the FIRST sleep: once
+     * an alarm has fired its pending bit stays set and every later waitirq of the
+     * core returns at once (see ipc_sleep_until()), so a later wait polls and
+     * would pass this check whether or not the doorbell works. */
+    show(0x0002u);
+    dc_go = 3;                                /* the same "hold the mutex a while" as C */
+    ipc_barrier();
+    wait_for_flag(&dc_c1_holding, 1, 60);
+    uint32_t t_wake = __picorv32_rdcycle();
+    if (mutex_lock(&dc_mutex, T_LONG) != IPC_OK)          fail(38);
+    if (__picorv32_rdcycle() - t_wake > IPC_MS(HOLD_MS * 4)) fail(39);
+    if (mutex_unlock(&dc_mutex) != IPC_OK)                fail(40);
+    wait_for_step(3);
+    dc_c1_holding = 0;                        /* back to the start for A and the real C */
+    dc_step       = 0;
+    ipc_barrier();
 
     /* A. the mutex-protected counter: 10000 + 10000, exactly. */
     show(0x0003u);

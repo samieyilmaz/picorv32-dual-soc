@@ -48,9 +48,11 @@
  *   0x40020800             BUTTON gpio_in    btnU/L/R/D, IRQ 4 (rtl/gpio_in.v)
  *   0x40020C00             SEG7 display      4-digit 7-segment, hex + DP, hardware
  *                                            scan (rtl/seg7.v)
- *   0x40021000             SPI master        DIV/CTRL/DATA, Pmod JA (rtl/spi_master.v)
- *   0x40021400             SPI1 master       DIV/CTRL/DATA, Pmod JB, second instance
- *                                            of the same rtl/spi_master.v block
+ *   0x40021000             SPI master        DIV/CTRL/DATA/STATUS/TXW/RXN/RXW,
+ *                                            Pmod JA (rtl/spi_master.v)
+ *   0x40021400             SPI1 master       same registers, Pmod JB, second
+ *                                            instance of the same
+ *                                            rtl/spi_master.v block
  *   0x40021800             JA_GPIO           display DC/RST GPIO, Pmod JA (rtl/gpio_out.v),
  *                                            same OUT/SET/CLR/XOR registers as the LEDs
  *   0x40022000             I2C master        DIV/CTRL/DATA, Pmod JB top row (JB7/JB8),
@@ -240,22 +242,30 @@ module soc #(
     localparam [31:0] BTN_BASE      = 32'h4002_0800;  localparam integer BTN_BITS      = 4;  /* 16 B   */
     localparam [31:0] SEG7_BASE     = 32'h4002_0C00;  localparam integer SEG7_BITS     = 2;  /*  4 B   */
 
-    /* SPI master (rtl/spi_master.v), Pmod JA. Three individually decoded
-     * registers, spaced like UART's DIV/DATA: +0xC is deliberately left
-     * without a sel below, reserved for a future STATUS/IRQ register --
-     * see the register-map comment in rtl/spi_master.v. */
+    /* SPI master (rtl/spi_master.v), Pmod JA. Individually decoded
+     * registers, spaced like UART's DIV/DATA: +0xC is STATUS (the slot the
+     * original three-register layout deliberately left undecoded), and
+     * +0x10/+0x14/+0x18 are the FIFO/burst path (TXW/RXN/RXW) -- see the
+     * register-map comment in rtl/spi_master.v. */
     localparam [31:0] SPI_BASE      = 32'h4002_1000;
     localparam [31:0] SPI_DIV_BASE  = SPI_BASE + 32'h0;  localparam integer SPI_DIV_BITS  = 2;  /*  4 B   */
     localparam [31:0] SPI_CTRL_BASE = SPI_BASE + 32'h4;  localparam integer SPI_CTRL_BITS = 2;  /*  4 B   */
     localparam [31:0] SPI_DATA_BASE = SPI_BASE + 32'h8;  localparam integer SPI_DATA_BITS = 2;  /*  4 B   */
+    localparam [31:0] SPI_STAT_BASE = SPI_BASE + 32'hC;  localparam integer SPI_STAT_BITS = 2;  /*  4 B   */
+    localparam [31:0] SPI_TXW_BASE  = SPI_BASE + 32'h10; localparam integer SPI_TXW_BITS  = 2;  /*  4 B   */
+    localparam [31:0] SPI_RXN_BASE  = SPI_BASE + 32'h14; localparam integer SPI_RXN_BITS  = 2;  /*  4 B   */
+    localparam [31:0] SPI_RXW_BASE  = SPI_BASE + 32'h18; localparam integer SPI_RXW_BITS  = 2;  /*  4 B   */
 
     /* SPI master #2 (rtl/spi_master.v), Pmod JB. One slot up from SPI
-     * above, same DIV/CTRL/DATA layout and the same deliberately-undecoded
-     * +0xC. */
+     * above, same register layout, SD card only. */
     localparam [31:0] SPI1_BASE      = 32'h4002_1400;
     localparam [31:0] SPI1_DIV_BASE  = SPI1_BASE + 32'h0;  localparam integer SPI1_DIV_BITS  = 2;  /*  4 B   */
     localparam [31:0] SPI1_CTRL_BASE = SPI1_BASE + 32'h4;  localparam integer SPI1_CTRL_BITS = 2;  /*  4 B   */
     localparam [31:0] SPI1_DATA_BASE = SPI1_BASE + 32'h8;  localparam integer SPI1_DATA_BITS = 2;  /*  4 B   */
+    localparam [31:0] SPI1_STAT_BASE = SPI1_BASE + 32'hC;  localparam integer SPI1_STAT_BITS = 2;  /*  4 B   */
+    localparam [31:0] SPI1_TXW_BASE  = SPI1_BASE + 32'h10; localparam integer SPI1_TXW_BITS  = 2;  /*  4 B   */
+    localparam [31:0] SPI1_RXN_BASE  = SPI1_BASE + 32'h14; localparam integer SPI1_RXN_BITS  = 2;  /*  4 B   */
+    localparam [31:0] SPI1_RXW_BASE  = SPI1_BASE + 32'h18; localparam integer SPI1_RXW_BITS  = 2;  /*  4 B   */
 
     /* GPIO output (rtl/gpio_out.v), a display's DC/RST control pins on
      * Pmod JA, unrelated to the SPI protocol itself -- see the file header
@@ -529,10 +539,18 @@ module soc #(
             slave_hit[S_SEG7]    = in_region(a, SEG7_BASE, SEG7_BITS);
             slave_hit[S_SPI]     = in_region(a, SPI_DIV_BASE,  SPI_DIV_BITS)  ||
                                    in_region(a, SPI_CTRL_BASE, SPI_CTRL_BITS) ||
-                                   in_region(a, SPI_DATA_BASE, SPI_DATA_BITS);
+                                   in_region(a, SPI_DATA_BASE, SPI_DATA_BITS)  ||
+                                   in_region(a, SPI_STAT_BASE, SPI_STAT_BITS) ||
+                                   in_region(a, SPI_TXW_BASE,  SPI_TXW_BITS)  ||
+                                   in_region(a, SPI_RXN_BASE,  SPI_RXN_BITS)  ||
+                                   in_region(a, SPI_RXW_BASE,  SPI_RXW_BITS);
             slave_hit[S_SPI1]    = in_region(a, SPI1_DIV_BASE,  SPI1_DIV_BITS)  ||
                                    in_region(a, SPI1_CTRL_BASE, SPI1_CTRL_BITS) ||
-                                   in_region(a, SPI1_DATA_BASE, SPI1_DATA_BITS);
+                                   in_region(a, SPI1_DATA_BASE, SPI1_DATA_BITS) ||
+                                   in_region(a, SPI1_STAT_BASE, SPI1_STAT_BITS) ||
+                                   in_region(a, SPI1_TXW_BASE,  SPI1_TXW_BITS)  ||
+                                   in_region(a, SPI1_RXN_BASE,  SPI1_RXN_BITS)  ||
+                                   in_region(a, SPI1_RXW_BASE,  SPI1_RXW_BITS);
             slave_hit[S_JA_GPIO] = in_region(a, JA_GPIO_BASE, JA_GPIO_BITS);
             slave_hit[S_I2C]     = in_region(a, I2C_DIV_BASE,  I2C_DIV_BITS)  ||
                                    in_region(a, I2C_CTRL_BASE, I2C_CTRL_BITS) ||
@@ -756,9 +774,17 @@ module soc #(
     wire spi_div_sel   = spi_v  && in_region(spi_a,  SPI_DIV_BASE,  SPI_DIV_BITS);
     wire spi_ctrl_sel  = spi_v  && in_region(spi_a,  SPI_CTRL_BASE, SPI_CTRL_BITS);
     wire spi_data_sel  = spi_v  && in_region(spi_a,  SPI_DATA_BASE, SPI_DATA_BITS);
+    wire spi_stat_sel  = spi_v  && in_region(spi_a,  SPI_STAT_BASE, SPI_STAT_BITS);
+    wire spi_txw_sel   = spi_v  && in_region(spi_a,  SPI_TXW_BASE,  SPI_TXW_BITS);
+    wire spi_rxn_sel   = spi_v  && in_region(spi_a,  SPI_RXN_BASE,  SPI_RXN_BITS);
+    wire spi_rxw_sel   = spi_v  && in_region(spi_a,  SPI_RXW_BASE,  SPI_RXW_BITS);
     wire spi1_div_sel  = spi1_v && in_region(spi1_a, SPI1_DIV_BASE,  SPI1_DIV_BITS);
     wire spi1_ctrl_sel = spi1_v && in_region(spi1_a, SPI1_CTRL_BASE, SPI1_CTRL_BITS);
     wire spi1_data_sel = spi1_v && in_region(spi1_a, SPI1_DATA_BASE, SPI1_DATA_BITS);
+    wire spi1_stat_sel = spi1_v && in_region(spi1_a, SPI1_STAT_BASE, SPI1_STAT_BITS);
+    wire spi1_txw_sel  = spi1_v && in_region(spi1_a, SPI1_TXW_BASE,  SPI1_TXW_BITS);
+    wire spi1_rxn_sel  = spi1_v && in_region(spi1_a, SPI1_RXN_BASE,  SPI1_RXN_BITS);
+    wire spi1_rxw_sel  = spi1_v && in_region(spi1_a, SPI1_RXW_BASE,  SPI1_RXW_BITS);
     wire i2c_div_sel   = i2c_v  && in_region(i2c_a,  I2C_DIV_BASE,  I2C_DIV_BITS);
     wire i2c_ctrl_sel  = i2c_v  && in_region(i2c_a,  I2C_CTRL_BASE, I2C_CTRL_BITS);
     wire i2c_data_sel  = i2c_v  && in_region(i2c_a,  I2C_DATA_BASE, I2C_DATA_BITS);
@@ -1030,6 +1056,12 @@ module soc #(
     wire [31:0] spi_ctrl_do;
     wire [31:0] spi_data_do;
     wire        spi_data_wait;
+    wire [31:0] spi_stat_do;
+    wire [31:0] spi_txw_do;
+    wire        spi_txw_wait;
+    wire [31:0] spi_rxn_do;
+    wire [31:0] spi_rxw_do;
+    wire        spi_rxw_wait;
 
     spi_master spi (
         .clk    (clk),
@@ -1045,8 +1077,24 @@ module soc #(
 
         .reg_data_we   (spi_data_sel && spi_wr),
         .reg_data_di   (spi_wd),
+        .reg_data_re   (spi_data_sel && !spi_wr),
         .reg_data_do   (spi_data_do),
         .reg_data_wait (spi_data_wait),
+
+        .reg_stat_do (spi_stat_do),
+
+        .reg_txw_we   (spi_txw_sel && spi_wr ? spi_ws : 4'b0000),
+        .reg_txw_di   (spi_wd),
+        .reg_txw_do   (spi_txw_do),
+        .reg_txw_wait (spi_txw_wait),
+
+        .reg_rxn_we (spi_rxn_sel && spi_wr ? spi_ws : 4'b0000),
+        .reg_rxn_di (spi_wd),
+        .reg_rxn_do (spi_rxn_do),
+
+        .reg_rxw_re   (spi_rxw_sel && !spi_wr),
+        .reg_rxw_do   (spi_rxw_do),
+        .reg_rxw_wait (spi_rxw_wait),
 
         .spi_sck  (spi_sck),
         .spi_mosi (spi_mosi),
@@ -1063,6 +1111,12 @@ module soc #(
     wire [31:0] spi1_ctrl_do;
     wire [31:0] spi1_data_do;
     wire        spi1_data_wait;
+    wire [31:0] spi1_stat_do;
+    wire [31:0] spi1_txw_do;
+    wire        spi1_txw_wait;
+    wire [31:0] spi1_rxn_do;
+    wire [31:0] spi1_rxw_do;
+    wire        spi1_rxw_wait;
 
     spi_master spi1 (
         .clk    (clk),
@@ -1078,8 +1132,24 @@ module soc #(
 
         .reg_data_we   (spi1_data_sel && spi1_wr),
         .reg_data_di   (spi1_wd),
+        .reg_data_re   (spi1_data_sel && !spi1_wr),
         .reg_data_do   (spi1_data_do),
         .reg_data_wait (spi1_data_wait),
+
+        .reg_stat_do (spi1_stat_do),
+
+        .reg_txw_we   (spi1_txw_sel && spi1_wr ? spi1_ws : 4'b0000),
+        .reg_txw_di   (spi1_wd),
+        .reg_txw_do   (spi1_txw_do),
+        .reg_txw_wait (spi1_txw_wait),
+
+        .reg_rxn_we (spi1_rxn_sel && spi1_wr ? spi1_ws : 4'b0000),
+        .reg_rxn_di (spi1_wd),
+        .reg_rxn_do (spi1_rxn_do),
+
+        .reg_rxw_re   (spi1_rxw_sel && !spi1_wr),
+        .reg_rxw_do   (spi1_rxw_do),
+        .reg_rxw_wait (spi1_rxw_wait),
 
         .spi_sck  (spi1_sck),
         .spi_mosi (spi1_mosi),
@@ -1221,8 +1291,12 @@ module soc #(
     assign s_ready[S_SW]      = 1'b1;
     assign s_ready[S_BTN]     = 1'b1;
     assign s_ready[S_SEG7]    = 1'b1;
-    assign s_ready[S_SPI]     = spi_data_sel  ? !spi_data_wait  : 1'b1;
-    assign s_ready[S_SPI1]    = spi1_data_sel ? !spi1_data_wait : 1'b1;
+    assign s_ready[S_SPI]     = spi_data_sel ? !spi_data_wait :
+                                spi_txw_sel  ? !spi_txw_wait  :
+                                spi_rxw_sel  ? !spi_rxw_wait  : 1'b1;
+    assign s_ready[S_SPI1]    = spi1_data_sel ? !spi1_data_wait :
+                                spi1_txw_sel  ? !spi1_txw_wait  :
+                                spi1_rxw_sel  ? !spi1_rxw_wait  : 1'b1;
     assign s_ready[S_JA_GPIO] = 1'b1;
     assign s_ready[S_I2C]     = i2c_ctrl_sel ? !i2c_ctrl_wait :
                                 i2c_data_sel ? !i2c_data_wait : 1'b1;
@@ -1235,8 +1309,16 @@ module soc #(
     assign s_rdata[S_SW*32      +: 32] = sw_rdata;
     assign s_rdata[S_BTN*32     +: 32] = btn_rdata;
     assign s_rdata[S_SEG7*32    +: 32] = seg7_rdata;
-    assign s_rdata[S_SPI*32     +: 32] = spi_data_sel  ? spi_data_do  : spi_ctrl_sel  ? spi_ctrl_do  : spi_div_do;
-    assign s_rdata[S_SPI1*32    +: 32] = spi1_data_sel ? spi1_data_do : spi1_ctrl_sel ? spi1_ctrl_do : spi1_div_do;
+    assign s_rdata[S_SPI*32     +: 32] = spi_data_sel  ? spi_data_do  :
+                                         spi_stat_sel  ? spi_stat_do  :
+                                         spi_rxn_sel   ? spi_rxn_do   :
+                                         spi_rxw_sel   ? spi_rxw_do   :
+                                         spi_ctrl_sel  ? spi_ctrl_do  : spi_div_do;
+    assign s_rdata[S_SPI1*32    +: 32] = spi1_data_sel ? spi1_data_do :
+                                         spi1_stat_sel ? spi1_stat_do :
+                                         spi1_rxn_sel  ? spi1_rxn_do  :
+                                         spi1_rxw_sel  ? spi1_rxw_do  :
+                                         spi1_ctrl_sel ? spi1_ctrl_do : spi1_div_do;
     assign s_rdata[S_JA_GPIO*32 +: 32] = ja_gpio_rdata;
     assign s_rdata[S_I2C*32     +: 32] = i2c_data_sel  ? i2c_data_do  : i2c_ctrl_sel  ? i2c_ctrl_do  : i2c_div_do;
     assign s_rdata[S_SPICFG*32  +: 32] = spicfg_do;

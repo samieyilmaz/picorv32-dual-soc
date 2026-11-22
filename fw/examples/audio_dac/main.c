@@ -30,6 +30,7 @@
 #include "i2c.h"
 #include "mcp4725.h"
 #include "ff.h"
+#include "sdspi.h"
 
 #define K_CHUNK           512u    /* one FAT sector -- matches sdspi.h's own block size */
 #define SAMPLE_RATE_HZ    11025u
@@ -131,5 +132,13 @@ int main(void)
         check("f_open", f_open(&s_file, "AUDIO.BIN", FA_READ));
         play_file();
         f_close(&s_file);
+
+        /* End of the file: close the read stream sdspi_read_blocks() keeps
+         * open between sequential reads (fw/devices/sdspi/sdspi.h)
+         * rather than leave the card selected mid-read while the loop
+         * restarts. Between chunks inside play_file() it is left open on
+         * purpose: the next chunk continues it, and the clock simply
+         * stops while the samples are paced out. */
+        sdspi_stream_end();
     }
 }

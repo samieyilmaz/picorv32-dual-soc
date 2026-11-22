@@ -101,7 +101,11 @@ DRESULT disk_ioctl(BYTE pdrv, BYTE cmd, void *buff)
     switch (cmd) {
     case CTRL_SYNC:
         /* sdspi_write_block() already waits out the card's own busy
-         * signal before returning, so there is nothing left to flush. */
+         * signal before returning, so there is nothing left to flush.
+         * What FatFs' "I am done for now" does need is the read stream
+         * sdspi_read_blocks() leaves open: close it so the card is not
+         * left selected mid-read. */
+        (void)sdspi_stream_end();
         return RES_OK;
     case GET_SECTOR_SIZE:
         *(WORD *)buff = 512u;

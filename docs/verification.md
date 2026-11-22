@@ -55,6 +55,29 @@ once-per-transaction strobe contract `rtl/soc.v` establishes actually holds
 strobe and confirms *that* does trip overflow, showing the check is
 meaningful rather than vacuous).
 
+`make simspi` (`sim/tb_spi_master.v`) drives `rtl/spi_master.v` directly: 59
+checks, 0 errors. The first 30 are the byte path's, unchanged by the FIFO/burst
+revision (reset values, DIV/CTRL, all four SPI modes' edge timing, the blocking
+`DATA` write). The rest cover the burst path: `TXW` bytes reach the wire in
+memory order with no gap in `SCK` between FIFO bytes or across two `TXW`s, the
+byte path's responses never enter the RX FIFO, `RXN` clocks exactly N bytes and
+clears stale ones, `RXW` returns bytes in memory order (first byte in
+`[7:0]`) and blocks on an empty FIFO, and test 13, backpressure: with nobody
+popping, the engine stops at a full FIFO (32 queued, 32 still owed by `RXN`)
+and a late consumer then receives all 64 bytes in order. `make simspi` also runs
+`sim/tb_spi_stress.v`: the SD block read (`RXN`=512, 128 `RXW` pops) with a
+consumer that pauses at random for up to ~4000 clocks, at `DIV` 0, 1, 2, 3 and
+8, every word checked byte-exact. It covers what the exact tests leave out — a
+divider other than 0 (the SCK tick is every cycle at `DIV`=0, which hid an
+ungated TX-FIFO counter until `DIV`=8) and a consumer far behind — and fails
+with the engine's backpressure removed (words skip ahead, bytes lost).
+
+`make simdual`'s mode 5 (`dualcore_sd`) is the co-simulation of the same path:
+the real `sdspi.c` against `sim/sdcard_model.v` through the burst path, with
+the CPU on flash and the cache evicted before every step (details in
+[Dual-core design](dual-core-design.md)). It is what reproduces the hang the
+first hardware run found and what pins the fix.
+
 `make simseg7` (`sim/tb_seg7.v`) drives `rtl/seg7.v` directly, same
 standalone pattern: 53 checks, 0 errors, covering reset blanking of the
 pads (including the window before the first scan strobe), `DATA` read-back

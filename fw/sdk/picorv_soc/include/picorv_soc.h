@@ -164,11 +164,12 @@ typedef struct {
  * handle (JA.spi/JA.gpio) since Pmod JA never has anything else plugged
  * into it. CS is a plain software-managed bit. A
  * DATA write blocks (stalls the bus) for the whole 8-bit transfer, the
- * same contract UART_TypeDef's DATA has for transmit; the received byte is
- * read back from DATA afterward, with no side effect of its own. +0xC is
- * reserved for a future STATUS/IRQ register and, like UART_BASE+0x8, is
- * deliberately not part of this struct -- rtl/soc.v does not decode it
- * either. See spi.h for the driver.
+ * same contract UART_TypeDef's DATA has for transmit. The block also has
+ * a FIFO/burst path (TXW/RXN/RXW, see spi.h) for the hot display and SD
+ * block loops; a DATA read pops one byte off the burst path's RX FIFO
+ * when it has one and falls back to the last byte shifted in otherwise,
+ * which is the only case the byte path ever hits. See spi.h for the
+ * driver.
  *
  * SPI1 (SPI1_BASE, Pmod JB) is a second, independent instance of the same
  * rtl/spi_master.v block and shares this same struct layout -- see SPI1
@@ -178,7 +179,15 @@ typedef struct {
     volatile uint32_t DIV;      /* +0x0  RW  SCK = SYS_CLK_HZ / (2*(DIV+1)) */
     volatile uint32_t CTRL;     /* +0x4  RW  SPI_CTRL_* bits below */
     volatile uint32_t DATA;     /* +0x8  RW  write: transfer a byte (blocks);
-                                           read: last byte shifted in */
+                                           read: pop 1 off the RX FIFO, else
+                                           the last byte shifted in */
+    volatile uint32_t STAT;     /* +0xC  RO  SPI_STAT_* bits below */
+    volatile uint32_t TXW;      /* +0x10 W   queue 4 bytes, [7:0] first;
+                                           the store stalls until queued */
+    volatile uint32_t RXN;      /* +0x14 W   clock N more bytes in (MOSI
+                                           0xFF), clears the RX FIFO first */
+    volatile uint32_t RXW;      /* +0x18 R   pop 4 bytes, first in [7:0];
+                                           the load stalls until 4 queued */
 } SPI_TypeDef;
 
 /* I2C: memory-mapped I2C master on Pmod JB's top row (rtl/i2c_master.v),
@@ -342,6 +351,19 @@ typedef struct {
 #define SPI_CTRL_CPOL (1u << 0)
 #define SPI_CTRL_CPHA (1u << 1)
 #define SPI_CTRL_CS   (1u << 2)
+
+/* SPI->STAT bit/field layout (rtl/spi_master.v). BUSY covers everything
+ * that could still put a byte on the wire: the engine mid-shift, a TXW
+ * word still queued, an RXN count outstanding -- the test before
+ * dropping CS (a deselect with bytes still queued would truncate the
+ * transfer) and before switching a window back to the byte path, whose
+ * writes would otherwise queue behind the burst path's stream (see
+ * spi.h). The counts are bytes, not words: RXCNT is how a sub-word tail
+ * (the SD block's 2-byte CRC) is awaited before popping it with DATA
+ * reads -- an RXW there would block forever, see spi.h. */
+#define SPI_STAT_BUSY        (1u << 0)
+#define SPI_STAT_TXCNT_MASK  (0xFFu << 8)
+#define SPI_STAT_RXCNT_MASK  (0xFFu << 16)
 
 /* I2C->CTRL bit layout (rtl/i2c_master.v). START/STOP are self-clearing
  * pulses -- write 1 to issue the condition, the write blocks until it is

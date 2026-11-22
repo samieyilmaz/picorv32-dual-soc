@@ -637,7 +637,7 @@ fit core1's.
   bus-functional masters: lock mutual exclusion under contention, FIFO
   empty/full/overflow flags and levels, IRQ levels, doorbell set/clear, the
   core0-only rule, the GPIO aliases.
-- **`simdual` (the real SoC, four images):** `dualcore` (the start-up rules,
+- **`simdual` (the real SoC, six images):** `dualcore` (the start-up rules,
   the mailbox RAM, the boot ROM's two ports), `dualcore_stop` (stopping core1
   mid-transfer), `dualcore_own` (peripheral ownership, interrupt routing, the
   aliases) and, since step 5, `dualcore_sync` (the upper API layer): both
@@ -650,13 +650,50 @@ fit core1's.
   and the log ring (512 known characters through it while core0 drains,
   then `ipc_log_drain()`). The counter check was mutation-checked: with the
   mutex's internal lock skipped, it comes out at 77 instead of 20,000.
+  The fifth, `dualslide_synth` (`+MODE=4`), is the two-core slideshow
+  (`fw/examples/dualslide/`) with a synthetic frame stream: core 0 fills three
+  shared 1 KB buffers and hands them to core 1 through two queues, core 1
+  draws them on the JA SPI, and the testbench checks the captured wire --
+  every command and data byte of four 5000-byte frames in order, none lost or
+  duplicated -- plus that core 1 touched only the IPC block, the mailbox RAM
+  and the two display blocks, core 0 never reached either display block, and
+  neither core recorded a bus fault. It was mutation-checked four ways
+  (a buffer handed over before it was filled, written after it was handed
+  over, returned before it was drawn, never returned): each fails the test.
+  The sixth, `dualcore_sd` (`+MODE=5`, `fw/examples/dualcore/sd_test.c`),
+  runs the real SD driver (`fw/devices/sdspi/sdspi.c`) against a behavioral
+  SPI-mode card (`sim/sdcard_model.v`) on SPI1, through the SPI block's burst
+  path (`RXN`/`RXW`), with the CPU executing from flash and the cache
+  evicted before every step so the driver's loop takes real misses. It walks
+  the stream states (open a CMD18 stream, continue it, continue it with a
+  single block, break it for a CMD17, reopen, close, reopen after a close),
+  checks every byte of every block, and the testbench checks the card's side:
+  exactly three CMD18, one CMD17 and three CMD12, and no command sent while a
+  read was open. It exists because the host test (`simsd`) runs the driver
+  against a mock SPI and the display test only exercises `TXW`, so nothing
+  had run the driver, the SPI block and a CPU that stalls together -- and the
+  first hardware run of the burst path hung on exactly that. Mutation-checked:
+  with the RX engine's backpressure removed the image hangs in its first block
+  (LEDs frozen at 0x0003, the board's symptom), and with `RXW`'s byte order
+  reversed it fails its first pattern check (0xE011).
+  Writing it turned up a bug in the upper layer, fixed in the same change: the
+  waiting calls documented that they let the doorbell's reserved bit through
+  (`DB_IE`, per core and 0 after reset) but never did, so a sleeper was only
+  ever woken by its timeout alarm -- right answers, a whole timeout late, and
+  invisible to `dualcore_sync`, whose waits all end well inside a long timeout
+  after the first alarm has left the timer's pending bit set (every later
+  `waitirq` then returns at once, so the later waits poll). `ipc_sleep_until()`
+  now sets the bit, and `dualcore_sync` has a phase A0 that waits for a mutex
+  on the program's FIRST sleep, with an upper bound on the wait: without the
+  fix it fails (the wait lasts about the 200 ms timeout), with it the wait
+  ends about 4 ms in, when core 1 unlocks.
 - **Access mask:** a forbidden access must return 0, drop the write and record
   the address and kind in the right core's BUSFAULT; writes after the lock bit
   must have no effect.
-- **On the board:** `dualcore` and `dualcore_sync` pass (see "Open items and
-  risks"); a two-core slideshow (core0 reads the SD card, core1 draws), with
-  per-core cache hit/miss counters to see what the private caches cost, is
-  still open.
+- **On the board:** `dualcore`, `dualcore_sync` and the two-core slideshow
+  `dualslide` (core0 reads the SD card, core1 draws) run (see "Open items and
+  risks"); per-core cache hit/miss counters, to see what the private caches
+  cost, are still open.
 
 ## Implementation order
 
@@ -689,15 +726,113 @@ board, has been started and is **partly done**.
   counter climbs) and `slideshow` (an SD card on Pmod JB through `SPI1` and
   FatFs, ten `imgN.raw` frames streamed with multi-block reads to the display
   on Pmod JA, shown with the right colours), and the two-core images `dualcore` and
-  `dualcore_sync`, which both reported `0x600D` on the LEDs -- every check
+  `dualcore_sync`, which both reported `0x600D` on the LEDs (`dualcore_sync`
+  before the doorbell-wake fix described under "Verification": its image has
+  changed since and is to be re-run on the board) -- every check
   passed, including core 1's start-up through the boot ROM stub, private versus
   shared memories, the access mask refusing core 1's LED accesses, both ROM
   ports read at once, a restart of core 1, and the mutex-protected counter
   reaching exactly 20,000 from both cores, plus the semaphore, queue, message
   pool and log ring.
-- **Not verified on the board:** a two-core program that drives a display or an
-  SD card (every board run so far used core 0 only for those); `audio_dac` (the
-  I2C DAC was not attached); per-core cache hit/miss counters (not
+- **`dualslide` on the board** (the two-core slideshow: core 0 owns the UART and
+  the SD card on Pmod JB, core 1 owns the display on Pmod JA, three 1 KB shared
+  buffers handed over through two queues): the images appeared on the display,
+  and a 45 s UART capture holds 21 frames -- the ten images twice, then
+  `IMG1` -- each one 158 ms (three of them 161-163 ms), with no error line from
+  either core. This is the first board run where both cores do real, concurrent
+  I/O work. The single-core `slideshow` now prints the same per-frame line (read
+  plus draw, `f_open` and the pause left out, the same interval `dualslide`
+  times): **253 ms** on all 17 frames of a 40 s capture, against 158 ms, so the
+  two-core pipeline is 1.60 times faster (95 ms, 37.5 % less per frame; 4.0 to
+  6.3 frames a second). Each side of the pipeline therefore takes between 95 and
+  158 ms of a frame (the two add up to 253 ms, and neither can exceed the
+  overlapped 158), a fairly balanced split: a perfect overlap of two equal stages
+  would reach 2x. The `dualslide_prof` image (the same program with per-side
+  cycle counters, `DUALSLIDE_PROFILE`) takes the two sides apart. Per frame
+  (158 ms), identical on 10 of 11 frames: **core 0 spends 155.1 ms in `f_read`**
+  (the SD card) and only 1.2 ms waiting for a free buffer, 0.9 ms for the frame to
+  end and 1.3 ms handing chunks over; **core 1 draws for 127.1 ms and waits
+  29.2 ms for data** (113 chunks). So the **SD side limits the pipeline** and the
+  display idles for a fifth of every frame. Two measurements fix the split of the
+  SD side (the single-core 253 ms less the 127.1 ms draw leaves 125.9 ms for its
+  reads, in 8 KB chunks, against 155.1 ms here in 1 KB chunks): the byte loop
+  costs about 121 ms (53 cycles a byte, the same class as the display's 55) and
+  **every `f_read` call adds about 0.3 ms** (about 15,000 cycles: `CMD18`, the
+  response and busy waits, `CMD12`, FatFs), so the 113 small reads cost about
+  34 ms of the SD side's 155. The display loop's 55 cycles a byte were also
+  measured in simulation: 16 cycles of wire time at the 25 MHz SCK and about 39
+  cycles of CPU and bus (seven instructions, one of them a read-back of the SPI
+  data register that nothing uses), added, not overlapped, because the SPI data
+  write blocks the core until the byte has shifted out. **Not measured:** the
+  start-up lines (banner, `f_mount`), which the capture missed. The program ran
+  with the doorbell-wake fix described above.
+
+  A firmware-only change then cut the per-byte overhead of both loops (commit
+  `fa066a7`, no RTL: the display loop drops the read-back of the SPI data
+  register that nothing used, and both loops handle four bytes per turn). The
+  display loop went from 183 to about 162 clocks a byte in simulation (39 to
+  about 18 of overhead). On the board the same profile now reads: **132 ms per
+  frame** (7.6 frames a second, 1.92 times the single-core 253 ms and 1.20 times
+  the earlier 158 ms), core 0 `f_read` 128.9 ms, core 1 `draw` 78.4 ms and
+  waiting 51.4 ms for data, and the images are unchanged. Both numbers had been
+  predicted from a model of the loops (about 78 and 130 ms); a second prediction
+  for the SD loop, made from a rougher count, said 146-148 ms and was wrong, so
+  the model is the one to trust. The SD side is therefore still the limit, and
+  113 reads of 1 KB still cost about 34 ms of its 129 in per-read overhead.
+
+  The next change removed that overhead (commit `c9f80df`, firmware only): the
+  SD driver keeps the multi-block read (`CMD18`) open between calls when the
+  next request continues where the last ended, so the card is restarted once per
+  sequential run instead of once per `f_read`; any other request closes it
+  (`CMD12`), and `sdspi_stream_end()` closes it when a program stops reading. The
+  protocol is tested on the host against a software SD card in SPI mode (`make
+  simsd`, 339 checks, mutation-checked), since the RTL simulation has no SD
+  model. On the board: **97 ms per frame** (10.3 frames a second, 2.6 times the
+  single-core 253 ms), `f_read` 94.2 ms, `draw` 78.5 ms, core 1 waiting 16.8 ms,
+  images unchanged. The `f_read` time fell by 34.7 ms, all of the per-read
+  overhead: it was the card's restart latency, not FatFs' CPU time (a rougher
+  estimate had expected 110-115 ms and was wrong). The SD side still limits by
+  16 ms, its byte loop being CPU-bound; going further needs hardware.
+
+  That hardware was a FIFO/burst path in the SPI masters (commit `7851a56`,
+  fixed in `4056838`): two 32-byte FIFOs and three registers per block, so the
+  CPU queues four display bytes in one store (`TXW`) or has a block clocked in
+  with one write (`RXN`) and pops it four bytes at a time (`RXW`), and the
+  wire runs at its floor of 16 clocks a byte instead of waiting for the CPU
+  between bytes. On the board: **48 ms per frame** (20.8 frames a second, 5.3
+  times the single-core 253 ms), `read` 42.2 ms, `draw` 45.3 ms, core 0 waiting
+  4.0 ms for a free buffer, core 1 1.5 ms for data; the single-core `slideshow`
+  went from 253 to 85 ms. The wire floor is 36.9 ms for each side (115,200
+  bytes at 16 clocks), so `draw` was 8.4 ms and `read` 5.3 ms above it. The
+  display's share was the CPU, not the wire: `st7789_send_data` built every word
+  from four byte loads and three shifts -- the core has no barrel shifter, so a
+  shift by 24 takes about 14 clocks -- roughly 80-90 clocks a word against the
+  wire's 64. The image buffers are word-aligned, so a plain `lw` does it (a
+  little-endian `lw` puts the lowest address in `[7:0]`, the byte `TXW` sends
+  first, so the value is the same), and the hot loop became four instructions
+  (`lw`, `addi`, `sw`, `bne`). Measured: **45 ms per frame** (22.2 frames a
+  second, 5.6 times the single-core 253 ms), `draw` 37.4 ms (0.5 ms above the
+  wire), core 1 now waiting 6.0 ms for data and `read` 42.2 ms the limit,
+  images unchanged. A pointer that is not word-aligned keeps the byte loop.
+
+  The first board run did not work, and the way it failed is worth keeping:
+  every SD block read hung, at a different word on each run (64, 96), with the
+  engine idle, `RXN` at 0 and a byte or two still in the FIFO. The cause was
+  that `RXN` had no backpressure. The CPU runs from flash through a cache whose
+  miss costs a few hundred clocks, the engine clocks a byte every 16, and the
+  FIFO holds 32, so a CPU that stalls once falls behind by more than the FIFO
+  holds; the engine dropped the bytes that did not fit, still counted `RXN`
+  down, and `RXW` then waited for bytes that no longer existed. A second bug
+  sat behind it, `RXW` returning its first byte in `[31:24]` instead of
+  `[7:0]`, which would have byte-swapped every word. Neither showed in
+  simulation because the testbench consumer never paused, and the display-side
+  test only exercises `TXW`. What the debugging showed besides: UART prints
+  inside the read loop starve the FIFO themselves (a print costs ~87 us a
+  byte against 16 clocks), so a trace there changes the failure it is chasing;
+  the LEDs, one store, did not. The fix, and tests that fail without it, are
+  described under `simdual` above (mode 5) and in
+  [Verification status](verification.md).
+- **Not verified on the board:** `audio_dac` (the I2C DAC was not attached); per-core cache hit/miss counters (not
   implemented); behaviour over a long run or across temperature; the UART
   output of `dualcore_sync`'s final log drain and of `slideshow`'s start-up
   lines (only the LED verdicts and what the display showed were observed).
