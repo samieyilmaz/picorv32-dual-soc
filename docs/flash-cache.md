@@ -1,10 +1,17 @@
 # The flash cache
 
-`rtl/flash_cache.v` sits between `soc.v`'s flash-window decode and `spimemio`,
-and is what makes execute-in-place viable instead of ruinously slow. It is
-8 KB of data: 128 sets, 4 ways, 16-byte (4-word) lines, addressed out of the
-21-bit flash-window offset as a 10-bit tag / 7-bit set index / 2-bit
-word-in-line / 2-bit byte-in-word split.
+`rtl/flash_cache.v` is what makes execute-in-place viable instead of
+ruinously slow. It is 8 KB of data: 128 sets, 4 ways, 16-byte (4-word)
+lines, addressed out of the 21-bit flash-window offset as a 10-bit tag /
+7-bit set index / 2-bit word-in-line / 2-bit byte-in-word split.
+
+There are **two instances, one per tile** (each `rtl/tile.v` has its own
+cache behind its own flash-window decode), and their miss ports meet in
+`rtl/arb_flash.v`, a round-robin arbiter that serialises the two caches'
+line fills into the single `spimemio` driving the flash. The cores share
+one flash chip, not one cache: a line one core filled is not visible to the
+other — each cache fills its own copy of any line its core misses on, so
+the two caches' contents overlap but never need to agree.
 
 **Read-only, so no dirty bits, no write-back, no coherency logic.** The CPU
 never writes the flash window (writes are dropped-but-acked upstream in

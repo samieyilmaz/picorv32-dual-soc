@@ -34,7 +34,8 @@
 # region, which a flashed image would overwrite (Vivado's COMPRESS TRUE image
 # is far smaller and fit). flow/oss/xc7compress.py therefore rewrites the frame
 # transfer with multi-frame writes (all-zero frames, nearly all of them, become
-# FAR + MFWR pairs): 1,155,878 bytes for this design, ending at flash 0x11A29C.
+# FAR + MFWR pairs): 1,405,968 bytes in the current two-core build, well below
+# the 2 MB app-region boundary at 0x200000.
 # The packet shapes were copied from a Vivado-built compressed image of this
 # device, and the tool checks its own output against a model of the frame
 # pipeline before writing it. Confirmed on hardware: the compressed image
@@ -96,6 +97,13 @@ $(OSSDIR)/top_raw.bit: $(OSSDIR)/top.frames
 $(OSS_BIT): $(OSSDIR)/top_raw.bit $(OSSDIR)/top.frames $(OSS_COMPRESS)
 	python3 $(OSS_COMPRESS) --part-json $(OSS_XRAYDB)/$(OSS_PART)/part.json \
 	    --frames $(OSSDIR)/top.frames --in $< --out $@
+	@boundary=$$(printf '%d' $(FLASH_OFFSET)); \
+	size=$$(stat -c%s $@); \
+	if [ $$boundary -le $$size ]; then \
+	    echo "E: $@ is $$size bytes, at or past the app-region boundary ($(FLASH_OFFSET))" >&2; \
+	    echo "   a flashed image would overwrite the app region -- refusing" >&2; \
+	    exit 1; \
+	fi
 
 $(OSSDIR):
 	mkdir -p $@
@@ -110,8 +118,9 @@ ossprogram: ossbit
 	$(OFL) -b basys3 $(OSS_BIT)
 
 # Persistent: writes the bitstream to flash and read-back verifies it. The
-# compressed image ends well below the app region (0x200000), so an app
-# uploaded with "make isp" and the bitstream coexist.
+# size guard on $(OSS_BIT) is what keeps that promise true: the compressed
+# image must end below the app region (0x200000), or an app uploaded with
+# "make isp" and the bitstream cannot coexist.
 ossflash: ossbit
 	$(OFL) -b basys3 --bridge $(OFL_BRIDGE) --verify -f $(OSS_BIT)
 

@@ -4,11 +4,14 @@
  * app region) that must never be touched.
  *
  * A UART host driver (ser_rx/ser_tx, bit-banged at the bootloader's real
- * UART_DIV_VAL=48 -- 1 Mbaud -- and its real BOOT_WAIT_CYCLES/
+ * UART_DIV_VAL=48 -- a bit is DIV+1 clocks, ~1.02 Mbaud, matching the
+ * bootloader-vs-isp.py note in fw/boot/CMakeLists.txt -- and its real
+ * BOOT_WAIT_CYCLES/
  * FRAME_IDLE_CYCLES windows; there is no separate sim-timing bootloader
  * build, so the receive loop's actual margin is what gets tested) plays the
  * same role as tools/isp.py and drives the exact
- * wire protocol in fw/boot/boot.c: sync, 'I', a rejected out-of-range write,
+ * wire protocol in fw/boot/boot.c: sync, 'I', a second sync burst sent
+ * once the command loop is really running, a rejected out-of-range write,
  * a rejected bad-CRC write, a frame that times out for want of its last
  * bytes, 'E', 'W' in <=256 B chunks over the whole (4-byte-padded) app
  * image, 'C', and finally 'G'. The "app image" is a synthetic byte pattern
@@ -433,6 +436,30 @@ module tb_isp #(
         end
     endtask
 
+    task check3b_resync;
+        reg got;
+        begin
+            $display("");
+            $display("-- check 3b: a second sync, from inside the command loop --");
+            /* check2's burst is consumed by wait_for_sync()'s concurrent
+             * UART poll, so the "sync also works from inside the command
+             * loop" promise in boot.c is not yet tested by it. This one
+             * lands while the bootloader is really servicing I/E/F/W/C/G,
+             * where the bytes are not a command frame at all: command_loop
+             * must fold them into its window, recognise the pattern and
+             * answer -- with ONE ACK, and no NAK for the 'A5' that is not
+             * a command letter. */
+            send_byte(8'hA5); send_byte(8'h5A); send_byte(8'hC3); send_byte(8'h3C);
+            got = 1'b0;
+            recv_byte(SYNC_POLL_CYCLES);
+            if (pop_ok && pop_data == ACK) got = 1'b1;
+            chk(got, "in-loop sync burst got ACK");
+            recv_byte(QUICK_TIMEOUT);
+            chk(!pop_ok, "no second byte answered (no NAK, no echo)");
+            flush_rx;
+        end
+    endtask
+
     task check4_oob_write;
         reg [31:0] c;
         begin
@@ -738,6 +765,7 @@ module tb_isp #(
         check1_no_sync;
         check2_sync;
         check3_info;
+        check3b_resync;
         check4_oob_write;
         check5_bad_crc;
         check6_frame_timeout;

@@ -1,7 +1,8 @@
-/* Bus-fault recorder. Instantiated once in soc.v, sitting off to the side of
- * `unmapped_sel`: every access that address decode does not recognise still
- * gets acked (soc.v's unmapped_sel path is unchanged), but now it also
- * strobes this block, which latches the first one and raises an interrupt.
+/* Bus-fault recorder. Instantiated once per tile, in rtl/tile.v, sitting off
+ * to the side of that tile's `ext_unmapped`: every access the uncore decode
+ * does not recognise -- or refuses under IPC's ACCESS mask -- still gets
+ * acked (tile.v drives ext_unmapped and carries on), but now it also strobes
+ * this block, which latches the first one and raises an interrupt (IRQ 5).
  * Register map and rationale: docs/peripherals.md, "Bus fault recorder".
  *
  * First-fault-wins: the address with diagnostic value is the FIRST stray
@@ -10,10 +11,11 @@
  * ADDR/INFO untouched.
  *
  * `fault` is a bus-timing contract, not something this module verifies
- * itself: the caller (soc.v) must present it high for exactly one clock per
- * faulting transaction. soc.v does this by qualifying its strobe with the
- * SoC's own `mem_ready` (fault = unmapped_sel && mem_ready) rather than the
- * raw decode -- see the comment there for why that is exactly one cycle.
+ * itself: the caller (each tile's rtl/tile.v) must present it high for
+ * exactly one clock per faulting transaction. tile.v does this by
+ * qualifying its strobe with the tile's own `mem_ready`
+ * (fault_strobe = unmapped_sel && mem_ready) rather than the raw decode --
+ * see the comment there for why that is exactly one cycle.
  * Given that contract, the logic below needs no debounce of its own, same as
  * gpio_in.v needs none on `sel`.
  *

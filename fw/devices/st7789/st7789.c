@@ -24,6 +24,7 @@
 #include "spi.h"
 #include "gpio_out.h"
 #include "delay.h"
+#include "dma.h"
 #include "st7789.h"
 #include "st7789_font8x8.h"
 
@@ -139,6 +140,63 @@ static void st7789_send_data_byte(uint8_t data)
  * always multiples) waits the engine out before its DATA writes. */
 typedef uint32_t __attribute__((may_alias)) st7789_word_t;
 
+/* A run of at least this many bytes in shared memory goes by DMA (below it the
+ * channel's set-up and the poll cost more than the CPU loop they replace), and
+ * the channel it uses: override at build time if another driver owns channel 2.
+ * The limit on the wait only exists so that a stopped core or a dead SPI cannot
+ * leave the driver spinning for ever; a full 115,200-byte frame takes ~37 ms. */
+#ifndef ST7789_DMA_CH
+#define ST7789_DMA_CH 2u
+#endif
+#define K_DMA_MIN_BYTES   64u
+#define K_DMA_TIMEOUT_MS  1000u
+
+static uint32_t s_dma_wait_cycles;   /* see st7789.h */
+
+uint32_t st7789_dma_wait_cycles(void)
+{
+    return s_dma_wait_cycles;
+}
+
+/* The words of data[0, len & ~3) by DMA: TXW is a fixed address, so the channel
+ * increments only its source, and the TX FIFO's room paces it. Returns how many
+ * BYTES were sent. Normally all of them; on a failure (refused, aborted, timed
+ * out) the channel's own count of words still to go says how far it got, and the
+ * caller sends the rest by CPU. The CPU is free from dma_start() to the wait that sees
+ * the channel stop -- the core sleeps there (waitirq, woken by the channel's finish
+ * interrupt), counted in s_dma_wait_cycles. */
+static uint32_t st7789_send_dma(const uint8_t *data, uint32_t bytes)
+{
+    /* The channel is this driver's by convention only: if it is still
+     * running someone else's transfer (the same driver on the other core,
+     * against a SHARED SPI), the start below would be ignored by the
+     * hardware and the wait would return THAT transfer's status -- and
+     * (words - CNT) its leftover count, fabricated as our progress.
+     * Report "nothing sent by DMA" and let the caller's CPU path do it
+     * all. */
+    if (dma_busy(ST7789_DMA_CH))
+        return 0;
+
+    uint32_t words = bytes >> 2;
+    dma_start(ST7789_DMA_CH, dma_addr(data), SPI_TXW_ADDR, words,
+              DMA_CTRL_SRC_INC | DMA_CTRL_TREQ(DMA_TREQ_JA_TX) | DMA_CTRL_IRQ_EN);
+
+    /* the core sleeps in waitirq until the channel's finish interrupt (or the
+     * timeout); an abort is a finish too, so its interrupt is acknowledged as well */
+    uint32_t t0 = __picorv32_rdcycle();
+    uint32_t st = dma_wait_sleep(ST7789_DMA_CH, K_DMA_TIMEOUT_MS);
+    if (st & DMA_STATUS_BUSY) {
+        dma_abort(ST7789_DMA_CH);
+        (void)dma_wait(ST7789_DMA_CH);
+        dma_intr_clear(1u << ST7789_DMA_CH);
+    }
+    s_dma_wait_cycles += __picorv32_rdcycle() - t0;
+
+    if (dma_succeeded(dma_status(ST7789_DMA_CH)))
+        return bytes;
+    return (words - DMA->CH[ST7789_DMA_CH].CNT) << 2;
+}
+
 static void st7789_send_data(const uint8_t *data, uint32_t len)
 {
     SPI_TypeDef *spi = JA.spi;
@@ -147,6 +205,11 @@ static void st7789_send_data(const uint8_t *data, uint32_t len)
 
     gpio_pin_set(K_DC);
     spi_cs_select(spi);
+
+    /* a big enough run in shared memory: the DMA engine, the CPU left free */
+    if (len >= K_DMA_MIN_BYTES && dma_reachable(data, len & ~3u))
+        data += st7789_send_dma(data, len & ~3u);
+
     if (((uintptr_t)data & 3u) == 0u) {
         const st7789_word_t *w    = (const st7789_word_t *)data;
         const st7789_word_t *wend = (const st7789_word_t *)end4;
@@ -386,6 +449,22 @@ void st7789_image_begin(void)
     st7789_set_address_window(0, 0, K_WIDTH - 1, K_HEIGHT - 1);
 }
 
+/* See st7789.h. Hold the display selected for pixel data while something else --
+ * the SD driver's DMA, straight from the card -- writes it into JA's TXW. */
+void st7789_stream_begin(void)
+{
+    gpio_pin_set(K_DC);
+    spi_cs_select(JA.spi);
+}
+
+void st7789_stream_end(void)
+{
+    /* the last words are queued, not yet on the wire: CS may not drop until they are */
+    while (spi_status(JA.spi) & SPI_STAT_BUSY)
+        ;
+    spi_cs_deselect(JA.spi);
+}
+
 /* See st7789.h. A thin wrapper over st7789_send_data() -- the "streaming"
  * part is entirely the panel's own RAMWR auto-increment (untouched by CS
  * toggling between calls, the same behavior st7789_draw_image()'s and
@@ -430,7 +509,27 @@ void st7789_print_styled(const char *text, st7789_style_t style)
         if ((uint8_t)c > K_DISPLAY_ON)
             continue;
 
+        /* '\n' ends the line: flush the band at the line it belongs to
+         * before the buffer is reused for the next one. (It slips past the
+         * byte filter above because 0x0A <= K_DISPLAY_ON; without this it
+         * would render the font's blank cell for 0x0A instead.) */
+        if (c == '\n') {
+            st7789_flush_row();
+            s_cursor_x = 0;
+            s_cursor_y += K_CHAR_H;
+            if (s_cursor_y + K_CHAR_H > K_HEIGHT)
+                return;
+            continue;
+        }
+
         if (s_cursor_x + K_CHAR_W > K_WIDTH) {
+            /* Wrap: the glyphs drawn so far belong to the line being
+             * wrapped, so flush them at THAT line's band before the
+             * buffer starts collecting the next one -- flushing once at
+             * the end (as an earlier version did) sent the pre-wrap text
+             * to the final band's window, merged with or overwritten by
+             * whatever was drawn after the wrap. */
+            st7789_flush_row();
             s_cursor_x = 0;
             s_cursor_y += K_CHAR_H;
         }

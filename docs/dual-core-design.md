@@ -637,7 +637,7 @@ fit core1's.
   bus-functional masters: lock mutual exclusion under contention, FIFO
   empty/full/overflow flags and levels, IRQ levels, doorbell set/clear, the
   core0-only rule, the GPIO aliases.
-- **`simdual` (the real SoC, six images):** `dualcore` (the start-up rules,
+- **`simdual` (the real SoC, five images):** `dualcore` (the start-up rules,
   the mailbox RAM, the boot ROM's two ports), `dualcore_stop` (stopping core1
   mid-transfer), `dualcore_own` (peripheral ownership, interrupt routing, the
   aliases) and, since step 5, `dualcore_sync` (the upper API layer): both
@@ -650,32 +650,13 @@ fit core1's.
   and the log ring (512 known characters through it while core0 drains,
   then `ipc_log_drain()`). The counter check was mutation-checked: with the
   mutex's internal lock skipped, it comes out at 77 instead of 20,000.
-  The fifth, `dualslide_synth` (`+MODE=4`), is the two-core slideshow
-  (`fw/examples/dualslide/`) with a synthetic frame stream: core 0 fills three
-  shared 1 KB buffers and hands them to core 1 through two queues, core 1
-  draws them on the JA SPI, and the testbench checks the captured wire --
-  every command and data byte of four 5000-byte frames in order, none lost or
-  duplicated -- plus that core 1 touched only the IPC block, the mailbox RAM
-  and the two display blocks, core 0 never reached either display block, and
-  neither core recorded a bus fault. It was mutation-checked four ways
-  (a buffer handed over before it was filled, written after it was handed
-  over, returned before it was drawn, never returned): each fails the test.
-  The sixth, `dualcore_sd` (`+MODE=5`, `fw/examples/dualcore/sd_test.c`),
-  runs the real SD driver (`fw/devices/sdspi/sdspi.c`) against a behavioral
-  SPI-mode card (`sim/sdcard_model.v`) on SPI1, through the SPI block's burst
-  path (`RXN`/`RXW`), with the CPU executing from flash and the cache
-  evicted before every step so the driver's loop takes real misses. It walks
-  the stream states (open a CMD18 stream, continue it, continue it with a
-  single block, break it for a CMD17, reopen, close, reopen after a close),
-  checks every byte of every block, and the testbench checks the card's side:
-  exactly three CMD18, one CMD17 and three CMD12, and no command sent while a
-  read was open. It exists because the host test (`simsd`) runs the driver
-  against a mock SPI and the display test only exercises `TXW`, so nothing
-  had run the driver, the SPI block and a CPU that stalls together -- and the
-  first hardware run of the burst path hung on exactly that. Mutation-checked:
-  with the RX engine's backpressure removed the image hangs in its first block
-  (LEDs frozen at 0x0003, the board's symptom), and with `RXW`'s byte order
-  reversed it fails its first pattern check (0xE011).
+  The fifth, `dualcore_dma` (`+MODE=4`), tests the DMA engine itself on both
+  cores: memory to memory with the finish interrupt, a chain, 1 KB to the display
+  wire while the CPU hammers the same mailbox RAM, an SD block received from
+  SPI1, and one access refused for each core. The testbench counts what only the
+  wires show (the 1024 display bytes, the engine's two refusals, the card's
+  commands); three SoC-level mutations are caught (ownership check off, interrupt
+  to the wrong core, `arb3`'s transaction lock off).
   Writing it turned up a bug in the upper layer, fixed in the same change: the
   waiting calls documented that they let the doorbell's reserved bit through
   (`DB_IE`, per core and 0 after reset) but never did, so a sleeper was only
@@ -690,9 +671,10 @@ fit core1's.
 - **Access mask:** a forbidden access must return 0, drop the write and record
   the address and kind in the right core's BUSFAULT; writes after the lock bit
   must have no effect.
-- **On the board:** `dualcore`, `dualcore_sync` and the two-core slideshow
-  `dualslide` (core0 reads the SD card, core1 draws) run (see "Open items and
-  risks"); per-core cache hit/miss counters, to see what the private caches
+- **On the board:** `dualcore`, `dualcore_sync` and, at the time, the two-core
+  slideshow `dualslide` (core0 reads the SD card, core1 draws; since removed, its
+  measurements below stay as the record of the optimisation path) run (see "Open
+  items and risks"); per-core cache hit/miss counters, to see what the private caches
   cost, are still open.
 
 ## Implementation order
@@ -734,13 +716,14 @@ board, has been started and is **partly done**.
   ports read at once, a restart of core 1, and the mutex-protected counter
   reaching exactly 20,000 from both cores, plus the semaphore, queue, message
   pool and log ring.
-- **`dualslide` on the board** (the two-core slideshow: core 0 owns the UART and
+- **`dualslide` on the board** (removed since; kept as the record of the optimisation path. The two-core slideshow: core 0 owns the UART and
   the SD card on Pmod JB, core 1 owns the display on Pmod JA, three 1 KB shared
   buffers handed over through two queues): the images appeared on the display,
   and a 45 s UART capture holds 21 frames -- the ten images twice, then
   `IMG1` -- each one 158 ms (three of them 161-163 ms), with no error line from
   either core. This is the first board run where both cores do real, concurrent
-  I/O work. The single-core `slideshow` now prints the same per-frame line (read
+  I/O work. The single-core `slideshow` (the version of that time, since rewritten, see the
+  end of this list) now prints the same per-frame line (read
   plus draw, `f_open` and the pause left out, the same interval `dualslide`
   times): **253 ms** on all 17 frames of a 40 s capture, against 158 ms, so the
   two-core pipeline is 1.60 times faster (95 ms, 37.5 % less per frame; 4.0 to
@@ -815,6 +798,21 @@ board, has been started and is **partly done**.
   wire), core 1 now waiting 6.0 ms for data and `read` 42.2 ms the limit,
   images unchanged. A pointer that is not word-aligned keeps the byte loop.
 
+  The last step was the DMA engine ([DMA engine](dma-design.md)): the display's
+  chunks and the SD blocks, both in the mailbox RAM, are moved by channels instead
+  of by the CPU. **The frame stays 45 ms** (the SD side limits it), but core 1 is
+  in the display driver 37.6 ms a frame of which only about 1.9 ms is its own
+  work, and core 0's `f_read` (42.7 ms) waits 36.8 ms for the block's channel.
+  That wait was a poll when this was measured; it is a sleep in `waitirq` now (see [DMA engine](dma-design.md#waiting-for-a-channel)).
+  A last variant skips RAM altogether: on **one core**, each 512-byte block goes
+  from the card to the display by a channel ([DMA engine](dma-design.md#the-card-straight-to-the-display)),
+  **39 ms a frame**, faster than the two-core 45 ms because reading and drawing are
+  one pass and the per-chunk hand-offs are gone.
+  The first board run of the burst path's other end exposed a second bug the
+  simulations had hidden: with CPHA=1 the seamless reload moved MOSI on the
+  edge the display latches on, which the display showed as colour distortion (see
+  [Peripherals](peripherals.md#spi-master-pmod-ja)); fixed, the colours are right.
+
   The first board run did not work, and the way it failed is worth keeping:
   every SD block read hung, at a different word on each run (64, 96), with the
   engine idle, `RXN` at 0 and a byte or two still in the FIFO. The cause was
@@ -830,8 +828,17 @@ board, has been started and is **partly done**.
   inside the read loop starve the FIFO themselves (a print costs ~87 us a
   byte against 16 clocks), so a trace there changes the failure it is chasing;
   the LEDs, one store, did not. The fix, and tests that fail without it, are
-  described under `simdual` above (mode 5) and in
-  [Verification status](verification.md).
+  described in [Verification status](verification.md).
+- **The two-core test images on the board** (LED verdict 0x600D): `dualcore`,
+  `dualcore_stop` (core 1 stopped in the middle of an SPI byte), `dualcore_sync`
+  (the mutex/semaphore/queue layer, re-run after the doorbell-wake fix, so the
+  sleeping-wait phase now has a board result), `dualcore_own` (peripheral ownership,
+  refused accesses, the `ACCESS` lock; the interrupt-routing step needs switch 0 and
+  btnU pressed, so the image waits a minute for them -- with the simulation's 20 ms
+  it showed check 7 failed, a test-design limit, not hardware) and `dualcore_dma`
+  (the DMA engine on both cores: copy, chain, interrupt routing to the starting
+  core, a refused access for each core, 1 KB to the display while the CPU hammers
+  the same mailbox RAM, an SD block compared with the CPU's own read of it).
 - **Not verified on the board:** `audio_dac` (the I2C DAC was not attached); per-core cache hit/miss counters (not
   implemented); behaviour over a long run or across temperature; the UART
   output of `dualcore_sync`'s final log drain and of `slideshow`'s start-up

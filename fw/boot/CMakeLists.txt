@@ -32,7 +32,9 @@ set(BOOT_SRCS
 
 set(BOOT_LDSCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/bootloader.ld")
 
-# 1 Mbaud (50 MHz / (48+2)) and the real sync/frame-idle windows -- one
+# ~1.02 Mbaud (the UART counts DIV+1 clocks per bit, so DIV=48 at 50 MHz is
+# 50e6/49; isp.py's nominal 1,000,000 sits ~2% below it, inside UART framing
+# tolerance in both directions) and the real sync/frame-idle windows -- one
 # bootloader build, used on hardware and in simulation alike (sim/tb_isp.v
 # waits out the real BOOT_WAIT_CYCLES/FRAME_IDLE_CYCLES windows).
 # FLASH_PHYS_BASE comes from fw/CMakeLists.txt's FLASH_OFFSET instead of

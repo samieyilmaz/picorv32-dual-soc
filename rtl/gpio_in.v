@@ -112,6 +112,15 @@ module gpio_in #(
     reg [CFGW-1:0] cfg;
     integer k;
 
+    /* The value CFG has after this cycle's write, if one is landing. `hit`
+     * below must be evaluated against THIS, not the stale register: a CFG
+     * write granted on a strobe cycle that has an edge would otherwise
+     * consume the edge under the old configuration -- the level register
+     * still advances, so an event the write was enabling is lost. */
+    wire [CFGW-1:0] cfg_next = cfg_write
+        ? ((cfg & ~byte_mask[CFGW-1:0]) | (wdata & byte_mask[CFGW-1:0]))
+        : cfg;
+
     always @(posedge clk) begin
         if (!resetn) begin
             cfg <= {CFGW{1'b0}};
@@ -127,8 +136,8 @@ module gpio_in #(
     genvar gi;
     generate
         for (gi = 0; gi < WIDTH; gi = gi + 1) begin : cfg_split
-            assign cfg_rise[gi] = cfg[2*gi];
-            assign cfg_fall[gi] = cfg[2*gi + 1];
+            assign cfg_rise[gi] = cfg_next[2*gi];
+            assign cfg_fall[gi] = cfg_next[2*gi + 1];
         end
     endgenerate
 

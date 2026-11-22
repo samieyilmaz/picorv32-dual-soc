@@ -14,8 +14,8 @@ module bram #(
     parameter integer WORDS = 8192          /* 8192 x 32b = 32 KB */
 ) (
     input             clk,
-    input             sel,
-    input      [31:0] addr,                 /* byte address */
+    input             sel,       /* valid && block address match (no hold-through handshake: one cycle is enough) */
+    input      [31:0] addr,      /* byte address */
     input      [31:0] wdata,
     input      [ 3:0] wstrb,
     output reg [31:0] rdata

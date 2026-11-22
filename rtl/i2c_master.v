@@ -103,11 +103,14 @@
  * SDA only ever changes while SCL is being (re)asserted low in the same
  * state (or, for the START/STOP edge itself, is the deliberate edge) --
  * never while SCL has been stably released high for a full phase -- so no
- * state here can produce a spurious START/STOP. Two states that both
- * release SCL and SDA together (e.g. IDLE followed immediately by a fresh
- * START) is not such a violation: both lines rising together, from a
- * state where neither was "stably high" a moment before, is not a
- * transition of one line while the other is high.
+ * state here can produce a spurious START/STOP. That includes the
+ * repeated START from a parked bus: SDA is released while SCL is still
+ * held low (START_A), SCL is released only once SDA has had its phase to
+ * rise (START_B), and only then does SDA fall while SCL is high (START_C,
+ * the edge). Releasing both from the parked state in one clock, as an
+ * earlier version did, let the two pull-ups race: a slave whose SCL
+ * crosses VIH first observes SDA rising while SCL is high -- a STOP -- in
+ * the middle of what was meant to be a repeated START.
  *
  * ---------------- state machine ----------------
  * IDLE dispatches on whichever register write/read is pending (CTRL.START,
@@ -127,9 +130,11 @@
  * latch as a spurious extra clock edge, shifting every bit after it.
  *
  *   START_A -> START_B -> START_C -> DONE
- *     release both lines, wait a phase (bus settles high) -> drive SDA
- *     low while SCL is released/high (the START edge) -> drive SCL low
- *     again (parked, ready for a byte) -> done.
+ *     release SDA (held low with the parked bus if this is a repeated
+ *     START, a no-op settle if the bus is idle) -> release SCL, so it
+ *     rises while SDA is already stably high -> drive SDA low while SCL
+ *     is released/high (the START edge) -> done, where the S_DONE park
+ *     drives SCL low again (ready for a byte's BIT_A).
  *
  *   STOP_A -> STOP_B -> STOP_C -> DONE
  *     drive both lines low (a known starting point) -> release SCL, wait
@@ -348,9 +353,25 @@ module i2c_master (
                 if (bus_open) begin scl_oe_r = 1'b1; sda_oe_r = 1'b1; end /* transaction still open: stay parked, no glitch */
                 else          begin scl_oe_r = 1'b0; sda_oe_r = 1'b0; end /* genuinely idle: released */
             end
-            S_START_A: begin scl_oe_r = 1'b0; sda_oe_r = 1'b0; end /* release both, settle high */
-            S_START_B: begin scl_oe_r = 1'b0; sda_oe_r = 1'b1; end /* START edge: SDA falls while SCL high */
-            S_START_C: begin scl_oe_r = 1'b1; sda_oe_r = 1'b1; end /* parked: SCL low, ready for a byte */
+            S_START_A: begin
+                /* From a parked bus (repeated START): SCL stays low while
+                 * SDA is released, so SDA rises with SCL low -- no STOP can
+                 * be decoded. From a genuinely idle bus both lines are
+                 * already released, so this is a no-op settle phase. */
+                scl_oe_r = bus_open;   /* held low when parked, already released when idle */
+                sda_oe_r = 1'b0;
+            end
+            S_START_B: begin
+                /* SCL released only now: it rises while SDA is stably high,
+                 * which is a clock, not a STOP (SDA is not rising). */
+                scl_oe_r = 1'b0;
+                sda_oe_r = 1'b0;
+            end
+            S_START_C: begin
+                /* The START edge: SDA falls while SCL is high. */
+                scl_oe_r = 1'b0;
+                sda_oe_r = 1'b1;
+            end
             S_STOP_A:  begin scl_oe_r = 1'b1; sda_oe_r = 1'b1; end /* known starting point: both low */
             S_STOP_B:  begin scl_oe_r = 1'b0; sda_oe_r = 1'b1; end /* release SCL, settle high; SDA still low */
             S_STOP_C:  begin scl_oe_r = 1'b0; sda_oe_r = 1'b0; end /* STOP edge: SDA rises while SCL high */
@@ -358,7 +379,7 @@ module i2c_master (
             S_BIT_B:   begin scl_oe_r = 1'b0; sda_oe_r = bit_sda_oe; end
             S_DONE: begin
                 case (op)
-                    OP_START: begin scl_oe_r = 1'b1; sda_oe_r = 1'b1; end /* matches S_START_C */
+                    OP_START: begin scl_oe_r = 1'b1; sda_oe_r = 1'b1; end /* parks both low: SCL's falling edge ends the START, ready for a byte's BIT_A */
                     OP_STOP:  begin scl_oe_r = 1'b0; sda_oe_r = 1'b0; end /* matches S_STOP_C */
                     default:  begin scl_oe_r = 1'b1; sda_oe_r = bit_sda_oe; end /* WRITE/READ: falling edge ending the ACK/NACK bit */
                 endcase

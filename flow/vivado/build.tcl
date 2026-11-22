@@ -16,6 +16,8 @@ read_verilog [list \
     $root/rtl/flash_cache.v       \
     $root/rtl/arb_flash.v         \
     $root/rtl/arb2.v              \
+    $root/rtl/arb3.v              \
+    $root/rtl/dma.v               \
     $root/rtl/ipc.v               \
     $root/rtl/gpio_in.v           \
     $root/rtl/busfault.v          \

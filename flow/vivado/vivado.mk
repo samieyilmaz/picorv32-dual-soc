@@ -11,6 +11,13 @@ mcs: bit | $(BUILD)
 	    -source $(ROOT)/flow/vivado/mcs.tcl
 
 program: | $(BUILD)
+	@test -s $(BUILD)/top.mcs || { \
+	    echo "E: $(BUILD)/top.mcs does not exist -- run 'make mcs' first" >&2; \
+	    exit 1; \
+	}
+	@if [ $(BUILD)/top.mcs -ot $(BUILD)/top.bit ]; then \
+	    echo "W: top.mcs is older than top.bit -- it flashes a stale bitstream; consider 'make mcs' first" >&2; \
+	fi
 	cd $(BUILD) && $(VIVADO) -mode batch -nojournal -log program.log \
 	    -source $(ROOT)/flow/vivado/program.tcl
 

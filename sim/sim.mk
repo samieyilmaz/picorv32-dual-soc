@@ -8,6 +8,8 @@ RTL     := $(ROOT)/rtl/vendor/picorv32.v   \
            $(ROOT)/rtl/flash_cache.v       \
            $(ROOT)/rtl/arb_flash.v         \
            $(ROOT)/rtl/arb2.v              \
+           $(ROOT)/rtl/arb3.v              \
+           $(ROOT)/rtl/dma.v               \
            $(ROOT)/rtl/ipc.v               \
            $(ROOT)/rtl/gpio_in.v           \
            $(ROOT)/rtl/busfault.v          \
@@ -51,6 +53,11 @@ SPISRC := $(ROOT)/rtl/spi_master.v $(ROOT)/sim/tb_spi_master.v
 
 # Randomised stress for the same block's RX burst path (see its header).
 SPISTRESSSRC := $(ROOT)/rtl/spi_master.v $(ROOT)/sim/tb_spi_stress.v
+
+# Standalone testbenches for the 3-master arbiter and the DMA engine -- no
+# soc.v, no firmware build.
+ARB3SRC := $(ROOT)/rtl/arb3.v $(ROOT)/sim/tb_arb3.v
+DMASRC  := $(ROOT)/rtl/dma.v $(ROOT)/sim/tb_dma.v
 
 # Standalone testbench for the GPIO output block alone (JA_GPIO/JB_GPIO) --
 # no soc.v, no firmware build.
@@ -106,14 +113,12 @@ simisp:
 
 # Two-core test: boots the real SoC straight into the app (the app image goes
 # into the flash model, the first ROM words jump to it -- sim/tb_dual.v says
-# why) and runs six images on one Verilator build: dualcore (core 1 writes
+# why) and runs five images on one Verilator build: dualcore (core 1 writes
 # the mailbox RAM and sends a FIFO word, and uses the peripheral it was given),
 # dualcore_stop (core 1 stopped in the middle of an SPI byte), dualcore_own
 # (peripheral ownership, interrupt routing, the GPIO aliases) and
-# dualcore_sync (the upper API layer; the 20000 mutex counter) and
-# dualslide_synth (the two-core slideshow with a synthetic frame stream: the
-# bytes core 1 shifts out of the display SPI are checked) and dualcore_sd (the
-# real SD driver against a modelled card, through the SPI burst path). The test needs
+# dualcore_sync (the upper API layer; the 20000 mutex counter) and dualcore_dma
+# (the DMA engine on both cores, with an SD block from the modelled card). The test needs
 # variable addresses of the dualcore and dualcore_sync images, which it reads
 # from the link map: symaddr gives the hex address of a symbol without the 0x.
 symaddr = $$(awk '$$2 == "$(2)" && $$1 ~ /^0x/ { sub(/^0x/, "", $$1); print $$1; exit }' $(FWOUT)/$(1).map)
@@ -125,8 +130,7 @@ simdual:
 	$(FW_BUILD) dualcore_stop_image
 	$(FW_BUILD) dualcore_own_image
 	$(FW_BUILD) dualcore_sync_image
-	$(FW_BUILD) dualcore_sd_image
-	$(FW_BUILD) dualslide_synth_image
+	$(FW_BUILD) dualcore_dma_image
 	@mkdir -p $(SIMDIR)
 	$(VERILATOR) --binary --timing -Wno-fatal -Wno-lint -Wno-style \
 	    --top-module tb_dual -GBOOTROM_INIT=\"$(FWOUT)/bootloader.hex\" \
@@ -139,8 +143,7 @@ simdual:
 	cd $(SIMDIR) && ./tb_dual_vl/tb_dual +MODE=2 +APP=$(FWOUT)/dualcore_own.hex
 	cd $(SIMDIR) && ./tb_dual_vl/tb_dual +MODE=3 +APP=$(FWOUT)/dualcore_sync.hex \
 	    +CNT=$(call symaddr,dualcore_sync,dc_counter)
-	cd $(SIMDIR) && ./tb_dual_vl/tb_dual +MODE=4 +APP=$(FWOUT)/dualslide_synth.hex
-	cd $(SIMDIR) && ./tb_dual_vl/tb_dual +MODE=5 +APP=$(FWOUT)/dualcore_sd.hex
+	cd $(SIMDIR) && ./tb_dual_vl/tb_dual +MODE=4 +APP=$(FWOUT)/dualcore_dma.hex
 
 simcache:
 	$(call run_sim,tb_flash_cache,$(CACHESRC),)
@@ -160,6 +163,12 @@ simseg7:
 simspi:
 	$(call run_sim,tb_spi_master,$(SPISRC),)
 	$(call run_sim,tb_spi_stress,$(SPISTRESSSRC),)
+
+simarb3:
+	$(call run_sim,tb_arb3,$(ARB3SRC),)
+
+simdma:
+	$(call run_sim,tb_dma,$(DMASRC),)
 
 simgpioout:
 	$(call run_sim,tb_gpio_out,$(GPIOOUTSRC),)
@@ -183,4 +192,4 @@ simsd:
 	    $(ROOT)/sim/sdspi_host_test.c $(ROOT)/fw/devices/sdspi/sdspi.c
 	$(SIMDIR)/sdspi_host_test
 
-.PHONY: simisp simdual simcache simarb simgpio simbusfault simseg7 simspi simgpioout simi2c simipc simsd
+.PHONY: simisp simdual simcache simarb simarb3 simdma simgpio simbusfault simseg7 simspi simgpioout simi2c simipc simsd

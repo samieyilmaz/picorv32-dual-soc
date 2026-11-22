@@ -32,6 +32,14 @@
 SPI_TypeDef host_spi1;
 uint32_t    host_cycles;
 
+/* the mock DMA engine's world (sim/host/dma.h): the "mailbox RAM" and its knobs */
+uint8_t     host_mbox[MBOX_SIZE];
+int         host_dma_fail_next;
+int         host_dma_starts;
+uint32_t    host_dma_status;
+uint8_t     host_lcd[1 << 16];
+uint32_t    host_lcd_n;
+
 #define NSECT 0x100000u
 
 static uint8_t img(uint32_t n, uint32_t i)
@@ -388,6 +396,100 @@ static void test_g_noncontiguous(void)
     CHECK(C.violations == 0);
 }
 
+/* Blocks whose destination is in shared memory (the mailbox RAM, which the DMA
+ * engine reaches) are moved by a DMA channel, anything else by the CPU, and the
+ * two must be indistinguishable to the card and to the data. A failed transfer
+ * must come back as an I/O error with the stream closed, and the next read must
+ * start clean. */
+static void test_h_dma(void)
+{
+    printf("(h) blocks in shared memory go by DMA\n");
+    const uint32_t L = 3000;
+    uint8_t *m = host_mbox;
+    fresh();
+    host_dma_starts = 0;
+
+    for (uint32_t k = 0; k < 8; k++) {
+        memset(m, 0, 1024);
+        CHECK(sdspi_read_blocks(L + 2 * k, m, 2) == SDSPI_OK);
+        CHECK(data_ok(m, L + 2 * k, 2));
+    }
+    CHECK(host_dma_starts == 16);                    /* one transfer per block */
+    CHECK(C.n18 == 1 && C.n12 == 0);                 /* one stream, as with the CPU path */
+
+    /* the same stream continued into a private buffer: the CPU moves it */
+    int before = host_dma_starts;
+    memset(buf, 0, 1024);
+    CHECK(sdspi_read_blocks(L + 16, buf, 2) == SDSPI_OK);
+    CHECK(data_ok(buf, L + 16, 2));
+    CHECK(host_dma_starts == before);
+    CHECK(C.n18 == 1);
+
+    /* a pointer in shared memory that is not word aligned: not DMA either */
+    CHECK(sdspi_read_block(L + 18, m + 1) == SDSPI_OK);
+    CHECK(data_ok(m + 1, L + 18, 1));
+    CHECK(host_dma_starts == before);
+
+    /* and a word-aligned one, as a single block, is */
+    CHECK(sdspi_read_block(L + 19, m + 512) == SDSPI_OK);
+    CHECK(data_ok(m + 512, L + 19, 1));
+    CHECK(host_dma_starts == before + 1);
+    CHECK(sdspi_dma_wait_cycles() > 0);              /* the wait was counted */
+
+    /* a transfer that fails: I/O error, the stream closed, the next read clean */
+    CHECK(sdspi_read_blocks(L + 20, m, 2) == SDSPI_OK);   /* reopens a stream */
+    int n12_before = C.n12;
+    host_dma_fail_next = 1;
+    CHECK(sdspi_read_blocks(L + 22, m, 2) == SDSPI_ERR_IO);
+    CHECK(C.n12 == n12_before + 1);                  /* the stream was closed */
+    CHECK(sdspi_read_blocks(L + 22, m, 2) == SDSPI_OK);
+    CHECK(data_ok(m, L + 22, 2));
+    CHECK(sdspi_stream_end() == SDSPI_OK);
+    CHECK(C.violations == 0);
+}
+
+/* A block read into SDSPI_DISPLAY_SINK goes card -> display, no RAM: the 512 data
+ * bytes of each block, in order, and only them (not the token or the CRC); reads
+ * into any other address in between are not diverted; a failed transfer is an I/O
+ * error with the stream closed. */
+static void test_i_display_sink(void)
+{
+    printf("(i) reads into the display sink go card -> display\n");
+    const uint32_t L = 4000;
+    fresh();
+    host_lcd_n = 0;
+
+    CHECK(sdspi_read_blocks(L, SDSPI_DISPLAY_SINK, 3) == SDSPI_OK);
+    CHECK(host_lcd_n == 3 * 512);
+    CHECK(data_ok(host_lcd, L, 3));                  /* token and CRC bytes would shift this */
+    CHECK(C.n18 == 1);
+
+    /* the same stream continued, one block at a time through the sink */
+    CHECK(sdspi_read_block(L + 3, SDSPI_DISPLAY_SINK + 1024) == SDSPI_OK);
+    CHECK(host_lcd_n == 4 * 512);
+    CHECK(data_ok(host_lcd + 3 * 512, L + 3, 1));
+    CHECK(C.n18 == 1);
+
+    /* a read into RAM in the middle (FatFs reading its FAT) is not diverted */
+    uint32_t before = host_lcd_n;
+    CHECK(sdspi_read_block(9000, buf) == SDSPI_OK);
+    CHECK(data_ok(buf, 9000, 1));
+    CHECK(host_lcd_n == before);
+
+    /* and the sink works after it, from a new position */
+    CHECK(sdspi_read_blocks(L + 100, SDSPI_DISPLAY_SINK, 2) == SDSPI_OK);
+    CHECK(host_lcd_n == before + 2 * 512);
+    CHECK(data_ok(host_lcd + before, L + 100, 2));
+
+    /* a transfer that fails */
+    int n12_before = C.n12;
+    host_dma_fail_next = 1;
+    CHECK(sdspi_read_blocks(L + 102, SDSPI_DISPLAY_SINK, 2) == SDSPI_ERR_IO);
+    CHECK(C.n12 == n12_before + 1);
+    CHECK(sdspi_stream_end() == SDSPI_OK);
+    CHECK(C.violations == 0);
+}
+
 int main(void)
 {
     test_a_init();
@@ -397,6 +499,8 @@ int main(void)
     test_e_write_and_reinit();
     test_f_token_timeout();
     test_g_noncontiguous();
+    test_h_dma();
+    test_i_display_sink();
 
     printf("%d checks, %d failed\n", checks, fails);
     printf(fails ? "RESULT: FAIL\n" : "RESULT: PASS\n");

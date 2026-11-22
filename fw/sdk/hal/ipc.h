@@ -277,7 +277,12 @@ extern void (*volatile ipc_core1_fn)(void);
  * core 1"), which this waits for, up to IPC_STOP_TIMEOUT_MS. Returns IPC_OK
  * with core 1 held, IPC_ERR_TIMEOUT with the stop still pending, or
  * IPC_ERR_NOT_CORE0. Stopping core 1 also releases its locks and empties its
- * RX FIFO and doorbell bits; anything it left in the mailbox RAM stays. */
+ * RX FIFO and doorbell bits; anything it left in the mailbox RAM stays --
+ * including the UPPER layer's objects: a mutex_t core 1 held stays
+ * held=1/owner=1 forever (mutex_unlock refuses core 0, and a restarted
+ * core 1 does not re-init it), so a stop-then-restart program needs its
+ * own convention for re-initialising shared objects in that window if the
+ * stopped core might have held one. */
 static inline int core1_stop(void)
 {
     if (core_id() != 0)
@@ -880,6 +885,13 @@ static inline int queue_try_pop(queue_t *q, void *item)
             uint32_t *dst = (uint32_t *)item;
             for (uint32_t i = 0; i < q->item_words; i++)
                 dst[i] = src[i];
+            /* Publish only after the copy: without this barrier the
+             * compiler may sink the slot reads past the q->head++ that
+             * frees the slot, racing a pusher (same or other core) that
+             * has already seen head advance and is overwriting the slot
+             * we are still reading -- the mirror of the barrier
+             * queue_try_push has before its q->tail++. */
+            ipc_barrier();
             q->head++;
             r = IPC_OK;
         }
@@ -943,9 +955,9 @@ static inline int queue_pop(queue_t *q, void *item, uint32_t timeout)
 /* may use it.                                                                */
 
 #define IPC_SDK_MBOX     (MBOX_BASE + 0x1000u)     /* 0x60001000: the SDK's half */
-#define IPC_RING         ((ipc_ring_t *)IPC_SDK_MBOX)
+#define IPC_POOL         ((ipc_pool_t *)IPC_SDK_MBOX)              /* +0x000, 8 B */
+#define IPC_RING         ((ipc_ring_t *)(IPC_SDK_MBOX + 0x010u))   /* +0x010, ends at +0x418 */
 #define IPC_RING_SIZE    1024u                     /* bytes; a power of two (index mask) */
-#define IPC_POOL         ((ipc_pool_t *)(IPC_SDK_MBOX + 0x400u))
 #define IPC_MSG_BLOCKS   ((msg_t *)(IPC_SDK_MBOX + 0x440u))
 #define IPC_MSG_COUNT    47u                       /* 47 * 64 B = the rest of the RAM */
 
@@ -981,6 +993,14 @@ typedef struct {
     volatile uint8_t  buf[IPC_RING_SIZE];
 } ipc_ring_t;
 
+/* Pin the fixed layout above: the pool must fit below the ring, and the
+ * ring (head + tail + 1 KB) must end below the message blocks -- with no
+ * such assert this header once shipped a ring at +0x000 whose buffer's
+ * last 8 bytes aliased the pool at +0x400, so a busy log corrupted the
+ * free list. */
+_Static_assert(sizeof(ipc_pool_t) <= 0x10u, "ipc pool must fit below the ring");
+_Static_assert(0x10u + sizeof(ipc_ring_t) <= 0x440u, "ipc ring must end below the message blocks");
+
 /* Build the free list: every block free, chained through themselves. Call
  * it once, from core 0, before core 1 runs (and again only if no block can
  * be in flight -- it makes every block free, so a restart with a message
@@ -1012,7 +1032,7 @@ static inline msg_t *msg_alloc(void)
     msg_t *m = 0;
     if (ipc_sdk_lock(IPC_LOCK_MSG) == IPC_OK) {
         uint32_t h = IPC_POOL->free_head;
-        if (h != IPC_MSG_NONE) {
+        if (h != IPC_MSG_NONE && h < IPC_MSG_COUNT) {
             m = &IPC_MSG_BLOCKS[h];
             IPC_POOL->free_head = *(volatile uint32_t *)m;  /* the block's link word */
             IPC_POOL->free_count--;
@@ -1038,9 +1058,19 @@ static inline int msg_send(msg_t *m)
     if (i >= IPC_MSG_COUNT)
         return IPC_ERR_ARG;             /* not one of the pool's blocks */
     ipc_barrier();
-    if (!fifo_can_send())
+    /* The can-send check and the push are two bus transactions, so an
+     * interrupt handler on THIS core running its own msg_send could slip
+     * between them and steal the last free FIFO word -- the outer push
+     * would then land on a full FIFO and be dropped by hardware with no
+     * error back here, leaking the block. Mask, like every other
+     * check-then-act in the upper layer. */
+    uint32_t im = ipc_sdk_mask();
+    if (!fifo_can_send()) {
+        ipc_sdk_restore(im);
         return IPC_ERR_BUSY;
+    }
     fifo_send(IPC_MSG_MARK | i);
+    ipc_sdk_restore(im);
     return IPC_OK;
 }
 

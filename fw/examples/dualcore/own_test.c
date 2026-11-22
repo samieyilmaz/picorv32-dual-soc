@@ -165,7 +165,10 @@ int main(void)
     SWITCH->CFG = GPIOIN_EDGE_RISING;
     BUTTON->CFG = GPIOIN_EDGE_RISING;
     show(0x7F00);                                  /* the testbench raises sw[0] and btn[0] */
-    deadline_t d = deadline_start(20);
+    /* In the simulation the pins go up at once; on the board a person does it --
+     * switch 0 up, btnU pressed -- so the wait is long. The loop ends the moment
+     * both edges are seen, so the length costs the simulation nothing. */
+    deadline_t d = deadline_start(60000);
     while ((SWITCH->PEND & 1) == 0 || (BUTTON->PEND & 1) == 0)
         if (deadline_expired(d))                   fail(7);
     for (uint32_t r = 0; r < 16; r++) {

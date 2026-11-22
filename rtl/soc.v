@@ -62,9 +62,12 @@
  *   0x40030000-0x40030FFF  IPC block         CORE_ID, hardware locks, FIFOs, doorbell,
  *                                            core 1 run control, IRQ 6/7 (rtl/ipc.v);
  *                                            undecoded offsets fault inside the block
- *   0x60000000-0x60001FFF  8 KB mailbox RAM  shared by both cores (rtl/bram.v behind its
- *                                            own rtl/arb2.v): the firmware's .shared and
- *                                            .shared_bss sections
+ *   0x40040000-0x400400FF  DMA               four channels, SRC/DST/CNT/CTRL/STATUS each,
+ *                                            INTR/ACTIVE; open to both cores (rtl/dma.v)
+ *   0x60000000-0x60001FFF  8 KB mailbox RAM  shared by both cores and reachable by the
+ *                                            DMA (rtl/bram.v behind its own rtl/arb3.v):
+ *                                            the firmware's .shared and .shared_bss
+ *                                            sections
  *   0xE000ED00             BUSFAULT          first unmapped bus access, IRQ 5
  *                                            (rtl/busfault.v)
  *
@@ -130,6 +133,8 @@ module soc #(
     input         clk,
     input         resetn,
 
+    /* Level that goes high when any tile traps (picorv32 parks there);
+     * board/basys3/top.v ORs it onto the LEDs so a hang is visible. */
     output        trap,
 
     output [15:0] leds,
@@ -175,7 +180,11 @@ module soc #(
     output        i2c_sda_oe,
     input         i2c_sda_i,
 
-    /* QSPI flash, split into the three-signal form the pads need */
+    /* QSPI flash, split into the three-signal form the pads need: *_oe
+     * drives the pad's tristate (board/basys3/top.v wires it to the IOBUF's
+     * active-low .T, and *_do through the buffer that only matters when the
+     * pad drives), *_do is the pad's output data, *_di its input data.
+     * STARTUPE2 supplies CCLK (top.v), so flash_clk is the data input. */
     output        flash_csb,
     output        flash_clk,
     output        flash_io0_oe, flash_io1_oe, flash_io2_oe, flash_io3_oe,
@@ -293,6 +302,13 @@ module soc #(
      * the same as for an undecoded peripheral offset: a BUSFAULT record. */
     localparam [31:0] IPC_BASE      = 32'h4003_0000;  localparam integer IPC_BITS      = 12;  /*  4 KB  */
 
+    /* DMA engine's registers (rtl/dma.v): 256 bytes, four channels at 0x20
+     * apart plus INTR/ACTIVE at 0x80. Like the IPC block and the mailbox RAM it
+     * is open to both cores (outside the ACCESS mask: ownership of the DMA is
+     * per channel, by whichever core starts it), but unlike them the engine
+     * itself is not allowed to reach it -- see dma_ok below. */
+    localparam [31:0] DMA_BASE      = 32'h4004_0000;  localparam integer DMA_BITS      = 8;   /* 256 B  */
+
     /* Every peripheral sits in a 1 KB slot (bases 1 KB apart, above), so
      * once a slave's arbiter has picked a master, the slave needs only the
      * offset inside its slot: the slot itself was matched per tile before
@@ -396,6 +412,12 @@ module soc #(
      * sources. */
     wire        sw_irq, btn_irq;
     wire [ 1:0] ipc_irq_fifo, ipc_irq_db;   /* bit N = core N */
+    wire [ 1:0] dma_irq;                    /* bit N = core N: a finished channel it started */
+
+    /* The SPI blocks' data requests for the DMA (rtl/dma.v), declared here so
+     * the engine's instance can take them before the blocks themselves appear. */
+    wire        spi_dreq_tx_room,  spi_dreq_rx_ready;
+    wire        spi1_dreq_tx_room, spi1_dreq_rx_ready;
 
     /* The IPC block's ownership registers (ACCESS is used in "Peripheral
      * ownership" below; IRQ_ROUTE here). Declared ahead of their users,
@@ -404,9 +426,9 @@ module soc #(
     wire [19:0] ipc_access;                 /* ACCESS[d] at [2d+1:2d] = {core 1, core 0} */
     wire        ipc_access_lock;
 
-    wire [31:0] tile0_irq = {24'b0, ipc_irq_db[0], ipc_irq_fifo[0], 1'b0,
+    wire [31:0] tile0_irq = {23'b0, dma_irq[0], ipc_irq_db[0], ipc_irq_fifo[0], 1'b0,
                              btn_irq && ipc_irq_route[2], sw_irq && ipc_irq_route[0], 3'b0};
-    wire [31:0] tile1_irq = {24'b0, ipc_irq_db[1], ipc_irq_fifo[1], 1'b0,
+    wire [31:0] tile1_irq = {23'b0, dma_irq[1], ipc_irq_db[1], ipc_irq_fifo[1], 1'b0,
                              btn_irq && ipc_irq_route[3], sw_irq && ipc_irq_route[1], 3'b0};
 
     tile #(
@@ -518,7 +540,8 @@ module soc #(
                        S_SPICFG  = 9,
                        S_IPC     = 10,
                        S_MBOX    = 11,
-                       NS        = 12;
+                       S_DMA     = 12,
+                       NS        = 13;
 
     /* Which shared slave an address hits, as a one-hot (or all-zero) vector.
      * One function for both tiles, so their decodes cannot differ. Each
@@ -558,6 +581,7 @@ module soc #(
             slave_hit[S_SPICFG]  = in_region(a, SPICFG_BASE, SPICFG_BITS);
             slave_hit[S_IPC]     = in_region(a, IPC_BASE,    IPC_BITS);
             slave_hit[S_MBOX]    = in_region(a, MBOX_BASE,   MBOX_BITS);
+            slave_hit[S_DMA]     = in_region(a, DMA_BASE,    DMA_BITS);
         end
     endfunction
 
@@ -660,6 +684,7 @@ module soc #(
     localparam integer SAW = MBOX_BITS;      /* 13: the largest arbitrated window, the 8 KB mailbox RAM */
 
     wire [NS-1:0]     s_valid, s_ready, s_master;
+    wire [NS-1:0]     s_dma;                 /* the granted transaction is the DMA engine's (arb3 slaves only) */
     wire [NS*SAW-1:0] s_addr;
     wire [NS*32-1:0]  s_wdata;
     wire [NS*4-1:0]   s_wstrb;
@@ -667,33 +692,133 @@ module soc #(
     wire [NS-1:0]     t0_ready, t1_ready;    /* each slave's ready, back to the tile it serves */
     wire [NS-1:0]     t1_busy = s_valid & s_master & ~s_ready;   /* tile 1 granted, not yet answered */
 
+    /* ---------------- the DMA engine as a bus master ---------------- */
+
+    /* rtl/dma.v is a third master of the shared slaves, but of three only: the
+     * two SPI blocks (their TXW/RXW registers are what it moves data through)
+     * and the mailbox RAM (what it moves it to and from). Its accesses are
+     * decoded with the same slave_hit() the tiles use and checked against the
+     * same ACCESS mask -- as the core that started the channel, dma_m_owner:
+     * a channel started by a core that may not use SPI1 cannot reach SPI1 by
+     * going through the DMA. The mailbox RAM is open to both cores, so it is
+     * open to the engine. Everything else -- the DMA's own registers, the IPC
+     * block, the other peripherals -- is out of its reach.
+     *
+     * An access that is not allowed is not forwarded to any arbiter: it is
+     * answered at once, ready together with dma_refused, and the engine stops
+     * the channel with an error. The same shape as a tile's unmapped access,
+     * minus the BUSFAULT: no core made it, so no core's fault recorder takes it.
+     * The engine's accesses never take a turn at an arbiter that is not in front
+     * of an allowed slave, so a refused one cannot stall another master. */
+    wire        dma_m_valid, dma_m_owner;
+    wire [31:0] dma_m_addr, dma_m_wdata;
+    wire [ 3:0] dma_m_wstrb;
+
+    wire [NS-1:0] dma_dec = slave_hit(dma_m_addr);
+    wire [NS-1:0] dma_ok;
+    genvar di;
+    generate
+        for (di = 0; di < NS; di = di + 1) begin : dmaok
+            if (di == S_SPI || di == S_SPI1)
+                assign dma_ok[di] = ipc_access[2*di + dma_m_owner];
+            else if (di == S_MBOX)
+                assign dma_ok[di] = 1'b1;
+            else
+                assign dma_ok[di] = 1'b0;
+        end
+    endgenerate
+
+    wire [NS-1:0] dma_pass    = dma_dec & dma_ok;
+    /* An in-flight DMA transaction completes even if its owner's ACCESS
+     * bit is revoked under it -- the same hold term t1_ok gets from
+     * t1_held. Without it, a TXW/RXW write granted by one of the arb3's
+     * would have its s_valid yanked mid-handshake (arb3 follows the
+     * request, not the lock) and the SPI block would drop a half-queued
+     * word. The engine's NEXT access is refused the normal way. */
+    wire [NS-1:0] dma_held;
+    wire [NS-1:0] dma_hit     = dma_m_valid ? (dma_pass | dma_held) : {NS{1'b0}};
+    wire          dma_refused = dma_m_valid && !(|dma_pass) && !(|dma_held);
+    wire [NS-1:0] dma_ready_v;                 /* each arbiter's answer to the engine */
+    wire          dma_m_ready = (|dma_ready_v) || dma_refused;
+    /* The slaves the engine's access resolves to this cycle: newly decoded,
+     * or the one whose in-flight transaction the hold term keeps alive. */
+    wire [NS-1:0] dma_seen = dma_pass | dma_held;
+
+    reg  [31:0]   dma_m_rdata;
+    integer       dri;
+    always @* begin
+        dma_m_rdata = 32'h0000_0000;
+        for (dri = 0; dri < NS; dri = dri + 1)
+            if (dma_seen[dri]) dma_m_rdata = dma_m_rdata | s_rdata[dri*32 +: 32];
+    end
+
     genvar si;
     generate
         for (si = 0; si < NS; si = si + 1) begin : arb
-            arb2 #(.AW(SAW)) u (
-                .clk      (clk),
-                .resetn   (resetn),
+            if (si == S_SPI || si == S_SPI1 || si == S_MBOX) begin : three
+                /* a slave the DMA can reach: rtl/arb3.v, the third master is
+                 * the engine */
+                arb3 #(.AW(SAW)) u (
+                    .clk      (clk),
+                    .resetn   (resetn),
 
-                .m0_valid (t0_hit[si]),
-                .m0_ready (t0_ready[si]),
-                .m0_addr  (t0_ext_addr[SAW-1:0]),
-                .m0_wdata (t0_ext_wdata),
-                .m0_wstrb (t0_ext_wstrb),
+                    .m0_valid (t0_hit[si]),
+                    .m0_ready (t0_ready[si]),
+                    .m0_addr  (t0_ext_addr[SAW-1:0]),
+                    .m0_wdata (t0_ext_wdata),
+                    .m0_wstrb (t0_ext_wstrb),
 
-                .m1_valid (t1_hit[si]),
-                .m1_ready (t1_ready[si]),
-                .m1_held  (t1_held[si]),
-                .m1_addr  (t1_ext_addr[SAW-1:0]),
-                .m1_wdata (t1_ext_wdata),
-                .m1_wstrb (t1_ext_wstrb),
+                    .m1_valid (t1_hit[si]),
+                    .m1_ready (t1_ready[si]),
+                    .m1_held  (t1_held[si]),
+                    .m1_addr  (t1_ext_addr[SAW-1:0]),
+                    .m1_wdata (t1_ext_wdata),
+                    .m1_wstrb (t1_ext_wstrb),
 
-                .s_valid  (s_valid[si]),
-                .s_ready  (s_ready[si]),
-                .s_addr   (s_addr [si*SAW +: SAW]),
-                .s_wdata  (s_wdata[si*32  +: 32]),
-                .s_wstrb  (s_wstrb[si*4   +: 4]),
-                .s_master (s_master[si])
-            );
+                    .m2_valid (dma_hit[si]),
+                    .m2_ready (dma_ready_v[si]),
+                    .m2_held  (dma_held[si]),
+                    .m2_addr  (dma_m_addr[SAW-1:0]),
+                    .m2_wdata (dma_m_wdata),
+                    .m2_wstrb (dma_m_wstrb),
+
+                    .s_valid  (s_valid[si]),
+                    .s_ready  (s_ready[si]),
+                    .s_addr   (s_addr [si*SAW +: SAW]),
+                    .s_wdata  (s_wdata[si*32  +: 32]),
+                    .s_wstrb  (s_wstrb[si*4   +: 4]),
+                    .s_master (s_master[si]),
+                    .s_dma    (s_dma[si])
+                );
+            end else begin : two
+                assign dma_ready_v[si] = 1'b0;
+                assign dma_held[si]     = 1'b0;
+                assign s_dma[si]        = 1'b0;
+                arb2 #(.AW(SAW)) u (
+                    .clk      (clk),
+                    .resetn   (resetn),
+
+                    .m0_valid (t0_hit[si]),
+                    .m0_ready (t0_ready[si]),
+                    .m0_addr  (t0_ext_addr[SAW-1:0]),
+                    .m0_wdata (t0_ext_wdata),
+                    .m0_wstrb (t0_ext_wstrb),
+
+                    .m1_valid (t1_hit[si]),
+                    .m1_ready (t1_ready[si]),
+                    .m1_held  (t1_held[si]),
+                    .m1_addr  (t1_ext_addr[SAW-1:0]),
+                    .m1_wdata (t1_ext_wdata),
+                    .m1_wstrb (t1_ext_wstrb),
+
+                    .s_valid  (s_valid[si]),
+                    .s_ready  (s_ready[si]),
+                    .s_addr   (s_addr [si*SAW +: SAW]),
+                    .s_wdata  (s_wdata[si*32  +: 32]),
+                    .s_wstrb  (s_wstrb[si*4   +: 4]),
+                    .s_master (s_master[si])
+                );
+            end
         end
     endgenerate
 
@@ -759,6 +884,12 @@ module soc #(
     wire [31:0] ipc_wd     = s_wdata[S_IPC*32 +: 32];
     wire [ 3:0] ipc_ws     = s_wstrb[S_IPC*4  +: 4];
     wire        ipc_m      = s_master[S_IPC];
+
+    wire        dma_v      = s_valid[S_DMA];
+    wire [ 7:0] dma_a      = s_addr [S_DMA*SAW +: DMA_BITS];
+    wire [31:0] dma_wd     = s_wdata[S_DMA*32 +: 32];
+    wire [ 3:0] dma_ws     = s_wstrb[S_DMA*4  +: 4];
+    wire        dma_mst    = s_master[S_DMA];
 
     wire        mbox_v     = s_valid[S_MBOX];
     wire [31:0] mbox_a     = {MBOX_BASE[31:MBOX_BITS], s_addr[S_MBOX*SAW +: MBOX_BITS]};
@@ -865,6 +996,40 @@ module soc #(
         if (!resetn) mbox_ready <= 1'b0;
         else         mbox_ready <= mbox_v && !mbox_ready;
     end
+
+    /* ---------------- DMA engine ---------------- */
+
+    /* rtl/dma.v: four channels, registers behind their own arb2 (S_DMA, open to
+     * both cores) and a bus-master port that reaches the two SPI blocks and the
+     * mailbox RAM through rtl/arb3.v (see "the DMA engine as a bus master"). The
+     * data requests are the SPI FIFOs' levels. A finished channel's interrupt
+     * is IRQ 8 of the core that started it (tile0_irq/tile1_irq above). */
+    wire [31:0] dma_rdata;
+
+    dma dma_i (
+        .clk        (clk),
+        .resetn     (resetn),
+
+        .reg_valid  (dma_v),
+        .reg_addr   (dma_a),
+        .reg_wdata  (dma_wd),
+        .reg_wstrb  (dma_ws),
+        .reg_master (dma_mst),
+        .reg_rdata  (dma_rdata),
+
+        .m_valid    (dma_m_valid),
+        .m_addr     (dma_m_addr),
+        .m_wdata    (dma_m_wdata),
+        .m_wstrb    (dma_m_wstrb),
+        .m_owner    (dma_m_owner),
+        .m_ready    (dma_m_ready),
+        .m_refused  (dma_refused),
+        .m_rdata    (dma_m_rdata),
+
+        .dreq       ({spi1_dreq_rx_ready, spi1_dreq_tx_room, spi_dreq_rx_ready, spi_dreq_tx_room}),
+        .core1_run  (core1_run),
+        .irq        (dma_irq)
+    );
 
     /* ---------------- QSPI flash controller ---------------- */
 
@@ -1082,6 +1247,8 @@ module soc #(
         .reg_data_wait (spi_data_wait),
 
         .reg_stat_do (spi_stat_do),
+        .dreq_tx_room  (spi_dreq_tx_room),
+        .dreq_rx_ready (spi_dreq_rx_ready),
 
         .reg_txw_we   (spi_txw_sel && spi_wr ? spi_ws : 4'b0000),
         .reg_txw_di   (spi_wd),
@@ -1137,6 +1304,8 @@ module soc #(
         .reg_data_wait (spi1_data_wait),
 
         .reg_stat_do (spi1_stat_do),
+        .dreq_tx_room  (spi1_dreq_tx_room),
+        .dreq_rx_ready (spi1_dreq_rx_ready),
 
         .reg_txw_we   (spi1_txw_sel && spi1_wr ? spi1_ws : 4'b0000),
         .reg_txw_di   (spi1_wd),
@@ -1303,6 +1472,7 @@ module soc #(
     assign s_ready[S_SPICFG]  = 1'b1;
     assign s_ready[S_IPC]     = ipc_ready;
     assign s_ready[S_MBOX]    = mbox_ready;
+    assign s_ready[S_DMA]     = 1'b1;
 
     assign s_rdata[S_UART*32    +: 32] = uart_dat_sel ? uart_dat_do : uart_div_do;
     assign s_rdata[S_LED*32     +: 32] = led_rdata;
@@ -1324,6 +1494,7 @@ module soc #(
     assign s_rdata[S_SPICFG*32  +: 32] = spicfg_do;
     assign s_rdata[S_IPC*32     +: 32] = ipc_rdata;
     assign s_rdata[S_MBOX*32    +: 32] = mbox_rdata;
+    assign s_rdata[S_DMA*32     +: 32] = dma_rdata;
 
     /* ---------------- read mux / handshake, per tile ---------------- */
 

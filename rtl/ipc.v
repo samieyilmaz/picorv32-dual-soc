@@ -313,9 +313,16 @@ module ipc #(
             db_ie0   <= 32'h0;
             db_ie1   <= 32'h0;
         end else begin
-            /* clear first, then OR the set in: a set is never lost to a clear */
+            /* clear first, then OR the set in: a set is never lost to a clear.
+             * The one exception is the stop itself: c1_stop can fire on the
+             * cycle a pending stop meets core 1's last in-flight transaction
+             * -- a cycle core 0 is otherwise free to be granted a DB_SET or
+             * FIFO_WR at this very block -- so the stop clears only what
+             * core 1's own state held and keeps a set landing in that exact
+             * cycle, per the "words and doorbells sent while core 1 is held
+             * survive until it runs" rule above. */
             db_pend0 <= (db_pend0 & ~clr0) | set_to0;
-            db_pend1 <= c1_stop ? 32'h0 : ((db_pend1 & ~clr1) | set_to1);
+            db_pend1 <= c1_stop ? set_to1 : ((db_pend1 & ~clr1) | set_to1);
             if (w && hit_db_ie)
                 for (k = 0; k < 32; k = k + 1)
                     if (byte_mask[k]) begin
@@ -424,7 +431,9 @@ endmodule
 /* One 32 x 32-bit FIFO of the IPC block. Synchronous write, asynchronous
  * read of the head word -- distributed RAM, never BRAM (see ipc's header).
  * A push while full and a pop while empty are dropped here; the IPC block
- * records them in its sticky TX_OVF / RX_UDF bits. `flush` empties it. */
+ * records them in its sticky TX_OVF / RX_UDF bits. `flush` empties it --
+ * except a push landing on the flush cycle itself, which survives as the
+ * FIFO's single entry (it is the other core's hand-over, see ipc.v). */
 module ipc_fifo (
     input             clk,
     input             resetn,
@@ -446,13 +455,29 @@ module ipc_fifo (
     wire do_pop  = pop  && !empty;
 
     always @(posedge clk)
-        if (do_push) mem[wp] <= wdata;
+        if (do_push) mem[flush ? 5'd0 : wp] <= wdata;
 
     always @(posedge clk) begin
-        if (!resetn || flush) begin
+        if (!resetn) begin
             wp  <= 5'd0;
             rp  <= 5'd0;
             cnt <= 6'd0;
+        end else if (flush) begin
+            /* A push landing on the flush cycle survives it: the flush
+             * clears the held core's OWN state, while the push is the
+             * other core handing a word over -- dropping it would violate
+             * ipc.v's "sent while held survives until it runs" rule, and
+             * silently (the FIFO was not full). The word becomes the one
+             * entry of the freshly emptied FIFO. */
+            if (do_push) begin
+                wp  <= 5'd1;
+                rp  <= 5'd0;
+                cnt <= 6'd1;
+            end else begin
+                wp  <= 5'd0;
+                rp  <= 5'd0;
+                cnt <= 6'd0;
+            end
         end else begin
             if (do_push) wp <= wp + 5'd1;
             if (do_pop)  rp <= rp + 5'd1;

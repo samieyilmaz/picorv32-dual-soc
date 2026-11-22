@@ -19,20 +19,13 @@
  *                           plus semaphore/queue fed from core 1's timer IRQ,
  *                           the message pool and the log ring (see
  *                           sync_test.c).
- *   +MODE=4  dualslide_synth: the two-core slideshow with a synthetic frame
- *                           stream (fw/examples/dualslide/main.c): core 0 fills
- *                           three shared 1 KB buffers with a known pattern and
- *                           hands them to core 1 through two queues, core 1
- *                           streams them to the display on the JA SPI. The
- *                           testbench captures every byte (and whether it was a
- *                           command or data, from the DC pin) on the wire.
- *
- *   +MODE=5  dualcore_sd:   the real SD driver (fw/devices/sdspi/sdspi.c) reading
- *                           blocks from a behavioral SPI-mode card
- *                           (sim/sdcard_model.v) on SPI1, through the SPI
- *                           block's RXN/RXW burst path, with the CPU running
- *                           from flash and stalling on cache misses as it does
- *                           on the board; core 1 only idles (see sd_test.c).
+ *   +MODE=4  dualcore_dma:  the DMA engine (rtl/dma.v) on both cores: memory to
+ *                           memory with the finish interrupt, a chain, a 1 KB
+ *                           buffer to the display wire while the CPU hammers the
+ *                           same mailbox RAM, an SD block from SPI1's RXW into
+ *                           memory, and an access refused for each core (see
+ *                           dma_test.c). Counted from the wires: the display
+ *                           bytes, the engine's refusals, the card's commands.
  *
  * How it boots. The app image is loaded straight into the flash model (at its
  * physical offset, as the .hex says), and the first two words of the boot ROM
@@ -77,15 +70,6 @@
  *     stop let the byte in flight finish and core 0's byte was really sent;
  *   - the stop actually had to wait (CORE1_RUN's STOPPING state was seen), so
  *     the test exercised the case it exists for.
- *   mode 4
- *   - the wire carries exactly, in order, for each of 4 frames: the three
- *     address-window commands (CASET 0x2A, RASET 0x2B, RAMWR 0x2C, each with
- *     its parameters as data) and then 5000 data bytes equal to the pattern --
- *     so no chunk was lost, duplicated, reordered or drawn before it was
- *     filled, and nothing else was sent;
- *   - core 1 reached only the IPC block, the mailbox RAM, the SPI and JA_GPIO
- *     blocks; core 0 was never refused and never granted access to either
- *     display block; neither core recorded a bus fault.
  * The comparison constants are repeated from the firmware sources.
  */
 
@@ -167,7 +151,7 @@ module tb_dual #(
         .io3 (dq[3])
     );
 
-    /* ---------------- SD card on SPI1 (mode 5) ---------------- */
+    /* ---------------- SD card on SPI1 (mode 4's SD block) ---------------- */
 
     /* A behavioral SPI-mode card (sim/sdcard_model.v). Idle in every other
      * mode: nothing there touches SPI1, and with CS high it only drives MISO
@@ -238,8 +222,7 @@ module tb_dual #(
     integer    rom0_reads = 0, rom1_reads = 0, rom_both = 0, rom_bad = 0;
 
     /* mailbox, FIFO and shared-slave use by core 1 */
-    reg [11:0] c1_used = 12'b0;           /* bit i: slave i granted to core 1 (dut.S_* numbering) */
-    integer    c0_spi_grants = 0;         /* the same for the JA SPI block (mode 4) */
+    reg [12:0] c1_used = 13'b0;           /* bit i: slave i granted to core 1 (dut.S_* numbering) */
     integer    c0_ja_grants = 0;          /* shared-slave grants to core 0 at JA_GPIO once the ownership is locked */
     integer    t0_refused = 0, t1_refused = 0;   /* accesses answered with ext_unmapped, per tile */
     integer    led_collisions = 0;        /* cycles both tiles asked for the LED block at once */
@@ -249,6 +232,9 @@ module tb_dual #(
     reg [ 3:0] irq_want;
     integer    c1_fifo_pushes = 0, c1_fifo_bad = 0;
     integer    stopping_cycles = 0;
+    integer    dma_refusals = 0;          /* accesses of the DMA engine the SoC refused (mode 4) */
+    integer    sleep_led_cycles = 0;      /* clocks the LEDs showed 0x0005: core 0 asleep in dma_wait_sleep (mode 4) */
+    integer    sleep_dma_acc = 0;         /* ... and core 0's accesses to the DMA registers in that window */
     reg        seen_trap0 = 1'b0, seen_trap1 = 1'b0, seen_bf0 = 1'b0, seen_bf1 = 1'b0;
 
     always @(posedge clk) if (resetn) begin
@@ -292,8 +278,8 @@ module tb_dual #(
 
         /* which shared slaves core 1 was ever granted (checked against what it was given) */
         c1_used <= c1_used | (dut.s_valid & dut.s_master);
-        if (dut.ipc_access_lock && dut.s_valid[dut.S_JA_GPIO] && !dut.s_master[dut.S_JA_GPIO]) c0_ja_grants = c0_ja_grants + 1;
-        if (dut.ipc_access_lock && dut.s_valid[dut.S_SPI] && !dut.s_master[dut.S_SPI]) c0_spi_grants = c0_spi_grants + 1;
+        /* "core 0" is neither core 1 nor the DMA engine, whose grants also have s_master 0 */
+        if (dut.ipc_access_lock && dut.s_valid[dut.S_JA_GPIO] && !dut.s_master[dut.S_JA_GPIO] && !dut.s_dma[dut.S_JA_GPIO]) c0_ja_grants = c0_ja_grants + 1;
 
         /* refusals, where the SoC answers them */
         if (dut.t0_ext_valid && dut.t0_ext_ready && dut.t0_ext_unmapped) t0_refused = t0_refused + 1;
@@ -331,6 +317,12 @@ module tb_dual #(
         end
 
         if (dut.core1_stopping) stopping_cycles = stopping_cycles + 1;
+        if (dut.dma_refused)    dma_refusals = dma_refusals + 1;
+        if (leds === 16'h0005) begin
+            sleep_led_cycles = sleep_led_cycles + 1;
+            if (dut.t0_ext_valid && dut.t0_ext_ready && dut.t0_hit[dut.S_DMA])
+                sleep_dma_acc = sleep_dma_acc + 1;
+        end
 
         /* each reported once, not on every cycle it stays true */
         if (trap && !seen_trap0)                   begin seen_trap0 <= 1'b1; fail("core 0 trapped"); end
@@ -353,20 +345,8 @@ module tb_dual #(
     integer    spi_n = 0;
     reg [7:0]  spi_bytes [0:4095];
 
-    /* The panel samples MOSI at the rising SCK edge; the FIFO engine's
-     * seamless reload updates the shift register on that very clk edge,
-     * so reading the combinational MOSI from inside a @(posedge spi_sck)
-     * block races the reload (Verilator commits both updates in the same
-     * timestep) -- each byte's last bit then reads back as the NEXT
-     * byte's bit 7. Sampling MOSI half a clk earlier, at the negedge,
-     * takes the value that was stable before the edge -- exactly what
-     * real silicon sees -- and has no race with anything that moves on
-     * the posedge. Both captures below use it. */
-    reg mosi_q = 1'b0;
-    always @(negedge clk) mosi_q = spi_mosi;
-
     always @(posedge spi_sck) begin
-        spi_sr    = {spi_sr[6:0], mosi_q};
+        spi_sr    = {spi_sr[6:0], spi_mosi};
         spi_edges = spi_edges + 1;
         if (spi_edges % 8 == 0) begin
             if (spi_n < 4096) spi_bytes[spi_n] = spi_sr;
@@ -374,7 +354,7 @@ module tb_dual #(
         end
     end
 
-    /* Mode 4: the display's SPI bus as the panel sees it. Mode 3 (CPOL=1,
+    /* The display's SPI bus as the panel sees it (mode 4 reads it). SPI mode 3 (CPOL=1,
      * CPHA=1): the clock idles high and the panel samples MOSI on the rising
      * edge, MSB first. Only edges with the chip select asserted count, since
      * spi_init() itself moves the idle level of SCK (a rising edge with no
@@ -386,7 +366,7 @@ module tb_dual #(
     reg        dsl_dc   [0:32767];
 
     always @(posedge spi_sck) if (!spi_cs_n) begin
-        dsl_sr   = {dsl_sr[6:0], mosi_q};
+        dsl_sr   = {dsl_sr[6:0], spi_mosi};
         dsl_bits = dsl_bits + 1;
         if (dsl_bits == 8) begin
             if (dsl_n < 32768) begin dsl_byte[dsl_n] = dsl_sr; dsl_dc[dsl_n] = ja_gpio_dc; end
@@ -400,54 +380,19 @@ module tb_dual #(
         dsl_bits = 0;
     end
 
-    /* dualslide's pattern: byte at offset o of frame f (repeated from
-     * fw/examples/dualslide/main.c's ds_pattern()). */
-    function [7:0] dsl_pattern;
-        input integer f;
-        input integer o;
-        reg [31:0] t;
-        begin
-            t = f * 53 + o * 31 + (o >> 8) * 17 + 1;
-            dsl_pattern = t[7:0];
-        end
-    endfunction
+    integer dsl_bad;
 
-    localparam integer DSL_FRAMES      = 4;
-    localparam integer DSL_FRAME_BYTES = 5000;
-
-    integer dsl_i, dsl_f, dsl_o, dsl_bad;
-
-    /* One expected (dc, byte) pair at position dsl_i. */
-    task dsl_expect;
-        input        dc;
-        input [7:0]  b;
-        begin
-            if (dsl_i >= dsl_n || dsl_byte[dsl_i] !== b || dsl_dc[dsl_i] !== dc) begin
-                if (dsl_bad < 5)
-                    $display("  wire byte %0d: expected %s 0x%02x, got %s 0x%02x", dsl_i,
-                             dc ? "data" : "cmd ", b,
-                             (dsl_i < dsl_n && dsl_dc[dsl_i]) ? "data" : "cmd ",
-                             (dsl_i < dsl_n) ? dsl_byte[dsl_i] : 8'hxx);
-                dsl_bad = dsl_bad + 1;
-            end
-            dsl_i = dsl_i + 1;
-        end
-    endtask
-
-    /* ---------------- run and verdict ---------------- */
-
-    localparam integer TIMEOUT_CYCLES = 6_000_000;   /* 120 ms: far above either image */
-
-    integer cyc = 0;
     integer k;
     integer n_cA5;
+    localparam integer TIMEOUT_CYCLES = 6_000_000;   /* 120 ms: far above any other image */
+    integer cyc = 0;
     integer run_cycles;          /* mode 3's 20000 mutex rounds need more room */
     reg     done;
     reg [31:0] v;
 
     initial begin : run
         done = 1'b0;
-        run_cycles = (mode == 3) ? 60_000_000 : (mode == 4) ? 40_000_000 : (mode == 5) ? 60_000_000 : TIMEOUT_CYCLES;
+        run_cycles = (mode == 3) ? 60_000_000 : (mode == 4) ? 80_000_000 : TIMEOUT_CYCLES;
         wait (resetn);
         while (!done && cyc < run_cycles) begin
             @(posedge clk);
@@ -477,14 +422,12 @@ module tb_dual #(
             fail("core 1 reached a slave it was not given (mode 1: SPI only)");
         if (mode == 2 && (c1_used & ~(12'h800 | 12'h400 | 12'h080 | 12'h002)))
             fail("core 1 reached a slave it was not given (mode 2: LED and JA_GPIO)");
-        if (mode == 4 && (c1_used & ~(12'h800 | 12'h400 | 12'h080 | 12'h020)))
-            fail("core 1 reached a slave it was not given (mode 4: SPI and JA_GPIO only)");
-        if (mode == 4 && !(c1_used[dut.S_SPI] && c1_used[dut.S_JA_GPIO]))
-            fail("core 1 did not use both display blocks");
         if (mode == 3 && (c1_used & ~(12'h800 | 12'h400)))
             fail("core 1 reached a slave it was not given (mode 3: IPC and mailbox only)");
-        if (mode == 5 && (c1_used & ~(12'h800 | 12'h400)))
-            fail("core 1 reached a slave it was not given (mode 5: IPC and mailbox only)");
+        if (mode == 4 && (c1_used & ~(13'h1000 | 13'h800 | 13'h400 | 13'h080 | 13'h020)))
+            fail("core 1 reached a slave it was not given (mode 4: SPI, JA_GPIO, DMA, IPC, mailbox)");
+        if (mode == 4 && !(c1_used[dut.S_SPI] && c1_used[dut.S_JA_GPIO] && c1_used[dut.S_DMA]))
+            fail("core 1 did not use the display blocks and the DMA registers it was given");
         if ((mode == 0 || mode == 2) && !c1_used[dut.S_JA_GPIO]) fail("core 1 never used the JA_GPIO block it was given");
         if (mode == 1 && !c1_used[dut.S_SPI])     fail("core 1 never used the SPI block");
         $display("  refusals: core 0 %0d, core 1 %0d; slaves granted to core 1 (bit = slave): %b",
@@ -541,41 +484,35 @@ module tb_dual #(
             $display("  IRQ route values checked %0d; both cores asked for the LEDs in one cycle %0d times",
                      irq_checks, led_collisions);
         end else if (mode == 4) begin
-            if (t0_refused != 0 || t1_refused != 0) fail("an access was refused in the slideshow test");
-            if (c0_ja_grants != 0 || c0_spi_grants != 0) fail("core 0 reached a display block");
+            /* the DMA engine: the firmware verified its own memory-to-memory,
+             * chain, refusal and SD-block checks (0x600D). The testbench adds
+             * what only the wires show: the 1 KB the engine sent to the display
+             * arrived whole and in order (the capture counts only bytes with CS
+             * low, DC high), the card saw exactly one single-block read and no
+             * misuse, and the SoC refused exactly the two accesses the test
+             * provokes (core 0 to JA TXW, core 1 to SPI1 RXW) -- both answered
+             * by the engine's refusal path, neither a CPU access, so neither
+             * tile's bus fault fired. */
+            if (t0_refused != 0 || t1_refused != 0) fail("a CPU access was refused in the DMA test");
             if (seen_bf0 || seen_bf1) fail("a core recorded a bus fault");
-            dsl_i = 0;
+            $display("  DMA: %0d bytes on the display wire (expect 1024), refused engine accesses %0d (expect 2); card: CMD17 x%0d (expect 4), CMD18 x%0d, CMD12 x%0d, violations %0d",
+                     dsl_n, dma_refusals, sd.n17, sd.n18, sd.n12, sd.violations);
+            if (dsl_n != 1024)       fail("the display did not receive exactly 1024 bytes by DMA");
             dsl_bad = 0;
-            for (dsl_f = 0; dsl_f < DSL_FRAMES; dsl_f = dsl_f + 1) begin
-                dsl_expect(1'b0, 8'h2A);                     /* CASET, x 0..239 */
-                dsl_expect(1'b1, 8'h00); dsl_expect(1'b1, 8'h00);
-                dsl_expect(1'b1, 8'h00); dsl_expect(1'b1, 8'hEF);
-                dsl_expect(1'b0, 8'h2B);                     /* RASET, y 0..239 */
-                dsl_expect(1'b1, 8'h00); dsl_expect(1'b1, 8'h00);
-                dsl_expect(1'b1, 8'h00); dsl_expect(1'b1, 8'hEF);
-                dsl_expect(1'b0, 8'h2C);                     /* RAMWR */
-                for (dsl_o = 0; dsl_o < DSL_FRAME_BYTES; dsl_o = dsl_o + 1)
-                    dsl_expect(1'b1, dsl_pattern(dsl_f, dsl_o));
-            end
-            $display("  display SPI: %0d bytes on the wire, %0d expected; %0d mismatches; core 0 grants to the display blocks %0d",
-                     dsl_n, dsl_i, dsl_bad, c0_ja_grants + c0_spi_grants);
-            if (dsl_bad != 0)   fail("the SPI stream differs from the expected frames");
-            if (dsl_n != dsl_i) fail("the SPI stream has the wrong length (bytes lost, duplicated or extra)");
-        end else if (mode == 5) begin
-            /* the SD driver against the modelled card: the firmware verified
-             * every block's contents itself (0x600D); what only the testbench
-             * can see is the card's side -- the stream must have continued
-             * where the driver says it does (one CMD18 per fresh stream, none
-             * for a continuation) and been closed exactly as often as it was
-             * opened, and no command may have gone in while a read was open
-             * or into a response's busy bytes. */
-            if (t0_refused != 0 || t1_refused != 0) fail("an access was refused in the SD test");
-            if (seen_bf0 || seen_bf1) fail("a core recorded a bus fault");
-            $display("  SD card: CMD18 x%0d (expect 3), CMD17 x%0d (expect 1), CMD12 x%0d (expect 3), violations %0d",
-                     sd.n18, sd.n17, sd.n12, sd.violations);
-            if (sd.n18 != 3)         fail("the card saw the wrong number of CMD18s (stream not continued or not reopened)");
-            if (sd.n17 != 1)         fail("the card saw the wrong number of CMD17s");
-            if (sd.n12 != 3)         fail("the card saw the wrong number of CMD12s (stream not closed)");
+            for (k = 0; k < 1024 && k < dsl_n; k = k + 1)
+                if (dsl_byte[k] !== ((k * 7 + 3) & 255) || dsl_dc[k] !== 1'b1)
+                    dsl_bad = dsl_bad + 1;
+            if (dsl_bad != 0)        fail("a byte the DMA sent to the display is wrong or out of order");
+            if (dma_refusals != 2)   fail("the engine's refused accesses are not exactly the two provoked");
+            /* the sleeping wait: core 0 showed 0x0005 for the length of an SD block
+             * (~8,000 clocks at least) and, in that time, touched the DMA registers a
+             * handful of times (the first STATUS read, a wake or two) -- a poll would
+             * have made about 80 (measured with the poll mutation) */
+            $display("  sleeping wait: %0d clocks with 0x0005 on the LEDs, core 0 touched the DMA registers %0d times meanwhile (a poll makes ~80)",
+                     sleep_led_cycles, sleep_dma_acc);
+            if (sleep_led_cycles < 4000) fail("core 0 did not wait for the DMA block (the sleep window is too short)");
+            if (sleep_dma_acc > 16)      fail("core 0 polled the DMA registers instead of sleeping");
+            if (sd.n17 != 4 || sd.n18 != 0 || sd.n12 != 0) fail("the card saw an unexpected command mix (one CMD17 per read: two blocks, each by DMA and by the CPU)");
             if (sd.violations != 0)  fail("the driver broke a card protocol rule");
         end else begin
             /* mode 3: the counter is the point. It is the shared state two

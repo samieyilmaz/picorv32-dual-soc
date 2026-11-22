@@ -20,8 +20,10 @@
  *      engagement); CTRL.RXACK is read-only and starts 0.
  *   4. START condition: blocks for exactly 3*(DIV+1) clocks, and the
  *      (scl_bus, sda_bus) pair at the end of each of the 3 phases matches
- *      the textbook START sequence (both released high, then SDA pulled
- *      low while SCL is still high, then SCL pulled low/parked).
+ *      the START sequence (SDA released while SCL stays as it was -- both
+ *      high from an idle bus, the settle phase -- then SCL released with
+ *      SDA stable high, then SDA driven low while SCL is still high: the
+ *      START edge; the S_DONE park pulls SCL low afterward).
  *   5. STOP condition: same shape, the mirror-image sequence (both driven
  *      low, then SCL released high with SDA still low, then SDA released
  *      high while SCL is high).
@@ -349,12 +351,12 @@ module tb_i2c_master;
                 check_eq1("test4: START_A releases both lines (sda)", sda_bus, 1'b1);
                 while (dut.state != 4'd2 /* S_START_B */) @(posedge clk);
                 #1;
-                check_eq1("test4: START_B: SCL still released", scl_bus, 1'b1);
-                check_eq1("test4: START_B: SDA driven low -- the START edge", sda_bus, 1'b0);
+                check_eq1("test4: START_B: SCL released", scl_bus, 1'b1);
+                check_eq1("test4: START_B: SDA still released -- settle high", sda_bus, 1'b1);
                 while (dut.state != 4'd3 /* S_START_C */) @(posedge clk);
                 #1;
-                check_eq1("test4: START_C: SCL parked low", scl_bus, 1'b0);
-                check_eq1("test4: START_C: SDA still low", sda_bus, 1'b0);
+                check_eq1("test4: START_C: SCL still high", scl_bus, 1'b1);
+                check_eq1("test4: START_C: SDA driven low -- the START edge", sda_bus, 1'b0);
             end
             ctrl_pulse(32'h0000_0001 /* START */, wait_cycles);
         join

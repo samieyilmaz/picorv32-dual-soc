@@ -65,7 +65,9 @@ diagram and the rationale.
 | `board/basys3/top.v` | Board top level: MMCM, reset, STARTUPE2, QSPI IOBUFs, all pin ports |
 | `rtl/soc.v` | Uncore: boot ROM, peripherals, `spimemio`/`SPICFG`, decode and read-data mux for the shared slaves, the access-mask enforcement and the two arbiters below; instantiates the two tiles |
 | `rtl/tile.v` | CPU tile: picorv32, main and heap BRAM, `flash_cache`, BUSFAULT, the tile-local decode; forwards every other address to the uncore |
-| `rtl/arb2.v` | 2:1 round-robin arbiter, one in front of every shared slave; serves one transaction at a time and never lets either core starve the other |
+| `rtl/arb2.v` | 2:1 round-robin arbiter, one in front of every shared slave but the three below (`arb3`); serves one transaction at a time and never lets either core starve the other |
+| `rtl/arb3.v` | 3:1 round-robin arbiter, `arb2` with the DMA engine as a third master; in front of the two SPI blocks and the mailbox RAM, the only slaves the engine reaches |
+| `rtl/dma.v` | DMA engine: four channels, one bus-master port, paced by the SPI FIFOs' data requests; see [DMA engine](dma-design.md) |
 | `rtl/arb_flash.v` | Round-robin arbiter between the two tiles' `flash_cache` misses, in front of `spimemio` |
 | `rtl/ipc.v` | IPC block: `CORE_ID`, 16 hardware locks, two 32-word FIFOs, doorbell, core1 run/entry with the stop handshake, `IRQ_ROUTE`, `ACCESS`; see [Dual-core design](dual-core-design.md) and [Peripherals](peripherals.md#ipc-block) |
 | `rtl/vendor/picorv32.v` | The CPU (unmodified upstream, ISC) |
@@ -164,7 +166,8 @@ Per core: since the dual-core work, lines 3 and 4 are routed per core
 | 5 | `BUSFAULT` | level, high while `PEND` is set |
 | 6 | IPC: my RX FIFO not empty | per core, gated by that core's `FIFO_IE` |
 | 7 | IPC: doorbell (`DB_PEND & DB_IE`) | per core, the inter-core wake-up |
-| 8..31 | free | tied to zero, the hook for future sources |
+| 8 | DMA: a finished channel with `IRQ_EN` | per core: the core that started the channel; level, cleared by writing `DMA->INTR` |
+| 9..31 | free | tied to zero, the hook for future sources |
 
 The external lines are **levels cleared by writing `PEND`** (or, for 6 and 7,
 by draining the FIFO and clearing `DB_PEND`), not pulses, which

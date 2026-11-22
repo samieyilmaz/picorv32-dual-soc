@@ -38,8 +38,8 @@
  *                    the FIFO is empty, which is the only case the byte path
  *                    ever hits (see "two paths" below).
  *   +0xC  STATUS RO  bit0 busy (engine shifting, or TX FIFO nonempty, or an
- *                    RXN count outstanding), bits[15:8] TX FIFO byte count,
- *                    bits[23:16] RX FIFO byte count, the rest read 0. This
+ *                    RXN count outstanding), bits[12:7] TX FIFO byte count,
+ *                    bits[21:16] RX FIFO byte count, the rest read 0. This
  *                    is the slot the original design reserved -- it was
  *                    deliberately undecoded (BUSFAULT) until this FIFO/burst
  *                    revision filled it, exactly like UART_BASE+0x8 still is.
@@ -110,9 +110,13 @@
  *     transaction -- no double-shift.
  *
  * FIFO- and RXN-sourced bytes skip DONE entirely: on a byte's last edge the
- * next byte (if one is queued) is loaded straight into tx_sr and the state
- * stays SHIFT -- no IDLE, no DONE, so the wire runs one byte every 16 clocks
- * with no gap at all. Only a CPU-sourced (DATA) byte pays the DONE cycle,
+ * next byte (if one is queued) is taken and the state stays SHIFT -- no IDLE, no
+ * DONE, so the wire runs one byte every 16 clocks with no gap at all. With CPHA=0
+ * it is loaded into tx_sr on that edge (a shift edge, where MOSI may move); with
+ * CPHA=1 the last edge is the SAMPLING one, and MOSI must not move on it, so the
+ * byte is staged and its first bit goes out on the next edge (stage_sr/pend_load),
+ * half a period later. See "MOSI never changes on the edge ..." in
+ * docs/peripherals.md. Only a CPU-sourced (DATA) byte pays the DONE cycle,
  * because the DATA write's blocking contract above is defined on it.
  *
  * ---------------- SPI mode ----------------
@@ -161,6 +165,15 @@ module spi_master (
     output wire         reg_data_wait,
 
     output wire [31:0]  reg_stat_do,  /* STATUS, read-only */
+
+    /* Data requests for the DMA engine (rtl/dma.v). TX: the FIFO has room for a
+     * whole TXW word, so a store of one never waits for the engine. RX: a whole
+     * RXW word is queued, so a load of one never waits. Both are levels of the
+     * FIFOs, so they only change when the FIFO's user or the shift engine moves
+     * a byte -- while a DMA channel is the FIFO's one user, a request that was up
+     * when a word started is still up when its access lands. */
+    output wire         dreq_tx_room,
+    output wire         dreq_rx_ready,
 
     input  wire [3:0]   reg_txw_we,   /* mem_wstrb when TXW is  selected+written, else 0 */
     input  wire [31:0]  reg_txw_di,
@@ -310,6 +323,8 @@ module spi_master (
     reg  [31:0] half_cnt;
     reg         sck_r;
     reg         cur_fifo;  /* this byte's response goes to the RX FIFO, not rx_sr */
+    reg  [7:0]  stage_sr;  /* the next byte, waiting for its first shift edge (CPHA=1 reloads) */
+    reg         pend_load; /* stage_sr is to be loaded into tx_sr at the next shift edge */
 
     wire start_data = reg_data_we && (state == IDLE);
     /* RXN backpressure. A byte's response is pushed into the RX FIFO at its
@@ -393,6 +408,8 @@ module spi_master (
             half_cnt <= 32'd0;
             sck_r    <= 1'b0;
             cur_fifo <= 1'b0;
+            stage_sr <= 8'h00;
+            pend_load <= 1'b0;
             tx_head  <= {FIFO_BITS{1'b0}};
         end else begin
             case (state)
@@ -421,7 +438,13 @@ module spi_master (
                         half_cnt <= 32'd0;
                         sck_r    <= ~sck_r;
 
-                        if (is_shift_edge && !suppress_first_shift)
+                        /* The edge a staged byte is waiting for (CPHA=1 only, see
+                         * the seamless reload below): its first bit goes out here,
+                         * on a SHIFT edge, instead of the usual shift. */
+                        if (pend_load) begin
+                            tx_sr     <= stage_sr;
+                            pend_load <= 1'b0;
+                        end else if (is_shift_edge && !suppress_first_shift)
                             tx_sr <= {tx_sr[6:0], 1'b0};
                         if (is_sample_edge) rx_sr <= {rx_sr[6:0], spi_miso};
 
@@ -433,12 +456,29 @@ module spi_master (
                              * this very edge.) */
 
                             if (seamless) begin
-                                if (next_rxn) begin
-                                    tx_sr    <= 8'hFF;
+                                /* The next byte's first bit must not move MOSI on
+                                 * the edge the far end latches this byte's LAST bit
+                                 * on. In modes 0 and 2 (CPHA=0) the last edge is a
+                                 * shift edge and the reload belongs on it, as here.
+                                 * In modes 1 and 3 (CPHA=1) -- the display's -- the
+                                 * last edge is the SAMPLING one: loading then
+                                 * changes MOSI in the same clock as the edge, no
+                                 * hold at all, a panel latches the new bit instead
+                                 * of the old (seen as colour noise on the board,
+                                 * and as 9992 mismatches in the SoC testbench when
+                                 * it read MOSI on the edge). So the byte is staged
+                                 * and goes out on the next edge, the leading one of
+                                 * the new byte, half a period later -- exactly
+                                 * where the byte-path start would have shifted it.
+                                 * MOSI keeps the last bit until then. */
+                                if (ctrl[CPHA_BIT]) begin
+                                    stage_sr  <= next_rxn ? 8'hFF : tx_out;
+                                    pend_load <= 1'b1;
                                 end else begin
-                                    tx_sr    <= tx_out;
-                                    tx_head  <= tx_head + 1'b1;
+                                    tx_sr     <= next_rxn ? 8'hFF : tx_out;
                                 end
+                                if (!next_rxn)
+                                    tx_head  <= tx_head + 1'b1;
                                 cur_fifo <= 1'b1;
                                 sck_r    <= ctrl[CPOL_BIT];
                                 edge_cnt <= 4'd0;
@@ -461,6 +501,18 @@ module spi_master (
 
                 default: state <= IDLE;
             endcase
+
+            /* An RXN=0 written while a byte is in flight (the SD driver's
+             * error path does exactly that -- with its consumer dead the
+             * engine parks on a full FIFO and busy never falls, so waiting
+             * for idle is not an option) must not let that byte's response
+             * push into the FIFO the same write just cleared: this kills
+             * the in-flight byte's FIFO claim, its response lands in rx_sr
+             * (the byte-path latch) instead, and the cleared FIFO stays
+             * clean. Placed after the case so it also overrides a seamless
+             * reload staged this same cycle. */
+            if (rxn_we && (state == SHIFT))
+                cur_fifo <= 1'b0;
         end
     end
 
@@ -477,6 +529,9 @@ module spi_master (
      * so the firmware's (STAT >> 16) & 0xFF read of the RX count still
      * works. */
     assign reg_stat_do = {10'b0, rx_used, 3'b0, tx_used, 6'b0, busy};
+
+    assign dreq_tx_room  = (tx_used <= 6'd28);
+    assign dreq_rx_ready = (rx_used >= 6'd4);
 
     /* ---------------- register writes/reads not owned by the FSM ---------------- */
 
@@ -512,9 +567,12 @@ module spi_master (
 
     /* RXN: latch a new count, and take the RX FIFO clear with it in the one
      * block below, so no byte from before this RXN can ever be read as this
-     * stream's payload. Firmware only writes RXN with the engine idle
-     * (between the token poll and the first RXW of a block), so the clear
-     * cannot race a staged RXW or an in-flight pop. */
+     * stream's payload. Firmware writes RXN with the engine idle (between
+     * the token poll and the first RXW of a block) -- with one sanctioned
+     * exception, the abort path's RXN=0 while a byte is in flight (see the
+     * cur_fifo reroute above). Because of that reroute the clear cannot
+     * leak a stale byte either way, and the count cannot race a staged RXW
+     * or an in-flight pop. */
 
     reg [15:0] rxn_cnt;
 
@@ -545,9 +603,13 @@ module spi_master (
             rx_tail <= {FIFO_BITS{1'b0}};
             rx_used <= 6'd0;
         end else if (rxn_we) begin
-            /* clear: nothing queued; firmware only writes RXN with the
-             * engine idle, so no push is in flight to race this (see
-             * rtl/spi_master.v's register table). */
+            /* clear: nothing queued. The engine may be mid-byte when this
+             * lands -- the SD driver's error path writes RXN=0 to kill a
+             * stuck stream rather than wait for idle (impossible: with
+             * its consumer dead, busy never falls) -- and the FSM block
+             * above clears cur_fifo for exactly that case, so the in-flight
+             * byte's response is rerouted to rx_sr and can never push into
+             * the FIFO this write just emptied. */
             rx_head <= rx_tail;
             rx_used <= 6'd0;
         end else begin

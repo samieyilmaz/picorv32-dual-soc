@@ -66,4 +66,30 @@ void st7789_draw_image(const uint8_t *image);
 void st7789_image_begin(void);
 void st7789_image_write(const uint8_t *chunk, uint32_t len);
 
+/* How the pixel data moves. A chunk of 64 bytes or more that lies in shared
+ * memory (the mailbox RAM, __SHARED_BSS: the DMA engine reaches it) goes to the
+ * display by a DMA channel, DMA channel 2 unless ST7789_DMA_CH says otherwise,
+ * with the core free while it runs; anything else -- a chunk in the core's
+ * private RAM, in flash, or not word aligned -- is sent by the CPU as before. A
+ * DMA transfer that fails (refused, aborted, timed out) is finished by the CPU.
+ * The display's SPI block and a channel's pacing agree on whose FIFO it is: do not
+ * mix CPU writes into the same CS window.
+ *
+ * CPU cycles spent waiting for DMA transfers since reset, on this core. The
+ * core sleeps (waitirq) for it, woken by the channel's finish interrupt -- time it
+ * is not executing instructions, available to a program that issues a chunk and
+ * does its own work before waiting (dma.h, dma_wait_sleep). Zero until a chunk has
+ * used DMA. */
+uint32_t st7789_dma_wait_cycles(void);
+
+/* Pixel data that does not pass through this driver. After st7789_image_begin(),
+ * st7789_stream_begin() selects the panel for data (DC high, CS low) and leaves it
+ * that way; whatever then writes JA's TXW register -- the SD driver's DMA channel
+ * moving a block straight from the card, see sdspi.h's SDSPI_DISPLAY_SINK -- is
+ * pixel data. st7789_stream_end() waits for the words still queued in the TX FIFO
+ * to be shifted out and releases CS. Nothing else may use the display's SPI block
+ * in between (not st7789_image_write(), not the CPU). */
+void st7789_stream_begin(void);
+void st7789_stream_end(void);
+
 #endif /* ST7789_H */

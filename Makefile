@@ -13,6 +13,8 @@
 #   make simgpioout run the standalone GPIO output unit test
 #   make simi2c     run the standalone I2C master unit test
 #   make simipc     run the standalone IPC block + shared-slave arbiter unit test
+#   make simarb3    run the standalone 3-master arbiter unit test
+#   make simdma     run the standalone DMA engine unit test
 #   make simdual    run both cores on the real SoC (the dualcore example images)
 #   make bit        synthesise, implement, write build/top.bit
 #   make ossbit     synthesise + implement with open-source tools, write build/top_oss.bit
@@ -55,7 +57,14 @@ VERILATOR  ?= verilator
 # through it fw/boot/boot.c and the linker script) needs its own copy.
 # JTAG never touches this region (flow/vivado/mcs.tcl is bitstream-only), so
 # the mcs flow has no reason to know the value.
+# ONLY the bootloader's copy is plumbed: rtl/soc.v's parameter and the app
+# linker script stay at 0x200000 regardless, so any other value would build a
+# bootloader that erases/writes where the SoC never maps the app. Refuse
+# rather than ship that.
 FLASH_OFFSET ?= 0x200000
+ifneq ($(FLASH_OFFSET),0x200000)
+$(error FLASH_OFFSET=$(FLASH_OFFSET): not supported -- the SoC maps the app window at 0x200000 (rtl/soc.v FLASH_PHYS_BASE, picorv_soc.ld) and only the bootloader honours this variable)
+endif
 
 # Which fw/examples/<name>/ program "make isp" uploads before it. Each
 # example builds its own <name>.bin, so no generic firmware.bin exists for
@@ -76,10 +85,17 @@ FWOUT   := $(BUILD)/fw
 # then drive it with cmake --build, so every image (elf/bin/hex/dis) lands in
 # $(FWOUT) exactly where the sim, mcs and isp flows expect it. Defined here
 # (not in a fw/ fragment) since sim/sim.mk drives the same "sim" target too.
-FW_CONFIGURE = cmake -S $(ROOT)/fw -B $(FWOUT) \
+#
+# CMake is not safe to run twice concurrently on one build tree, and
+# "make -j" will: `all` is firmware + ossbit, whose bootloader prerequisite
+# both cmake the same $(FWOUT). Every invocation therefore takes a lock file
+# inside the tree (flock waits, so the second simply runs after the first);
+# the mkdir covers the very first run, before the directory exists.
+FW_CONFIGURE = mkdir -p $(FWOUT) && flock $(FWOUT)/.cmake.lock \
+    cmake -S $(ROOT)/fw -B $(FWOUT) \
     -DCMAKE_TOOLCHAIN_FILE=$(ROOT)/fw/sdk/picorv-sdk-toolchain.cmake \
     -DAPP=$(APP) -DFLASH_OFFSET=$(FLASH_OFFSET)
-FW_BUILD     = cmake --build $(FWOUT) --target
+FW_BUILD     = flock $(FWOUT)/.cmake.lock cmake --build $(FWOUT) --target
 
 firmware:
 	$(FW_CONFIGURE)

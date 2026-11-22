@@ -5,13 +5,13 @@
 | `0x00000000`–`0x07FFFFFF` | 128 MB | **Unmapped** — the NULL guard band (see below) |
 | `0x08000000`–`0x081FFFFF` | 2 MB | Flash window, read-only, read through `flash_cache` → physical flash `0x200000`–`0x3FFFFF`; holds `.text`/`.rodata`, executed in place |
 | `0x08001000` | — | App entry: `.boot`, the `Reset_Handler` the bootloader jumps to (`APP_ENTRY_ADDR`) |
-| `0x1FFF0000`–`0x1FFF1FFF` | 8 KB | Boot ROM, read-only (writes dropped but acked): the ISP bootloader, entered at reset (`PROGADDR_RESET`) |
+| `0x1FFF0000`–`0x1FFF1FFF` | 8 KB | Boot ROM, read-only (writes dropped but acked), dual-ported (one read port per tile, no arbiter — `rtl/bootrom.v`): the ISP bootloader, entered at reset (`PROGADDR_RESET`), and core 1's start-up stub at `0x1FFF1F00` (`PROGADDR_RESET_C1`) |
 | `0x20000000`–`0x20007FFF` | 32 KB | BRAM (`rtl/bram.v`): the IRQ header (`.isr_vector` at the base, `.itcm` at `0x20000080` = `PROGADDR_IRQ`), then `.data`, `.bss`, stack (the bootloader borrows `0x20007000`–`0x20007FFF` before the app starts) |
 | `0x30000000`–`0x30007FFF` | 32 KB | Heap BRAM: a second, independent `rtl/bram.v` instance, dedicated to the heap only — see [Heap BRAM](peripherals.md#heap-bram) below |
 | `0x40000000` | 4 B | UART clock divider |
 | `0x40000004` | 4 B | UART data |
 | `0x40000008` | — | **Unmapped** — reserved for a future UART `STATUS` register, deliberately not decoded (see [UART](peripherals.md#uart)) |
-| `0x40020000` | 4 B | `GPIO` `OUT` — LED output, bits `[15:0]` → LD0–LD15 (`rtl/gpio_out.v`) |
+| `0x40020000` | 16 B | `GPIO` output block (`OUT`/`OUT_SET`/`OUT_CLR`/`OUT_XOR` at `+0x0`..`+0xC`), `OUT[15:0]` → LD0–LD15 (`rtl/gpio_out.v`); the alias registers change bits in one write, so two cores writing different bits of the same block never undo each other |
 | `0x40020400` | 16 B | `SWITCH` register block (`DATA`/`CFG`/`PEND`), IRQ 3 |
 | `0x40020800` | 16 B | `BUTTON` register block (`DATA`/`CFG`/`PEND`), IRQ 4 |
 | `0x40020C00` | 4 B | `SEG7` display register: 4-digit 7-segment, `[15:0]` hex digits + `[19:16]` decimal points, hardware scan (`rtl/seg7.v`) |
@@ -29,16 +29,22 @@
 | `0x40021410` | 4 B | `SPI1` `TXW` — queue 4 bytes into the TX FIFO |
 | `0x40021414` | 4 B | `SPI1` `RXN` — clock N bytes in, clears the RX FIFO first |
 | `0x40021418` | 4 B | `SPI1` `RXW` — pop 4 bytes off the RX FIFO, blocking until 4 queued |
-| `0x40021800` | 4 B | `JA_GPIO` `OUT` — display DC/RST GPIO, Pmod JA (`rtl/gpio_out.v`) |
+| `0x40021800` | 16 B | `JA_GPIO` output block, same four registers as `GPIO` (`OUT`/`OUT_SET`/`OUT_CLR`/`OUT_XOR` at `+0x0`..`+0xC`): display DC/RST GPIO, Pmod JA (`rtl/gpio_out.v`) |
 | `0x40022000` | 4 B | `I2C` `DIV` — clock divider |
 | `0x40022004` | 4 B | `I2C` `CTRL` — START/STOP/NACK/RXACK |
 | `0x40022008` | 4 B | `I2C` `DATA` — blocking byte write/read (`rtl/i2c_master.v`), Pmod JB top row (JB7/JB8) |
 | `0x4002200C` | — | **Unmapped** — reserved for a future `I2C` `STATUS`/IRQ register, deliberately not decoded (see [I2C master](peripherals.md#i2c-master-pmod-jb-top-row)) |
 | `0x40023C00` | 4 B | `spimemio` config (quad / DDR / dummy cycles) — ours *is* the flash controller's config register |
-| `0x40030000` | 4 KB | IPC block, the inter-core registers (see [Peripherals](peripherals.md#ipc-block) and [Dual-core design](dual-core-design.md)): `CORE_ID`, 16 locks, 2 FIFOs, doorbell, core1 run control, `IRQ_ROUTE`, `ACCESS` — open to both cores, always |
+| `0x40030000` | 4 KB | IPC block, the inter-core registers (see [Peripherals](peripherals.md#ipc-block) and [Dual-core design](dual-core-design.md)): `CORE_ID`, 16 locks, 2 FIFOs, doorbell, core1 run control, `IRQ_ROUTE`, `ACCESS` — open to both cores, always; IRQ 6 = this core's RX FIFO not empty, IRQ 7 = doorbell |
+| `0x40040000` | 256 B | DMA engine registers: four channels (`SRC`/`DST`/`CNT`/`CTRL`/`STATUS` at `0x20*n`), `INTR` at `+0x80`, `ACTIVE` at `+0x84` (see [Peripherals](peripherals.md#dma-engine) and [DMA engine](dma-design.md)) — open to both cores like the IPC block; the engine itself cannot reach them; IRQ 8 = a channel's finish |
 | `0x60000000` | 4 KB | Mailbox RAM, **lower half**: `.shared`/`.shared_bss` (the shared variables both cores see; `fw/sdk/picorv_soc/linker/picorv_soc.ld` places and guards them) |
 | `0x60001000` | 4 KB | Mailbox RAM, **upper half**: the IPC layer's own fixed region (`fw/sdk/hal/ipc.h`) — the message pool's 47 blocks and the log ring; a program that uses neither leaves it alone |
 | `0xE000ED00` | 16 B | `BUSFAULT` register block (`ADDR`/`INFO`/`PEND`), IRQ 5 — see [Bus fault recorder](peripherals.md#bus-fault-recorder) |
+
+The DMA engine is a bus master of exactly three things: the two SPI blocks
+(`0x40021000`/`0x40021400`, their `TXW`/`RXW`) and the mailbox RAM. A buffer it
+is to read or fill must be in shared memory; a core's private RAM, its heap and
+the flash are not on its bus. See [DMA engine](dma-design.md).
 
 Two notes on the shared region. **The peripherals and the mailbox RAM are open
 to both cores**, but each peripheral's `ACCESS[d]` register decides which
@@ -88,9 +94,10 @@ to the unmapped catch-all, and every access that lands there is now
 All three used to be survivable but only one — the call — was actually
 *visible*: a null load returned a quiet zero and a null store vanished, with
 nothing to tell a program either had happened. `rtl/busfault.v`, instantiated
-in `soc.v` as `BUSFAULT` (`0xE000ED00`), closes that gap: it sits beside
-`unmapped_sel` and latches the **first** access that decode does not claim —
-anywhere in the map, not just the guard band — recording the address and
+once per tile in `rtl/tile.v` (`0xE000ED00` in each core's map), closes that
+gap: it sits beside each tile's `ext_unmapped` and latches the **first**
+access that decode does not claim — anywhere in the map, not just the guard
+band — recording the address and
 whether it was a write and/or an instruction fetch, then raising IRQ 5.
 `unmapped_sel` itself is unchanged (still acks immediately, still reads zero);
 the recorder only observes it. "First" matters because a second stray access

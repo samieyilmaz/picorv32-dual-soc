@@ -21,6 +21,7 @@
 
 #include "flash_spi.h"
 #include "picorv_soc.h"
+#include "delay.h"
 
 /* ---- pin control ----------------------------------------------------- */
 
@@ -140,10 +141,23 @@ static void flash_write_enable(void)
     flash_cs_deassert();
 }
 
-static void flash_wait_wip(void)
+/* Returns 0, or -1 if WIP never cleared within the budget (see the
+ * implementation). */
+static int flash_wait_wip(void)
 {
-    while (flash_status() & 0x01u)   /* SR[0] = write-in-progress */
-        ;
+    /* Every other wait in this file is deadline-bounded by design; this one
+     * must be too, or a part with SR[0] stuck high (or no part at all, MISO
+     * floating high) wedges the bootloader mid-command with no NAK and no
+     * recovery short of a power cycle. 60 s at 50 MHz covers the chip-erase
+     * maximum of this part family with margin (sector and page operations
+     * are milliseconds; the host allows five minutes, but it is watching the
+     * ACK we would never send, and will time out on its own). */
+    deadline_t d = deadline_start_cycles(60u * SYS_CLK_HZ);
+    while (flash_status() & 0x01u) {   /* SR[0] = write-in-progress */
+        if (deadline_expired(d))
+            return -1;
+    }
+    return 0;
 }
 
 int flash_erase_4k(uint32_t addr)
@@ -156,9 +170,8 @@ int flash_erase_4k(uint32_t addr)
     flash_xfer_byte(0x20);
     flash_send_addr(addr);
     flash_cs_deassert();
-    flash_wait_wip();
 
-    return 0;
+    return flash_wait_wip();
 }
 
 int flash_erase_chip(void)
@@ -170,9 +183,8 @@ int flash_erase_chip(void)
     flash_cs_assert();
     flash_xfer_byte(0xC7);         /* CE: chip erase, no address operand */
     flash_cs_deassert();
-    flash_wait_wip();
 
-    return 0;
+    return flash_wait_wip();
 }
 
 int flash_program_page(uint32_t addr, const uint8_t *buf, uint32_t len)
@@ -189,9 +201,8 @@ int flash_program_page(uint32_t addr, const uint8_t *buf, uint32_t len)
     for (uint32_t i = 0; i < len; i++)
         flash_xfer_byte(buf[i]);
     flash_cs_deassert();
-    flash_wait_wip();
 
-    return 0;
+    return flash_wait_wip();
 }
 
 void flash_release(void)

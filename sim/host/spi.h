@@ -74,6 +74,18 @@ static inline void spi_read_start(SPI_TypeDef *spi, uint32_t n)
     }
 }
 
+/* The mock of the real header's spi_read_abort(): the RXN=0 that clears the
+ * receive FIFO. Here the "FIFO" is host_rxq, clocked up front by
+ * spi_read_start(), so dropping it is the whole job -- spi_status() always
+ * reads idle, the real one's wait-for-idle and defensive pop have nothing
+ * to do. */
+static inline void spi_read_abort(SPI_TypeDef *spi)
+{
+    (void)spi;
+    host_rxq_n = 0;
+    host_rxq_head = 0;
+}
+
 static inline uint32_t spi_read_word(SPI_TypeDef *spi)
 {
     uint32_t w = 0;

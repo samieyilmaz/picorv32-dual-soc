@@ -15,7 +15,7 @@ What happens between power-on and `main()`, and where everything sits in the
    `build/fw/bootloader.hex`. So the bootloader can only be changed by
    rebuilding and reloading the bitstream; the **app** is what changes without
    touching the FPGA.
-4. **Bootloader sync window.** It initialises the UART (1 Mbaud) and the
+4. **Bootloader sync window.** It initialises the UART (~1.02 Mbaud: UART_DIV_VAL=48, DIV+1 clocks per bit) and the
    bit-bang flash driver, then listens for up to `BOOT_WAIT_CYCLES` =
    100,000,000 clocks (**2 s**) for the sync burst `A5 5A C3 3C`.
    - Sync received: it serves the wire protocol until the host sends `G`
@@ -56,7 +56,7 @@ these loops are kept short.
 Physical flash        Contents
 0x000000 ──────────   FPGA bitstream
    ...                  Vivado (COMPRESS TRUE):  ~1.0 MB
-                        open-source flow:        1,155,878 B, ends at 0x11A29C
+                        open-source flow:        1,405,968 B (compressed)
    ...                free (erased, 0xFF)
 0x1FFFFF
 0x200000 ──────────   app region (2 MB), seen by the CPU at 0x08000000

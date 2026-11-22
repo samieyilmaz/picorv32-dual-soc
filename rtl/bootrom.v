@@ -28,7 +28,7 @@ module bootrom #(
     output reg [31:0] rdata0,
 
     input             sel1,          /* tile 1's port */
-    input      [31:0] addr1,
+    input      [31:0] addr1,         /* byte address */
     output reg [31:0] rdata1
 );
     reg [31:0] mem [0:2047];         /* 2048 x 32b = 8 KB */

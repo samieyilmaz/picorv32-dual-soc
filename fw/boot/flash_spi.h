@@ -3,8 +3,9 @@
  * config_en = 0. This is the ONLY way fw/boot/boot.c touches the flash:
  * it never reads the memory-mapped flash window (FLASH_BASE, 2 MB),
  * so spimemio's own state machine and flash_cache in front of it stay
- * completely uninvolved -- see the plan's invariant that flash_cache is
- * still cold when the app starts.
+ * completely uninvolved -- see docs/flash-cache.md (the cache's read-only
+ * rationale) and docs/in-system-programming.md (the invariant restated
+ * for the bootloader: flash_cache is still cold when the app starts).
  *
  * Addresses here are physical 24-bit flash byte offsets (0x000000 up to
  * the chip's top), NOT CPU addresses and NOT app-region-relative offsets:

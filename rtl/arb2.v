@@ -2,16 +2,21 @@
  * (rtl/soc.v): two picorv32-style valid/ready masters -- tile 0's and tile
  * 1's ext_* ports, already decoded down to "this master wants THIS slave" --
  * in front of one valid/ready slave. rtl/soc.v puts one in front of every
- * shared slave (each peripheral block, the boot ROM, SPICFG, the IPC block),
- * so two cores reaching different slaves proceed in parallel and only two
- * cores reaching the same one take turns. A master that is waiting simply
- * sees its ready low, exactly as if the slave itself were stalling.
+ * shared slave (each peripheral block, SPICFG, the IPC block, the mailbox
+ * RAM, the DMA engine's registers), so two cores reaching different slaves
+ * proceed in parallel and only two cores reaching the same one take turns.
+ * A master that is waiting simply sees its ready low, exactly as if the
+ * slave itself were stalling. (The boot ROM is deliberately not in this
+ * list: it is dual-ported, one read port per tile, so it needs no arbiter
+ * -- see rtl/bootrom.v. The DMA engine additionally masters the two SPI
+ * blocks and the mailbox RAM, through rtl/arb3.v, this module plus a third
+ * master.)
  *
  * What one "transaction" is, and why the grant is held across it: a slave
  * may hold ready low for many cycles -- a UART, SPI or I2C data write blocks
- * until the byte is out, the boot ROM answers a read one cycle late -- and
- * the slave's own state machine is in the middle of THAT master's access the
- * whole time (spi_master.v has latched its byte, bootrom.v is fetching its
+ * until the byte is out, the mailbox RAM answers a read one cycle late --
+ * and the slave's own state machine is in the middle of THAT master's access
+ * the whole time (spi_master.v has latched its byte, bram.v is fetching its
  * word). Moving the grant in the middle would hand the other master a ready,
  * or read data, that belong to someone else. So once a master is granted
  * and the slave has not answered yet, `locked` keeps the grant on it until

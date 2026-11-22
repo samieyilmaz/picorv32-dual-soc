@@ -8,7 +8,7 @@ verified is listed under [Limits](#limits).
 Verilog ──yosys (synth_xilinx)──> top.json
         ──nextpnr-himbaechel (xilinx)──> top.fasm
         ──prjxray fasm2frames──> top.frames ──xc7frames2bit──> top_raw.bit
-        ──flow/oss/xc7compress.py──> build/top_oss.bit        (about 1.16 MB)
+        ──flow/oss/xc7compress.py──> build/top_oss.bit        (about 1.41 MB)
         ──openFPGALoader──> JTAG load, or flash
 ```
 
@@ -99,7 +99,8 @@ one; that is harmless.
   MHz in, 1000 MHz VCO, 50 MHz out) and reports its own Fmax.
 - **fasm2frames + xc7frames2bit** turn the FASM into configuration frames and a
   `.bit` that writes every frame, a fixed 2,191,964 bytes for this device.
-- **`xc7compress.py`** shrinks that to 1,155,878 bytes, see below.
+- **`xc7compress.py`** shrinks that to 1,405,968 bytes in the current two-core
+  build, see below.
 
 ## Bitstream compression
 
@@ -112,10 +113,13 @@ this with `COMPRESS TRUE`; prjxray does not implement it.
 It keeps everything `xc7frames2bit` wrote (header, start-up prologue,
 finalisation) and replaces only the frame transfer:
 
-- Of the part's 5408 frames, 3018 are all-zero. One zero frame is loaded into
+- Of the part's 5408 frames (xc7compress enumerates them all from
+  `part.json`, frame file or not), 2225 are all-zero in the current build
+  -- the exact count varies with the design, it is whichever frames no
+  enabled feature claims. One zero frame is loaded into
   the frame register with `FDRI`, `CMD=MFW` is issued, and each zero frame
   becomes a `FAR=<address>` write plus a 4-word `MFWR`.
-- The other 2390 frames are written with explicit addresses in 238 runs of
+- The other 3183 frames are written with explicit addresses in runs of
   consecutive frames (`CMD=WCFG`, `FAR`, one `FDRI` transfer), each run ending in
   one extra all-zero **pad frame**.
 
@@ -162,8 +166,9 @@ an app executing in place from flash after a further power cycle.
 
 ## Limits
 
-- **No timing sign-off.** nextpnr prints its own Fmax estimate (~90 MHz against
-  the 50 MHz target, in `build/oss/pnr.log`) instead of Vivado's WNS/WHS gate in
+- **No timing sign-off.** nextpnr prints its own Fmax estimate (71.03 MHz in
+  the current two-core build, against the 50 MHz target, in `build/oss/pnr.log`)
+  instead of Vivado's WNS/WHS gate in
   `flow/vivado/build.tcl`, and ignores the xdc `set_false_path` lines.
 - **No `CONFIG_*` properties.** `CFGBVS`, `CONFIG_MODE`, `CONFIGRATE` and
   `COMPRESS` in the xdc are ignored, so the flash is read in the power-on default

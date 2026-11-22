@@ -35,13 +35,13 @@ than assuming either.
 
 **The bootloader's UART divider is a build flag, not a default.**
 `fw/boot/CMakeLists.txt`
-passes `-DUART_DIV_VAL=48u` (1 Mbaud) to the bootloader build. Without it
+passes `-DUART_DIV_VAL=48u` (~1.02 Mbaud: DIV+1 clocks per bit) to the bootloader build. Without it
 `fw/sdk/hal/uart.h` falls back to its 115200 divider, so the board
 listens at a rate `tools/isp.py` never uses and sync times out with no
 other symptom --
 the bootloader is running fine, just deaf. There is only one bootloader build
 now (no separate sim-timing `bootloader_sim`), so `make simisp` -- which
-bit-bangs at the real 1 Mbaud rate -- actually would catch this: a dropped
+bit-bangs at the boot ROM's real ~1.02 Mbaud rate -- actually would catch this: a dropped
 `-D` desyncs the very first sync burst. The bootloader objects still depend
 on `fw/boot/CMakeLists.txt` itself, because a changed `-D` alone leaves the
 old object in place -- which is exactly how this survived a rebuild once.

@@ -78,14 +78,18 @@ module tile #(
     input         clk,
     input         resetn,
 
+    /* Halts the core when software trips it: picorv32 parks with trap set,
+     * and the uncore ORs all tiles' traps onto the board's LEDs
+     * (board/basys3/top.v) so a hang is visible without a UART. */
     output        trap,
 
-    /* IRQ lines from the uncore: bits 3 (SWITCH) and 4 (BUTTON), driven
-     * into tile 0 only for now, and bits 6 (IPC: my RX FIFO not empty) and 7
-     * (IPC: doorbell), driven into both tiles; bits [31:8] are the hook for
-     * future uncore sources. Bits [2:0] are core-internal and bit 5 is this
-     * tile's own BUSFAULT, so those four are ignored here rather than ORed
-     * in -- see cpu_irq. */
+    /* IRQ lines from the uncore: bits 3 (SWITCH) and 4 (BUTTON), routed
+     * per source by IPC's IRQ_ROUTE (both lines' reset default is core 0;
+     * rtl/soc.v gates them per tile), and bits 6 (IPC: my RX FIFO not
+     * empty) and 7 (IPC: doorbell), driven into both tiles; bits [31:8] are
+     * the hook for future uncore sources. Bits [2:0] are core-internal and
+     * bit 5 is this tile's own BUSFAULT, so those four are ignored here
+     * rather than ORed in -- see cpu_irq. */
     input  [31:0] ext_irq,
 
     /* Port to the uncore: every access the tile does not own. */

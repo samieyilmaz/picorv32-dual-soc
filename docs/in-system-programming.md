@@ -33,7 +33,11 @@ part; `isp.py` allows five minutes before giving up.
 **Boot sequence.** The CPU resets into the boot ROM at `0x1FFF0000`
 (`PROGADDR_RESET`): 8 KB of block RAM whose contents, `build/fw/bootloader.hex`,
 are baked in at synthesis, so a bootloader change needs `make bit`. The
-bootloader (`fw/boot/`) listens at 1,000,000 baud for 2 s with LD14 lit:
+bootloader (`fw/boot/`) listens for 2 s with LD14 lit. The rate is the boot
+ROM's `UART_DIV_VAL=48` at 50 MHz — a bit is `DIV+1` clocks, so ≈1.0204 Mbaud;
+`isp.py` opens its port at the nominal 1,000,000 baud, ~2% below, which stays
+inside UART framing tolerance in both directions (the whole frame drifts at
+most ~0.2 bit against either side's sampling):
 
 - if the sync bytes `A5 5A C3 3C` arrive, it ACKs and serves the protocol below;
 - if nothing arrives, it reads the app's first word at flash `0x201000`. An
@@ -71,7 +75,7 @@ CRCs are zlib CRC32, and offsets are relative to the app region
 | `F` | u32 magic `ERAS` | ACK once the whole 4 MB chip is erased (v2 only; NAK on any other magic) |
 | `W` | u32 off, u16 len (1–256), data, u32 crc32(data) | ACK once programmed |
 | `C` | u32 off, u32 len | ACK, u32 crc32 of the flash read back |
-| `G` | — | ACK, then jump to the app |
+| `G` | — | ACK, then jump to the app — unless the app region reads erased (the same canary check the boot timeout makes), in which case the board stays an LD14-blinking programmer instead of parking the core on erased flash |
 
 Version 2 added only `F`; every other command is byte-identical to version 1,
 and `isp.py` still talks to a version-1 bootloader for uploads (it refuses

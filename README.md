@@ -35,8 +35,10 @@ The original specification laid out five requirements. All five are verified
    rewrite the app region over UART before the app starts. It does so by
    bitbanging the SPI pins, never through the flash window, and while the
    cache is still empty (see [In-system programming](docs/in-system-programming.md)).
-   This is a conscious trade in exchange for cutting block-RAM
-   usage from 32 to 18 RAMB36E1 (see [Verification status](docs/verification.md)), not a
+   This is a conscious trade in exchange for a far smaller block-RAM
+   footprint than the original 128 KB BRAM design (32 → 20 RAMB36E1 with the
+   boot ROM; the two-core design later built on it is at 40 of 50 — see
+   [Verification status](docs/verification.md)), not a
    regression against the original spec.
 
 ## Quick start
@@ -70,6 +72,7 @@ blank machine, follow [Getting started](docs/getting-started.md).
 | [Verification status](docs/verification.md) | what is tested in simulation and what on hardware |
 | [Limitations](docs/limitations.md) | two things this design does not do |
 | [Bring-up notes](docs/bring-up.md) | board-level gotchas found along the way |
+| [DMA engine](docs/dma-design.md) | four-channel general-purpose DMA between memory and the SPI FIFOs, its bus, authority and rules — implemented, tested in simulation |
 | [Dual-core design](docs/dual-core-design.md) | two identical tiles, IPC, peripheral ownership, the mutex/semaphore/queue layer — implemented, tested in simulation |
 | [Dual-core plan](docs/dual-core-plan.md) | the implementation steps and their acceptance criteria |
 
@@ -104,6 +107,8 @@ rtl/bram.v       byte-write-enabled block RAM, instantiated twice per tile:
                  the main one (32 KB, .data/.bss/stack) and the heap (32 KB)
 rtl/arb_flash.v  round-robin arbiter between the two tiles' cache misses
 rtl/arb2.v       2:1 round-robin arbiter, one in front of every shared slave
+rtl/arb3.v       3:1 round-robin arbiter (arb2 plus the DMA engine), in front of the SPI blocks and the mailbox RAM
+rtl/dma.v        DMA engine: four channels, one bus port, paced by the SPI FIFOs
 rtl/ipc.v        IPC block: CORE_ID, hardware locks, FIFOs, doorbell, core1 run
                  control, IRQ_ROUTE + ACCESS (peripheral ownership)
 rtl/bootrom.v    8 KB read-only boot ROM, initialised with the bootloader
@@ -112,7 +117,9 @@ rtl/gpio_in.v    debounced, edge-interruptible input block (SWITCH, BUTTON)
 rtl/busfault.v   latches the first unmapped bus access, raises IRQ 5 (BUSFAULT)
 rtl/seg7.v       4-digit 7-segment display: DATA register, hex decode + scan
 rtl/spi_master.v SPI master, Pmod JA + JB (2 instances): DIV/CTRL/DATA, IDLE->SHIFT->DONE shift engine
-rtl/gpio_out.v   plain GPIO output register (LED, JA_GPIO): LEDs + display DC/RST
+rtl/gpio_out.v   GPIO output block with SET/CLR/XOR aliases (LED, JA_GPIO):
+                 one write changes bits without a read-modify-write race
+                 between the cores
 rtl/i2c_master.v I2C master, Pmod JB top row: DIV/CTRL/DATA, open-drain START/STOP/byte state machine
 rtl/vendor/      picorv32.v, spimemio.v, simpleuart.v  (unmodified upstream)
 sim/tb_flash_cache.v  standalone flash_cache unit testbench (make simcache)
@@ -125,10 +132,16 @@ sim/tb_spi_stress.v  randomised stress of spi_master's RX burst path (make simsp
 sim/tb_gpio_out.v  standalone gpio_out unit testbench (make simgpioout)
 sim/tb_i2c_master.v  standalone i2c_master unit testbench (make simi2c)
 sim/tb_ipc.v     IPC block + arb2 testbench, two bus-functional masters (make simipc)
-sim/tb_dual.v    both cores on the real SoC, six two-core firmware images (make simdual)
+sim/tb_arb3.v    standalone 3-master arbiter testbench (make simarb3)
+sim/tb_dma.v     standalone DMA engine testbench against a mock bus (make simdma)
+sim/tb_dual.v    both cores on the real SoC, five two-core firmware images (make simdual)
 sim/spiflash_rw.v  writable single-lane flash model (erase/program)
-sim/sdcard_model.v  behavioral SPI-mode SD card (reads), SPI1 of make simdual's mode 5
+sim/sdcard_model.v  behavioral SPI-mode SD card (reads), SPI1 of make simdual's mode 4
 sim/tb_isp.v     end-to-end UART programming testbench (make simisp)
+sim/host/        host-side stand-ins for the SDK headers (clock/delay/dma/
+                 picorv_soc/spi/uart.h): make simsd compiles the real
+                 fw/devices/sdspi/sdspi.c against them on the PC,
+                 sim/sdspi_host_test.c being that test (see docs/dma-design.md)
 fw/sdk/core/core_picorv32.h
                  CPU layer: custom IRQ instructions, IRQ_EnableIRQ,
                  IRQ_SetVector, Timer_Config, __RAMFUNC
@@ -158,6 +171,8 @@ fw/sdk/hal/gpio_out.h    header-only driver for JA.gpio: gpio_pin_t
 fw/sdk/hal/i2c.h         I2C master driver: init/start/stop/write/read,
                  all inline, takes the I2C_TypeDef* (there is only one)
 fw/sdk/hal/delay.h       cycle-counter delay_ms()/deadline_t, header-only
+fw/sdk/hal/dma.h         DMA driver: channel start/wait/abort, wait-by-sleep
+                  on the finish IRQ, header-only
 fw/sdk/hal/ipc.h         the dual-core API: ipc_setup/core1_start and the lower
                  register wrappers; on top of them mutex_t/semaphore_t/queue_t,
                  the message pool and the log ring, header-only
@@ -176,17 +191,16 @@ fw/examples/seg7/      0..9999 decimal counter on the 7-segment display
 fw/examples/muldiv/    RV32M bring-up check: MUL/MULH/DIV/REM over UART (make isp APP=muldiv)
 fw/examples/heap/      malloc()/free() + printf() against the heap BRAM (make isp APP=heap)
 fw/examples/st7789/    full-speed screen redraw demo, Pmod JA (make isp APP=st7789)
-fw/examples/slideshow/  img0.raw..img9.raw from SD card (FatFs) to ST7789, Pmod JA+JB (make isp APP=slideshow)
+fw/examples/slideshow/  img0.raw..img9.raw from SD card (FatFs) to ST7789 by DMA, one core, 39 ms a frame (make isp APP=slideshow)
 fw/examples/audio_dac/  SD-card-streamed audio to the MCP4725 DAC, I2C fast mode 400 kHz (make isp APP=audio_dac)
 fw/examples/dualcore/   the two-core programs: the first two-core program, core1
-                 stopped mid-transfer, peripheral ownership, and the mutex/
-                 semaphore/queue/message-pool/log-ring test (make simdual)
-fw/examples/dualslide/  the slideshow on two cores: core 0 reads the SD card, core 1 draws,
-                 through shared buffers; also a synthetic-frame image for make simdual
-                 (make isp APP=dualslide)
-flow/vivado/           Vivado batch scripts: build, cfgmem, program
+                 stopped mid-transfer, peripheral ownership, the mutex/
+                 semaphore/queue/message-pool/log-ring test, and the DMA engine
+                 on both cores (make simdual)
+flow/vivado/           Vivado batch scripts: build, mcs, program
 flow/oss/              open-source bitstream flow (oss.mk, xc7compress.py)
 tools/isp.py           PC upload tool for the bootloader (make isp)
+tools/isp.mk           make glue for it (isp/ispclear/ispwipe)
 docs/                  the pages indexed above
 ```
 

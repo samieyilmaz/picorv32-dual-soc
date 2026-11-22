@@ -183,6 +183,15 @@ def build(buses, frames):
     zero = [a for a in addrs if frames.get(a, ZERO) == ZERO]
     data = [a for a in addrs if frames.get(a, ZERO) != ZERO]
 
+    if not zero:
+        # Every frame of this design carries data (dense FASM from a future
+        # tool, say). The multi-frame-write mechanism below is built around
+        # copying one all-zero frame; with none to copy there is nothing to
+        # compress, and saying so beats an IndexError on zero[0].
+        raise SystemExit(
+            "no all-zero frames: nothing for the MFWR path to copy, "
+            "write the frames uncompressed (xc7frames2bit output) instead")
+
     out = []
     # 1. every all-zero frame: load a zero frame into the frame register once,
     #    then copy it to each address. The first MFWR commits to the FAR that is

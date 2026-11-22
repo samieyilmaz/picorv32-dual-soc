@@ -200,6 +200,23 @@ dropped when it is full, so a display write can never stall on bytes nobody
 reads. `RXW` returns bytes in memory order — the first byte clocked in is
 `wdata[7:0]` — the mirror image of `TXW`.
 
+**MOSI never changes on the edge the far end latches on.** The seamless
+reload between FIFO bytes (below) loads the next byte's first bit at the end of
+the previous byte. In SPI modes 0 and 2 (CPHA=0) that last edge is a shift edge,
+where MOSI is meant to move. In modes 1 and 3 (CPHA=1, the display's) it is the
+*sampling* edge, and loading there moves MOSI in the same clock as the edge the
+panel latches the byte's last bit on -- no hold time at all, so which bit a
+device sees depends on the pad delays of two outputs. The first revision did
+exactly that; a testbench that read MOSI on the SCK edge showed it
+(9992 mismatches in `simdual` mode 4) and the testbench was changed to read MOSI
+half a clock early instead, which hid it, a mistake: the display then showed
+colour distortion on the board (which is what a wrong last bit of every byte
+looks like). Now, with CPHA=1, the next byte is staged and its first bit goes out
+on the next *shift* edge, half a period later, the same moment the byte path
+would have shifted it; MOSI keeps the last bit until then. `tb_spi_master`'s
+hold monitor watches every test in all four modes for any MOSI change in the same
+clock as a sampling edge, and `simdual` samples MOSI directly on the edge again.
+
 CS is a plain software-managed bit (the same manual idea `spimemio`'s own
 bitbang mode uses via `SPICFG_CFG_CSB`), so a multi-byte transfer is
 `CTRL |= CS; DATA = b0; rx0 = DATA; DATA = b1; rx1 = DATA; …; CTRL &= ~CS`.
@@ -454,23 +471,25 @@ suspecting the driver.
 `fw/examples/slideshow/` ties the SD card and the ST7789 display together
 in one program: it reads `img0.raw`..`img9.raw` (240×240 RGB565, raw,
 exactly `st7789_draw_image()`'s wire format — 115200 bytes each) off a
-FAT32 card via [`sdspi.h`/FatFs](#sd-card-pmod-jb-and-fatfs) above, and
-streams each one straight to the panel from `fw/examples/st7789/`'s
-display driver (see [Display GPIO](#display-gpio-pmod-ja) above). It
-walks the root directory once at startup with `f_opendir()`/
-`f_readdir()`, noting which of the ten expected names are actually
-present, then loops through them forever with a fixed delay between
-frames.
+FAT32 card via [`sdspi.h`/FatFs](#sd-card-pmod-jb-and-fatfs) above and puts
+each one on the panel through `fw/examples/st7789/`'s display driver (see
+[Display GPIO](#display-gpio-pmod-ja) above). It walks the root directory once
+at startup with `f_opendir()`/`f_readdir()`, noting which of the ten expected
+names are actually present, then loops through them forever with a fixed delay
+between frames.
 
-The reason this needs `st7789_image_begin()`/`st7789_image_write()`
-instead of the simpler `st7789_draw_image()` (see the ST7789 section
-above) is a memory constraint specific to this SoC: a full frame is
-115200 bytes, but neither BRAM region — the main one (`.data`/`.bss`/
-stack) or the dedicated heap one — is even as large as *one* frame (32 KB
-and 32 KB; see [Memory map](memory-map.md#memory-map) and [Heap BRAM](#heap-bram)). There is
-nowhere on this board to hold a whole decoded frame at once, so each one
-is read off the card and pushed to the display 512 bytes (one FAT sector)
-at a time, with only that one small chunk ever in memory.
+A full frame is 115200 bytes, but neither BRAM region — the main one
+(`.data`/`.bss`/stack) or the dedicated heap one — is even as large as *one*
+frame (32 KB and 32 KB; see [Memory map](memory-map.md#memory-map) and
+[Heap BRAM](#heap-bram)), so a frame is never held in memory at all. One
+`f_read()` of the whole file into `SDSPI_DISPLAY_SINK` (`sdspi.h`: a pointer
+value that is not memory) makes the SD driver move every 512-byte block from the
+card's SPI FIFO to the display's by a [DMA](dma-design.md) channel, with
+`st7789_stream_begin()`/`st7789_stream_end()` keeping the panel selected for data
+around it. Reading and drawing are one overlapped pass on one core, the CPU only
+handling each block's token and CRC: **39 ms a frame**, the core about 6% busy
+(the rest it waits for the DMA channel). The image must be a whole number of
+sectors; a file that is not is skipped with a message.
 
 The two SPI buses run entirely independently and never interact: `JA.spi`/
 `JA.gpio` (Pmod JA) for the display, driven directly by this example the
@@ -478,28 +497,6 @@ same way `fw/examples/st7789/` does; `SPI1` (Pmod JB) for the card,
 entirely owned by `sdspi_init()` inside `f_mount()` (see
 [`sdspi.h`/FatFs](#sd-card-pmod-jb-and-fatfs) above). This example never
 touches `SPI1` directly, only the FatFs API.
-
-### Two-core variant (`dualslide`)
-
-`fw/examples/dualslide/` is the same slideshow split across the two cores
-(`make isp APP=dualslide`; it prints to the UART like `slideshow`). Core 0
-owns the UART and the SD card (`SPI1`, FatFs: mount, root scan, chunked
-reads); core 1 owns the display (`JA.spi`, `JA.gpio`: `st7789_init()`, then
-`st7789_image_begin()`/`st7789_image_write()`), so reading the next chunk
-overlaps drawing the previous one. Both run one image, and
-`ipc_setup()` gives `DEV_SPI` and `DEV_JA_GPIO` to core 1 (everything else
-stays core 0's). The chunks travel through three 1 KB buffers in the mailbox
-RAM's application half (a multiple of the 512-byte FAT sector, so FatFs still
-issues two-sector multi-block reads; 8 KB chunks do not fit in 4 KB), handed
-over by two queues: `ds_free` (core 1 to core 0: empty buffer indices) and
-`ds_full` (core 0 to core 1: `{buffer, length, flags}` descriptors), plus a
-semaphore for "frame finished". A buffer belongs to exactly one core at a
-time and is never touched after it is handed over. Core 0 prints, per frame,
-the milliseconds the pipelined read-and-draw took, to compare with the
-single-core `slideshow`; core 1 reports problems through the log ring, which
-core 0 drains to the UART. In simulation (`make simdual`, `+MODE=4`) the
-`dualslide_synth` image replaces the SD card with a known byte pattern and
-the testbench checks the bytes on the display's SPI wires.
 
 ## UART
 
@@ -630,3 +627,29 @@ no new one, and core0's `core1_stop()` waits for it with a timeout. Writing
 releases core1's locks and clears its RX FIFO, `DB_PEND`, `FIFO_IE`, `DB_IE`
 and sticky FIFO flags, once — words and doorbell bits core0 sends while core1
 is held survive until it runs.
+
+## DMA engine
+
+`0x40040000` (`rtl/dma.v`, 256 bytes, open to both cores, `IRQ 8`). Four
+channels; the design, the rules a user must keep and the verification are in
+[DMA engine](dma-design.md), the driver in `fw/sdk/hal/dma.h`. Word accesses
+only (a write without all four byte strobes is ignored). Channel *n* at
+`0x20*n`:
+
+| Offset | Register | Access | Meaning |
+|---|---|---|---|
+| `+0x00` | `SRC` | RW | source address, word aligned |
+| `+0x04` | `DST` | RW | destination address, word aligned |
+| `+0x08` | `CNT` | RW | words to move; while the channel runs it reads the words still to go. 0 is a transfer of nothing: `START` finishes it at once |
+| `+0x0C` | `CTRL` | RW | bit 0 `START` (write 1; reads 0), bit 1 `SRC_INC`, bit 2 `DST_INC` (address += 4 per word), bits [5:3] `TREQ_SEL` (0 none, 1 JA SPI TX has room, 2 JA SPI RX holds a word, 3 SPI1 TX room, 4 SPI1 RX word; 5..7 reserved: never ready), bit 6 `IRQ_EN`, bit 7 `CHAIN_EN`, bits [9:8] `CHAIN_TO`, bit 11 `ABORT` (write 1 while running; reads 0). Everything but `START`/`ABORT` is accepted only while the channel is idle |
+| `+0x10` | `STATUS` | RO | bit 0 `BUSY`, bit 1 `DONE` (every word moved), bit 2 `ERR` (an access was refused or the channel aborted), bit 8 `OWNER` (1 = started by core 1). `DONE`/`ERR` stay until the next `START` |
+
+Global: `+0x80` `INTR` (RW1C, bit *n* = channel *n* finished with `IRQ_EN`),
+`+0x84` `ACTIVE` (RO, bit *n* = channel *n* running).
+
+The engine reaches the two SPI blocks' `TXW`/`RXW` and the mailbox RAM, nothing
+else, and acts with the peripheral ownership of the core that started the
+channel. An access it may not make is refused (the channel stops with `ERR`,
+nothing reaches the peripheral, no bus fault). Each SPI block exports two
+data-request levels for it, from its FIFO counters: TX has room for a whole
+`TXW` word (`tx_used <= 28`), RX holds a whole `RXW` word (`rx_used >= 4`).

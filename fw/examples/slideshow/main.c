@@ -1,28 +1,28 @@
 /* slideshow: FatFs (fw/devices/vendor/fatfs/) reads img0.raw..img9.raw off
- * a FAT32 SD card over SPI1 (Pmod JB, fw/devices/sdspi/sdspi.h) and
- * streams each straight to the ST7789 panel on SPI (Pmod JA,
- * fw/devices/st7789/st7789.h) -- two independent SPI buses and drivers,
- * tied together only by this example.
+ * a FAT32 SD card over SPI1 (Pmod JB, fw/devices/sdspi/sdspi.h) and puts each
+ * on the ST7789 panel on SPI (Pmod JA, fw/devices/st7789/st7789.h) -- two
+ * independent SPI buses and drivers, tied together only by this example.
  *
  * Each frame is exactly 240*240*2 = 115200 bytes (raw RGB565, row-major,
- * big-endian per pixel -- st7789_draw_image()'s expected format), but
- * neither BRAM region on this SoC (main 32 KB, heap 32 KB) is big
- * enough to hold one whole frame. So unlike an image small enough to sit
- * in flash and be handed to st7789_draw_image() directly, each frame
- * here is streamed straight from the SD card to the display in
- * K_CHUNK-byte pieces via st7789_image_begin()/st7789_image_write(),
- * never buffered whole.
+ * big-endian per pixel -- st7789_draw_image()'s expected format), too big for
+ * either BRAM region on this SoC, so it is never held in memory at all: one
+ * f_read() of the whole file into SDSPI_DISPLAY_SINK makes the SD driver move
+ * every block from the card to the display's SPI FIFO by DMA (fw/sdk/hal/dma.h),
+ * with the panel kept selected for data around it (st7789_stream_begin/end).
+ * Reading and drawing are one overlapped pass on one core, the CPU only
+ * handling each block's token and CRC while a DMA channel does the data:
+ * 39 ms a frame, the core ~6% busy (an earlier two-core version of this
+ * program, one core reading the card and the other drawing, took 45 ms).
+ * docs/dma-design.md has the path and its cautions.
  *
- * K_CHUNK is 16 FAT sectors, not 1: FatFs's f_read() hands a run of
- * file-contiguous sectors straight to disk_read() in one call whenever
- * the destination isn't its own internal window (see ff.c's direct-
- * transfer path), and disk_read() (fw/devices/sdspi/diskio.c) forwards
- * that whole run to sdspi_read_blocks()'s CMD18 multi-block read -- one
- * command per chunk instead of one per sector, with the stream kept open
- * across the sequential chunks of a frame (sdspi_stream_end() closes it,
- * see sdspi.h). Reading K_CHUNK=512 (the old size) never got to use any
- * of that, since a single-sector request is indistinguishable from
- * sdspi_read_block() either way.
+ * Why a sink pointer works: FatFs's f_read() hands a run of file-contiguous
+ * whole sectors straight to disk_read() (fw/devices/sdspi/diskio.c) with the
+ * caller's pointer advanced by the sector size, never reading through it, and
+ * disk_read() forwards the run to sdspi_read_blocks()'s CMD18 multi-block read,
+ * one command for the run, the stream kept open across runs (sdspi_stream_end()
+ * closes it, see sdspi.h). Which is also why the image must be a whole number of
+ * sectors read from offset 0 -- an unaligned head or tail FatFs would copy out of
+ * its own window through the pointer; show_image() skips a file that is not.
  */
 
 #include "picorv_soc.h"
@@ -33,14 +33,6 @@
 #include "ff.h"
 #include "sdspi.h"
 
-#define K_CHUNK          8192u              /* 16 FAT sectors -- see file header for why not 512 */
-#define K_ROW_BYTES      (240u * 2u)        /* one display row, RGB565 -- st7789_image_write()'s
-                                              * own sub-chunk size in show_image(), independent of
-                                              * K_CHUNK: splitting an already-in-RAM K_CHUNK buffer
-                                              * into row-sized display writes costs nothing (no SD
-                                              * traffic involved), and keeps the draw visibly
-                                              * progressing row by row instead of in K_CHUNK-sized
-                                              * jumps. */
 #define K_IMAGE_BYTES    (240u * 240u * 2u) /* 115200, matches st7789.h's raw image format */
 #define K_NUM_SLOTS      10u                /* img0.raw .. img9.raw */
 #define K_FRAME_DELAY_MS 2000u
@@ -55,7 +47,6 @@
 
 static FATFS   s_fs;
 static FIL     s_file;
-static uint8_t s_chunk[K_CHUNK];
 static int     s_have[K_NUM_SLOTS];
 
 static const char *fresult_str(FRESULT r)
@@ -155,11 +146,10 @@ static void scan_root(void)
     check("f_closedir", f_closedir(&dir));
 }
 
-/* Streams one image file straight to the display, K_CHUNK bytes at a
- * time off the SD card -- never buffered whole (see the file header for
- * why) -- and each of those K_CHUNK buffers on to the panel in
- * K_ROW_BYTES pieces, so the draw still visibly advances row by row even
- * though K_CHUNK itself spans many rows. */
+/* Shows one image file: f_open, the panel's address window, then one f_read()
+ * into SDSPI_DISPLAY_SINK with the panel selected for data (see the file header).
+ * Prints the frame time and how much of it the core spent waiting for the DMA
+ * channel -- time it could have had for something else, see docs/dma-design.md. */
 static void show_image(unsigned slot)
 {
     char name[9] = "IMG0.RAW";
@@ -179,32 +169,40 @@ static void show_image(unsigned slot)
     if (size != K_IMAGE_BYTES) {
         uart_puts("slideshow: ");
         uart_puts(name);
-        uart_puts(": size is not 240x240 RGB565 (115200 bytes) -- drawing it anyway\n");
+        uart_puts(": size is not 240x240 RGB565 (115200 bytes)\n");
+    }
+    if (size == 0u || (size & 511u) != 0u) {
+        /* not whole sectors: the sink read cannot take it (see the file header) */
+        uart_puts("slideshow: ");
+        uart_puts(name);
+        uart_puts(": not a whole number of 512-byte sectors -- skipped\n");
+        f_close(&s_file);
+        return;
     }
 
-    /* The frame time, read plus draw, f_open and the pause between frames left
-     * out: the same interval and the same line format fw/examples/dualslide/
-     * prints, so the two programs' numbers can be compared directly (this one
-     * reads and draws one after the other, the two-core one overlaps them). */
+    /* The frame time, read plus draw (one pass), f_open and the pause between
+     * frames left out. */
+    uint32_t w0 = sdspi_dma_wait_cycles();
     uint32_t t0 = __picorv32_rdcycle();
     st7789_image_begin();
-    while (size > 0) {
-        UINT want = (size < K_CHUNK) ? (UINT)size : K_CHUNK;
-        UINT got;
-        if (f_read(&s_file, s_chunk, want, &got) != FR_OK || got == 0)
-            break;
-        for (UINT off = 0; off < got; off += K_ROW_BYTES) {
-            UINT n = (got - off < K_ROW_BYTES) ? (got - off) : K_ROW_BYTES;
-            st7789_image_write(s_chunk + off, n);
-        }
-        size -= got;
-    }
+    UINT got = 0;
+    st7789_stream_begin();
+    (void)f_read(&s_file, SDSPI_DISPLAY_SINK, size, &got);
+    st7789_stream_end();
     uint32_t cycles = __picorv32_rdcycle() - t0;
+    uint32_t wait   = sdspi_dma_wait_cycles() - w0;
+
     uart_puts("slideshow: ");
     uart_puts(name);
     uart_puts(": ");
     uart_putdec(cycles / (SYS_CLK_HZ / 1000u));
-    uart_puts(" ms\n");
+    uart_puts(" ms (waiting for DMA ");
+    uart_putdec(wait / (SYS_CLK_HZ / 1000u));
+    uart_putc('.');
+    uart_putdec((wait / (SYS_CLK_HZ / 10000u)) % 10u);
+    uart_puts(" ms)\n");
+    if (got != size)
+        uart_puts("slideshow: short read\n");
 
     f_close(&s_file);
 

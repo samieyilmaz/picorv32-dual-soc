@@ -49,6 +49,10 @@
  *     handing the window back to the byte path.
  *   - pops stay within the RXN count: past it the FIFO only ever empties
  *     and an spi_read_word() would block forever.
+ *   - RXN is written between windows (engine idle), with ONE sanctioned
+ *     exception: spi_read_abort() may be issued mid-burst to kill a
+ *     receive whose consumer died -- it waits out the in-flight byte and
+ *     leaves the FIFO empty, so the next window starts clean.
  */
 
 #ifndef SPI_H
@@ -116,6 +120,26 @@ static inline void spi_write_word(SPI_TypeDef *spi, uint32_t w)
 static inline void spi_read_start(SPI_TypeDef *spi, uint32_t n)
 {
     spi->RXN = n & 0xFFFFu;
+}
+
+/* Kill a stuck burst receive and leave the engine deterministically idle.
+ * An error path writes this while the engine is mid-byte (waiting for
+ * idle is not an option there: with the consumer dead, busy never falls),
+ * and the RTL reroutes the in-flight byte's response away from the FIFO
+ * the RXN=0 just cleared -- so after the byte time this wait sees IDLE
+ * and the FIFO is empty. The pop covers the one corner the reroute cannot
+ * (the clear landing exactly on the push's own cycle, where the FIFO
+ * block's if/else already suppresses it -- unreachable, but the check is
+ * free). Waiting for IDLE is what makes the NEXT command's first dummy
+ * byte real: a DATA write issued while the engine still runs is acked
+ * but never started (see "two paths" in the RTL header). */
+static inline void spi_read_abort(SPI_TypeDef *spi)
+{
+    spi->RXN = 0;                            /* count off, FIFO cleared */
+    while (spi->STAT & SPI_STAT_BUSY)
+        ;                                    /* bounded: the byte in flight, one byte time */
+    if (spi->STAT & SPI_STAT_RXCNT_MASK)
+        (void)spi->DATA;                     /* discard a byte leaked by the corner above */
 }
 
 static inline uint32_t spi_read_word(SPI_TypeDef *spi)

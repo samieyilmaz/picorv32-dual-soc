@@ -1,6 +1,8 @@
-/* Behavioral SD card in SPI mode, for sim/tb_dual.v's mode 5: the real
- * fw/devices/sdspi/sdspi.c driver runs on the real SoC (CPU, flash cache,
- * rtl/spi_master.v's FIFO/burst path) and talks to this over SPI1.
+/* Behavioral SD card in SPI mode, for sim/tb_dual.v's mode 4 (the DMA test,
+ * fw/examples/dualcore/dma_test.c): the real fw/devices/sdspi/sdspi.c driver runs
+ * on the real SoC (CPU, flash cache, rtl/spi_master.v's FIFO/burst path, the DMA
+ * engine) and talks to this over SPI1 -- sdspi_init(), a raw CMD17, a block moved
+ * by a DMA channel and the same block read again by the CPU.
  *
  * It is a port of the software card in sim/sdspi_host_test.c, which already
  * encodes what the driver relies on (init sequence, CMD17/CMD18/CMD12, the
@@ -9,13 +11,13 @@
  * reaches it. Reads only: CMD24 and anything else unknown answer R1=0x05
  * (illegal command), which the driver treats as an I/O error.
  *
- * Why it exists. The host test runs sdspi.c against a mock SPI HAL, so it
- * cannot see how the driver and the SPI block behave together, and the
- * display-side wire test only exercises TXW. The RXN/RXW read path had no
- * test at all with a CPU that is NOT an ideal consumer -- and a CPU that
- * stalls (a flash cache miss) while the engine clocks bytes is exactly what
- * broke on the board: the RX FIFO overflowed, bytes were dropped, and a block
- * read hung. This closes that gap.
+ * Why a card at the SoC level at all. The host test runs sdspi.c against a mock
+ * SPI HAL, so it cannot see how the driver and the SPI block behave together with
+ * a CPU that stalls (a flash cache miss costs hundreds of clocks while the engine
+ * clocks a byte every 16): that is what once broke on the board, an RX FIFO that
+ * overflowed and a block read that hung. (The image that exercised it, together
+ * with the card-to-display stream, was removed; the host test and
+ * sim/tb_spi_stress.v cover the driver's sequencing and the FIFO's backpressure.)
  *
  * Byte-level state machine, bit-level wrapper:
  *   - the 8th rising SCK edge completes a byte: card_byte() consumes it and
@@ -43,7 +45,7 @@ module sdcard_model (
     output wire miso
 );
 
-    localparam [31:0] NSECT = 32'h0010_0000;
+    localparam [31:0] NSECT = 32'h0010_0000;  /* 1 Mi sectors x 512 B = 512 MiB card; also the illegal-address threshold: LBA >= NSECT reads NAK (8'h05) */
 
     function [7:0] img;
         input [31:0] n;
@@ -65,6 +67,10 @@ module sdcard_model (
     integer    acmd41_polls = 0;
     integer    fidx = 0;
     reg [7:0]  fr [0:5];
+    /* The card's queued response bytes: R1s pushed by card_exec, consumed
+     * one per MISO byte before any open-read data (rq_head..rq_tail, 16
+     * deep -- more queued responses than a card ever emits back-to-back;
+     * card_byte's violation scan walks exactly this window). */
     reg [7:0]  respq [0:15];
     integer    rq_head = 0, rq_tail = 0;
     reg        rd_active = 1'b0, rd_multi = 1'b0;
@@ -122,6 +128,10 @@ module sdcard_model (
                         if (!was_app) rq_push(8'h05);
                         else begin
                             acmd41_polls = acmd41_polls + 1;
+                            /* answer busy (8'h01) for the first two polls,
+                             * ready on the third: enough to make the driver
+                             * see a real (short) poll loop, not a card that
+                             * is instantly ready */
                             if (acmd41_polls >= 3) begin inited = 1'b1; rq_push(8'h00); end
                             else                   rq_push(8'h01);
                         end
@@ -163,6 +173,8 @@ module sdcard_model (
                 if (fidx == 6) begin fidx = 0; card_exec; end
             end else if (rx[7:6] == 2'b01) begin
                 if (rd_active && rx[5:0] != 6'd12) violations = violations + 1;
+                /* starting a command while a queued 8'h00 (a ready R1) is
+                 * still unconsumed means the host ignored a busy card */
                 for (q = rq_head; q < rq_tail; q = q + 1)
                     if (respq[q % 16] == 8'h00) violations = violations + 1;
                 rq_head = 0; rq_tail = 0;

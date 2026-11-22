@@ -9,7 +9,9 @@
 
 #define UART_BAUD 115200u
 
-/* Overridden by fw/boot/CMakeLists.txt (-DUART_DIV_VAL=48u, 1 Mbaud): the
+/* Overridden by fw/boot/CMakeLists.txt (-DUART_DIV_VAL=48u, ~1.02 Mbaud at
+ * 50 MHz: the UART runs DIV+1 clocks per bit, so 50e6/49; the PC side's
+ * nominal 1,000,000 baud sits ~2% under it, inside framing tolerance): the
  * bootloader's UART ISP protocol needs to match tools/isp.py's rate,
  * not this driver's ordinary console default. */
 #ifndef UART_DIV_VAL

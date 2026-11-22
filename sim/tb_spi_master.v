@@ -34,6 +34,11 @@
  *  11. An RXN write clears the RX FIFO (stale bytes are unreadable as the
  *      new payload), and a sub-word tail drains through DATA reads.
  *  12. Consecutive TXW writes chain into one unbroken wire stream.
+ *  14. Seamless TXW in SPI mode 3 (the display's): every byte latches intact at
+ *      the sampling edge, i.e. the next byte's first bit does not move MOSI on
+ *      the edge the last bit is latched on. A monitor over every test checks the
+ *      same rule for all four modes: MOSI never changes in the same clock as a
+ *      sampling edge of SCK.
  *  13. RXN backpressure: with nobody popping, the engine stops at a full RX
  *      FIFO (32 queued, 32 still owed) instead of dropping bytes, and a late
  *      consumer then receives all 64 in order. (Words are memory order, first
@@ -160,6 +165,35 @@ module tb_spi_master;
             wire_capture <= {wire_capture[62:0], spi_mosi};
             wire_bits    <= wire_bits + 1'b1;
         end
+
+    /* Hold monitor: MOSI must never change in the same clock as a SAMPLING edge
+     * of SCK -- the edge on which the far end latches it. A device needs the bit
+     * to stay put for some time after that edge (a display panel typically
+     * 10 ns, half a clock here), and at the same clock it is not a matter of
+     * margin but of which of two outputs the pad delays happen to favour. The
+     * sampling edge goes to the level ~(CPOL ^ CPHA): rising in modes 0 and 3,
+     * falling in modes 1 and 2. A change one clock LATER is the legitimate
+     * shift edge (at DIV=0 the half period IS one clock) and is not flagged.
+     * Always on, in every test, every mode; checked at the end. */
+    reg     hold_sck_p = 1'b0, hold_mosi_p = 1'b0;
+    integer hold_viol = 0;
+    always @(posedge clk) if (resetn) begin
+        if (spi_sck !== hold_sck_p && spi_sck === ~(dut.ctrl[0] ^ dut.ctrl[1]) &&
+            spi_mosi !== hold_mosi_p)
+            hold_viol = hold_viol + 1;
+        hold_sck_p <= spi_sck;
+        hold_mosi_p <= spi_mosi;
+    end
+
+    /* Mode-3 wire capture for the burst test: the bit a panel would latch, read
+     * with a plain @(posedge spi_sck) -- if MOSI moves on that edge this sees the
+     * new value, which is what makes the test sensitive to the bug. */
+    reg [63:0] cap3 = 64'b0;
+    integer    cap3_n = 0;
+    always @(posedge spi_sck) if (!spi_cs_n && dut.ctrl[1:0] == 2'b11) begin
+        cap3   <= {cap3[62:0], spi_mosi};
+        cap3_n <= cap3_n + 1;
+    end
 
     /* SCK gap monitor: longest run of clocks with spi_sck static while the
      * engine is off IDLE. At DIV=0 SCK toggles every 2 clocks, so a healthy
@@ -667,8 +701,28 @@ module tb_spi_master;
                    reg_stat_do & 32'h003F_0001, 32'h0);
         check_eq32("test13: ...RXN reads back 0", reg_rxn_do, 32'd0);
 
+        /* ---- 14. seamless TXW in SPI mode 3, the display's mode ----
+         * In mode 3 (CPOL=1, CPHA=1) the LAST edge of a byte is the sampling one,
+         * and a seamless reload that loads the next byte's first bit on it moves
+         * MOSI at the very edge the panel latches the byte's last bit on: the last
+         * bit of every byte but the final one reads as the next byte's first --
+         * the colour noise seen on the board. The next byte's first bit must wait
+         * for the next shift edge. Two words, 8 bytes, as captured at the
+         * sampling edges. */
         miso_hold = 1'b0;
-        ctrl_write(32'h0000_0000, 4'h1);           /* CS=0 */
+        wait_idle(1000);
+        cap3 = 64'b0; cap3_n = 0;
+        ctrl_write(32'h0000_0003, 4'h1);           /* CPOL=1, CPHA=1, CS=0 */
+        ctrl_write(32'h0000_0007, 4'h1);           /* ... CS=1 */
+        txw_write(32'h4433_2211, wait_cycles);
+        txw_write(32'h8877_6655, wait_cycles);
+        wait_idle(2000);
+        check_eqint("test14: 64 sampling edges in mode 3", cap3_n, 64);
+        check_eq32("test14: the whole stream latches intact (high word)", cap3[63:32], 32'h1122_3344);
+        check_eq32("test14: the whole stream latches intact (low word)",  cap3[31:0],  32'h5566_7788);
+        ctrl_write(32'h0000_0000, 4'h1);           /* CS=0, mode 0 */
+
+        check_eqint("hold: MOSI never changes on a sampling edge (any test, any mode)", hold_viol, 0);
 
         $display("[%8t ns] burst-path tests done", $time);
 

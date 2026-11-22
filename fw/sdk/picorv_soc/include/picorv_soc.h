@@ -42,6 +42,7 @@
 #define I2C_BASE      (PERIPH_BASE + 0x00022000)   /* I2C master, Pmod JB top row (JB7/JB8) */
 #define SPIMEM_BASE   (PERIPH_BASE + 0x00023C00)   /* flash controller config */
 #define IPC_BASE      (PERIPH_BASE + 0x00030000)   /* inter-core block, 4 KB window (rtl/ipc.v) */
+#define DMA_BASE      (PERIPH_BASE + 0x00040000)   /* DMA engine, 256 B window (rtl/dma.v) */
 
 /* The IPC registers the startup assembly itself touches (the boot ROM's
  * core 1 stub, fw/boot/startup_boot.S), as plain offsets for the same reason
@@ -66,8 +67,9 @@
 /* Interrupt numbers == bit positions in the core's mask/pending words.
  * 0-2 are core-internal (rtl/vendor/picorv32.v localparams irq_timer,
  * irq_ebreak, irq_buserror); 3-31 are cpu_irq[31:3] in rtl/soc.v. 3, 4 and 5
- * are wired to the gpio_in blocks and the bus-fault recorder below; 6-31 are
- * still tied off. */
+ * are wired to the gpio_in blocks and the bus-fault recorder below; 6, 7 and
+ * 8 are wired to the IPC block (per-core RX FIFO / doorbell) and the DMA
+ * engine's finish line; 9-31 are still tied off. */
 typedef enum {
     Timer_IRQn    = 0,  /* built-in one-shot timer         */
     Ebreak_IRQn   = 1,  /* EBREAK / illegal instruction    */
@@ -86,10 +88,10 @@ typedef enum {
      * below FLASH_BASE, or any other stray address. See BusError_IRQn
      * above for how this differs from the core's own fault line. */
     BusFault_IRQn = 5,  /* BUSFAULT recorder: |PEND          */
-    IRQ6_IRQn     = 6,
-    IRQ7_IRQn     = 7,
-    IRQ8_IRQn     = 8,
-    IRQ9_IRQn     = 9,
+    IRQ6_IRQn     = 6,  /* IPC: this core's RX FIFO not empty */
+    IRQ7_IRQn     = 7,  /* IPC: doorbell                      */
+    IRQ8_IRQn     = 8,  /* DMA: a channel's finish (INTR)     */
+    IRQ9_IRQn     = 9,  /* 9-31 are still tied off            */
     IRQ10_IRQn    = 10,
     IRQ11_IRQn    = 11,
     IRQ12_IRQn    = 12,
@@ -260,7 +262,7 @@ _Static_assert(offsetof(IPC_TypeDef, ACCESS_LOCK) == 0x680, "IPC ACCESS_LOCK off
  * holds 2 bits per pin (see GPIOIN_EDGE_* below), PEND is a sticky
  * write-1-to-clear edge flag whose OR drives the block's IRQ line. The
  * line is level-sensitive (rtl/soc.v LATCHED_IRQ), so a handler must
- * clear the bits it services -- see fw/drivers/gpio_in.h. */
+ * clear the bits it services -- see fw/sdk/hal/gpio_in.h. */
 typedef struct {
     volatile uint32_t DATA;     /* +0x0  RO     debounced pin levels, 1 = on/pressed */
     volatile uint32_t CFG;      /* +0x4  RW     2 bits/pin: CFG[2n]=rising, CFG[2n+1]=falling */
@@ -278,6 +280,72 @@ typedef struct {
     volatile uint32_t PEND;     /* +0x8  RW1C   BUSFAULT_PEND_* sticky flags */
 } BUSFAULT_TypeDef;
 
+/* DMA: a general-purpose engine with four channels (rtl/dma.v, docs/dma-design.md).
+ * It moves 32-bit words from SRC to DST, optionally paced by a peripheral's data
+ * request (DMA_CTRL_TREQ), and reaches only the two SPI blocks' registers and the
+ * mailbox RAM (MBOX_BASE) -- never a core's private RAM or the flash, so a buffer
+ * it is to fill or drain must be in .shared/.shared_bss. Channel n's registers
+ * are at 0x20*n; INTR and ACTIVE follow the four channels. Configuration
+ * (SRC/DST/CNT and everything in CTRL but START/ABORT) is accepted only while the
+ * channel is idle. A channel acts for the core that wrote START (STATUS.OWNER),
+ * with that core's peripheral ownership, and its finish interrupt (IRQ8_IRQn) goes
+ * to that core. See dma.h for the driver. */
+typedef struct {
+    volatile uint32_t SRC;      /* +0x00 RW  source address, word aligned */
+    volatile uint32_t DST;      /* +0x04 RW  destination address, word aligned */
+    volatile uint32_t CNT;      /* +0x08 RW  words to move; reads the words still to go */
+    volatile uint32_t CTRL;     /* +0x0C RW  DMA_CTRL_* bits below */
+    volatile uint32_t STATUS;   /* +0x10 RO  DMA_STATUS_* bits below */
+    uint32_t          _pad[3];  /* channels are 0x20 apart */
+} DMA_Channel_TypeDef;
+
+typedef struct {
+    DMA_Channel_TypeDef CH[4];
+    volatile uint32_t INTR;     /* +0x80 RW1C bit n: channel n finished with DMA_CTRL_IRQ_EN set */
+    volatile uint32_t ACTIVE;   /* +0x84 RO   bit n: channel n is running */
+} DMA_TypeDef;
+
+#define DMA_NCHANNELS     4u
+
+/* DMA_Channel->CTRL */
+#define DMA_CTRL_START    (1u << 0)    /* write 1: begin (reads 0) */
+#define DMA_CTRL_SRC_INC  (1u << 1)    /* SRC += 4 after each word */
+#define DMA_CTRL_DST_INC  (1u << 2)    /* DST += 4 after each word */
+#define DMA_CTRL_TREQ(n)  ((uint32_t)(n) << 3)   /* pacing, one of DMA_TREQ_* */
+#define DMA_CTRL_IRQ_EN   (1u << 6)    /* raise IRQ8_IRQn on the starting core when it finishes */
+#define DMA_CTRL_CHAIN_EN (1u << 7)    /* on a clean finish, start channel DMA_CTRL_CHAIN_TO */
+#define DMA_CTRL_CHAIN_TO(n) ((uint32_t)(n) << 8)
+#define DMA_CTRL_ABORT    (1u << 11)   /* write 1 while running: stop at the next word boundary */
+
+/* DMA_CTRL_TREQ values: which peripheral FIFO paces the channel. The SPI blocks
+ * raise TX room only when a whole TXW word fits and RX ready only when a whole
+ * RXW word is queued; while a channel is using a FIFO nothing else may. */
+#define DMA_TREQ_NONE     0u           /* never wait: memory to memory */
+#define DMA_TREQ_JA_TX    1u           /* JA SPI TXW has room */
+#define DMA_TREQ_JA_RX    2u           /* JA SPI RXW holds a word */
+#define DMA_TREQ_SPI1_TX  3u           /* SPI1 TXW has room */
+#define DMA_TREQ_SPI1_RX  4u           /* SPI1 RXW holds a word */
+
+/* DMA_Channel->STATUS. DONE and ERR stay until the channel is started again. */
+#define DMA_STATUS_BUSY   (1u << 0)
+#define DMA_STATUS_DONE   (1u << 1)    /* every word moved */
+#define DMA_STATUS_ERR    (1u << 2)    /* an access was refused (not the core's to make), or aborted */
+#define DMA_STATUS_OWNER  (1u << 8)    /* 1 = started by core 1 */
+
+_Static_assert(sizeof(DMA_Channel_TypeDef) == 0x20, "DMA channels are 0x20 apart (rtl/dma.v)");
+_Static_assert(offsetof(DMA_TypeDef, INTR)   == 0x80, "DMA INTR offset (rtl/dma.v)");
+_Static_assert(offsetof(DMA_TypeDef, ACTIVE) == 0x84, "DMA ACTIVE offset (rtl/dma.v)");
+_Static_assert(offsetof(SPI_TypeDef, TXW) == 0x10 && offsetof(SPI_TypeDef, RXW) == 0x18,
+               "SPI TXW/RXW offsets: the DMA addresses them directly (rtl/soc.v)");
+
+/* The addresses a channel is pointed at to move data through an SPI block's FIFO
+ * (the registers are fixed addresses, so such a channel does not set the matching
+ * DMA_CTRL_*_INC): TXW to send, RXW to receive. */
+#define SPI_TXW_ADDR      (SPI_BASE  + offsetof(SPI_TypeDef, TXW))
+#define SPI_RXW_ADDR      (SPI_BASE  + offsetof(SPI_TypeDef, RXW))
+#define SPI1_TXW_ADDR     (SPI1_BASE + offsetof(SPI_TypeDef, TXW))
+#define SPI1_RXW_ADDR     (SPI1_BASE + offsetof(SPI_TypeDef, RXW))
+
 #define SPIMEM        ((SPIMEM_TypeDef *)SPIMEM_BASE)
 #define UART          ((UART_TypeDef *)UART_BASE)
 #define GPIO          ((GPIO_TypeDef *)GPIO_BASE)
@@ -288,6 +356,7 @@ typedef struct {
 #define I2C           ((I2C_TypeDef *)I2C_BASE)
 #define BUSFAULT      ((BUSFAULT_TypeDef *)BUSFAULT_BASE)
 #define IPC           ((IPC_TypeDef *)IPC_BASE)
+#define DMA           ((DMA_TypeDef *)DMA_BASE)
 
 /* Pmod JA is fully committed to one display: SPI (SPI_BASE, CPOL/CPHA/CS/
  * DATA) and the display's GPIO (JA_GPIO_BASE, DC/RST) are still two

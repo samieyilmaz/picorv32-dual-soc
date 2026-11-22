@@ -23,6 +23,12 @@ typedef struct {
 extern SPI_TypeDef host_spi1;
 #define SPI1 (&host_spi1)
 
+/* what sim/host/dma.h and the drivers' DMA paths name */
+#define MBOX_BASE      0x60000000u
+#define MBOX_SIZE      0x2000u
+#define SPI1_RXW_ADDR  0x40021418u
+#define SPI_TXW_ADDR   0x40021010u
+
 /* A fake cycle counter. It advances on every call and on every SPI byte
  * (host_cycles is bumped by the mock spi.h), so deadline_t timeouts in the
  * driver expire in a bounded number of polls instead of real time. */

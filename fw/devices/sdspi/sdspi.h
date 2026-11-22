@@ -74,4 +74,40 @@ sdspi_status_t sdspi_read_blocks(uint32_t lba, uint8_t *buf, uint32_t count);
  * point of view either way. */
 sdspi_status_t sdspi_stream_end(void);
 
+/* Where a block goes decides who moves it. A buffer in shared memory (the
+ * mailbox RAM: __SHARED_BSS, or any array placed there) is filled by the DMA
+ * engine, the CPU free while it runs; a buffer anywhere else (a core's private
+ * RAM, an unaligned pointer) is filled by the CPU, as before. FatFs passes the
+ * caller's buffer straight through for a sector-aligned read, so a program that
+ * reads a file into a shared buffer gets the DMA path with no change.
+ *
+ * Total CPU cycles spent waiting for DMA transfers to finish since reset, on
+ * this core. The core sleeps (waitirq) for it, woken by the channel's finish
+ * interrupt: time it is not executing instructions. Zero until a read has used the
+ * DMA path. */
+uint32_t sdspi_dma_wait_cycles(void);
+
+/* A buffer address that means "the display": a block read into it goes from the
+ * card straight to the display's SPI FIFO by DMA, nothing in RAM in between. It is
+ * not an address anything is stored at -- the driver only looks at the pointer, and
+ * FatFs only adds sector sizes to it -- so a program passes it as the destination
+ * of a whole-sector f_read():
+ *
+ *   st7789_image_begin();
+ *   st7789_stream_begin();                       // panel selected for data
+ *   f_read(&file, SDSPI_DISPLAY_SINK, size, &got);
+ *   st7789_stream_end();                         // last words out, CS released
+ *
+ * The read-and-draw of a frame then overlaps instead of running one after the
+ * other. The card's per-block token and CRC bytes are not pixel data and never
+ * reach the display (the CPU handles them, only the 512 data bytes are moved).
+ * Only for a read FatFs hands to disk_read() as whole sectors -- start the file at
+ * offset 0 and ask for a multiple of 512 bytes, or the unaligned head and tail
+ * FatFs copies out of its own window would be written through this pointer.
+ * Reads into any other address are unaffected. */
+#define SDSPI_DISPLAY_SINK         ((uint8_t *)0x7F000000u)
+#define SDSPI_DISPLAY_SINK_SPAN    0x01000000u
+#define SDSPI_IS_DISPLAY_SINK(p)   ((uintptr_t)(p) >= 0x7F000000u && \
+                                    (uintptr_t)(p) <  0x7F000000u + SDSPI_DISPLAY_SINK_SPAN)
+
 #endif /* SDSPI_H */

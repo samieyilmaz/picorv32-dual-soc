@@ -8,9 +8,19 @@ make bootloader # boot ROM image          -> build/fw/bootloader.{elf,bin,hex,di
 make simisp     # end-to-end UART programming test (bootloader only;
                 #  the uploaded "app" is a synthetic byte pattern, not a
                 #  compiled program -- see [Verification status](verification.md))
+make simcache   # standalone rtl/flash_cache.v unit test
+make simarb     # flash miss arbiter, two caches (rtl/arb_flash.v)
 make simgpio    # standalone rtl/gpio_in.v unit test
+make simgpioout # standalone rtl/gpio_out.v unit test (SET/CLR/XOR)
 make simbusfault # standalone rtl/busfault.v unit test
 make simseg7    # standalone rtl/seg7.v unit test
+make simspi     # rtl/spi_master.v unit test + randomised RX burst stress
+make simi2c     # standalone rtl/i2c_master.v unit test
+make simipc     # IPC block + its arb2, two bus-functional masters
+make simarb3    # standalone 3-master arbiter test (rtl/arb3.v)
+make simdma     # standalone DMA engine test against a mock bus
+make simdual    # both cores on the real SoC, the two-core firmware images
+make simsd      # the real sdspi.c driver against a software SD card on the host
 make bit        # synth + impl, bootloader baked in -> build/top.bit
 make ossbit     # same bitstream with open-source tools -> build/top_oss.bit
 make ossprogram # load build/top_oss.bit over JTAG (volatile; flash untouched)
@@ -49,7 +59,7 @@ and for why that fallback was removed.
 so e.g. `make isp APP=switches` uploads the switches demo without
 touching either Makefile. Every example builds its own
 `build/fw/<name>.bin/.hex/.dis` -- there is no shared
-`firmware.bin` for APP changes to clobber. `make simgpio` mirrors `make simcache` (below): a
+`firmware.bin` for APP changes to clobber. `make simgpio` mirrors `make simcache` (above): a
 standalone testbench (`sim/tb_gpio_in.v`) that drives `rtl/gpio_in.v`
 directly, independent of the full SoC and of any firmware build. `make
 simbusfault` is the same pattern again, for `rtl/busfault.v`
@@ -78,13 +88,15 @@ the board configures itself from flash after a power cycle.
 for this device -- ~94 KB past the 2 MB the flash layout reserves below the
 app region. `flow/oss/xc7compress.py` rewrites the frame transfer with
 multi-frame writes (the mechanism Vivado's `COMPRESS TRUE` uses), giving
-1,155,878 bytes that end at flash `0x11A29C`; a bitstream and an app then
-coexist. It checks its own output against a model of the frame pipeline, and
+1,405,968 bytes in the current two-core build -- comfortably below the 2 MB
+app-region boundary, so a bitstream and an app coexist. It checks its own
+output against a model of the frame pipeline, and
 the packet shapes come from a Vivado-built image of the same device.
 
 One limit to know about: **no timing gate and no `CONFIG_*` properties.**
-nextpnr prints its own Fmax estimate (`build/oss/pnr.log`; ~90 MHz against
-the 50 MHz target) instead of build.tcl's WNS/WHS check, and ignores
+nextpnr prints its own Fmax estimate (`build/oss/pnr.log`; 71.03 MHz in the
+current two-core build, against the 50 MHz target) instead of build.tcl's
+WNS/WHS check, and ignores
 `set_false_path` and the `CONFIG_MODE`/`CONFIGRATE`/`COMPRESS` lines in
 `board/basys3/basys3.xdc`, so the flash is read in the power-on default mode rather
 than SPIx4.

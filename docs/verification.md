@@ -12,15 +12,21 @@ NULL guard band's unmapped-access property) is now verified on hardware only
 (see below), not in simulation.
 
 `make simisp` (`sim/tb_isp.v`) runs the programmer end to end against a writable
-flash model (`sim/spiflash_rw.v`) at the real 1 Mbaud divider, so the receive
+flash model (`sim/spiflash_rw.v`) at the real ~1.02 Mbaud divider (UART_DIV_VAL=48; a bit is DIV+1 clocks), so the receive
 loop's actual margin is exercised. The uploaded "app" is a synthetic byte
 pattern generated inside the testbench, not a compiled program -- this test
 is scoped to the wire protocol and the bootloader's own behaviour, not to a
-real app executing afterward. All 33 checks pass. The run:
+real app executing afterward. All 41 checks pass. The run:
 
-1. Starts from erased flash with no sync. The bootloader must stay in its
-   command loop and never touch the flash window.
-2. Syncs from inside that loop and checks `I`.
+1. Starts from erased flash with no sync. The bootloader is in its boot
+   wait (the check samples early -- the real `BOOT_WAIT_CYCLES` window is
+   2 s, which the sim never sits through); what is asserted is that no
+   instruction fetch enters the flash window during it. The boot-timeout
+   path itself -- canary read, jump to the app, or the LD14-blinking
+   programmer -- runs on hardware only.
+2. Syncs (consumed by the boot wait's concurrent UART poll) and checks
+   `I`; a second sync burst sent once the bootloader is really inside the
+   command loop gets its one ACK too, with nothing else answered.
 3. Gets NAKs for an out-of-range write, a bad CRC and a truncated frame.
 4. Full-chip erase `F`: a wrong magic NAKs and erases nothing; the right
    magic ACKs and wipes the whole model -- the sentinel byte at physical
@@ -55,7 +61,7 @@ once-per-transaction strobe contract `rtl/soc.v` establishes actually holds
 strobe and confirms *that* does trip overflow, showing the check is
 meaningful rather than vacuous).
 
-`make simspi` (`sim/tb_spi_master.v`) drives `rtl/spi_master.v` directly: 59
+`make simspi` (`sim/tb_spi_master.v`) drives `rtl/spi_master.v` directly: 63
 checks, 0 errors. The first 30 are the byte path's, unchanged by the FIFO/burst
 revision (reset values, DIV/CTRL, all four SPI modes' edge timing, the blocking
 `DATA` write). The rest cover the burst path: `TXW` bytes reach the wire in
@@ -64,7 +70,9 @@ byte path's responses never enter the RX FIFO, `RXN` clocks exactly N bytes and
 clears stale ones, `RXW` returns bytes in memory order (first byte in
 `[7:0]`) and blocks on an empty FIFO, and test 13, backpressure: with nobody
 popping, the engine stops at a full FIFO (32 queued, 32 still owed by `RXN`)
-and a late consumer then receives all 64 bytes in order. `make simspi` also runs
+and a late consumer then receives all 64 bytes in order. A hold monitor runs under every test in all
+four SPI modes (MOSI may not change in the same clock as a sampling edge of SCK),
+and test 14 sends two words in mode 3, the display's. `make simspi` also runs
 `sim/tb_spi_stress.v`: the SD block read (`RXN`=512, 128 `RXW` pops) with a
 consumer that pauses at random for up to ~4000 clocks, at `DIV` 0, 1, 2, 3 and
 8, every word checked byte-exact. It covers what the exact tests leave out — a
@@ -72,11 +80,25 @@ divider other than 0 (the SCK tick is every cycle at `DIV`=0, which hid an
 ungated TX-FIFO counter until `DIV`=8) and a consumer far behind — and fails
 with the engine's backpressure removed (words skip ahead, bytes lost).
 
-`make simdual`'s mode 5 (`dualcore_sd`) is the co-simulation of the same path:
-the real `sdspi.c` against `sim/sdcard_model.v` through the burst path, with
-the CPU on flash and the cache evicted before every step (details in
-[Dual-core design](dual-core-design.md)). It is what reproduces the hang the
-first hardware run found and what pins the fix.
+`make simarb3` (`sim/tb_arb3.v`) and `make simdma` (`sim/tb_dma.v`) test the
+3-master arbiter and the DMA engine on their own, `make simdual`'s mode 4 the
+engine on the SoC; what each covers, and the mutations they catch, is in
+[DMA engine](dma-design.md#verification).
+
+There is no SoC-level test of the SD driver's stream states with a stalling CPU, or
+of the card-to-display stream on the wire any more: the two images that did that
+(`dualcore_sd`, `dualcore_sd2lcd`, with `sim/sdcard_model.v` as the card) were
+removed. They had earned their keep -- one reproduced, in simulation, the RX FIFO
+overflow that hung the first hardware run of the burst path, and pinned its fix --
+so this is a coverage loss, not a tidy-up. What stands in for them: `make simsd`
+runs the real `sdspi.c` against a software card on the host (stream states, the DMA
+path, the display sink, failed transfers), `make simspi` has the FIFO's exact
+backpressure test and the randomised stress, `dualcore_dma` (mode 4) moves a block of
+the modelled card by DMA on the SoC, and the board runs of `slideshow` exercise the whole path on the real
+card. What is no longer checked
+anywhere automatically: the real driver, the real RTL and a CPU stalled by cache
+misses together over many blocks, and the display wire during a card-to-display
+frame.
 
 `make simseg7` (`sim/tb_seg7.v`) drives `rtl/seg7.v` directly, same
 standalone pattern: 53 checks, 0 errors, covering reset blanking of the
@@ -92,8 +114,42 @@ the banner above, verifying all five requirements end to end. The UART
 decoding cleanly also confirms the 50 MHz MMCM output, and `STARTUPE2` CCLK
 skew -- the one risk simulation could not model -- proved to be a non-issue.
 
-Implementation results with the 64 KB BRAM / 8 KB flash cache: **WNS
-+6.553 ns, WHS +0.036 ns** at 50 MHz (previously WNS +6.505 ns, WHS
+## The two-core design (current build)
+
+The implementation results below were written against the single-core XIP
+build, before `soc.v` was split into the uncore plus two CPU tiles (the
+dual-core steps in [Dual-core plan](dual-core-plan.md)). They stay as the
+history of that change — including their `soc_i/ram/mem_reg` and
+`soc_i/fcache/data_mem_reg` module paths, which no longer exist: the memories
+and the cache are now instantiated per tile in `rtl/tile.v`.
+
+The current build's numbers (open-source flow, `make ossbit`; sources
+`build/oss/synth.log` and `build/oss/pnr.log` at the top of the tree):
+
+- **Fmax 71.03 MHz, PASS at the 50 MHz target** (nextpnr's own estimate, not a
+  WNS/WHS gate — see the no-sign-off limit in [Build](build.md#building-without-vivado))
+- **40 RAMB36E1** of the device's 50: per tile 32 KB main BRAM + 32 KB heap,
+  two 8 KB flash caches, the 8 KB dual-ported boot ROM and the 8 KB mailbox
+  RAM (10 spare)
+- **8 DSP48E1** — the fast multiplier's partial-product tree, now one per
+  tile's `pcpi_fast_mul`
+- **5,439 slice registers, 17,105 slice LUTs** per nextpnr — the LUT total is
+  counted against the aliased xc7a50t die's site list, so the percentage is
+  not meaningful (see [Open-source flow](open-source-flow.md#limits))
+- bitstream: uncompressed 2,191,964 B; **compressed (`xc7compress.py`)
+  1,405,968 B**, well below the 2 MB app-region boundary
+
+On hardware (Basys 3 Rev D) the 40-RAMB36 bitstream configures from flash
+after a power cycle, and the single-core examples that need no extra
+hardware (blink, seg7, switches, muldiv, heap) plus both two-core test
+images (dualcore, dualcore_sync) pass; the later board runs (SPI burst
+path, DMA, the single-core DMA slideshow) are recorded in
+[Peripherals](peripherals.md), [DMA engine](dma-design.md) and
+[Dual-core design](dual-core-design.md).
+
+## Implementation results with the 64 KB BRAM / 8 KB flash cache (single-core era)
+
+**WNS +6.553 ns, WHS +0.036 ns** at 50 MHz (previously WNS +6.505 ns, WHS
 +0.058 ns) -- timing met, WNS actually improved slightly and the worst setup
 path remains inside `spimemio`'s `xfer` DDR shift logic, unrelated to the
 cache; WHS lost about 22 ps to a real cache path
@@ -118,7 +174,7 @@ is placement noise plus the shifted firmware image, not new logic.
 Verified on hardware (Basys 3 Rev D) in both directions: after `make bit mcs
 program` over JTAG and a **PROG** press, `make isp` wrote the app region over
 the USB-UART and the board ran the uploaded program -- first the switches demo,
-then blink at the full 1 Mbaud. The board reports the flash's JEDEC ID
+then blink at the full ~1.02 Mbaud. The board reports the flash's JEDEC ID
 `0x1620c2` and the read-back CRC matches before it jumps.
 
 Re-verified on hardware after BRAM moved off address 0 for the NULL guard

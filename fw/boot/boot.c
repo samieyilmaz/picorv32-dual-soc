@@ -6,12 +6,14 @@
  * waiting to program) the app at APP_ENTRY_ADDR itself.
  *
  * The exact wire protocol (sync bytes, ACK/NAK, command layout, CRC32) is
- * a hard contract shared with tools/isp.py and sim/tb_isp.v -- see the
- * plan's "Wire protocol" section. Every byte on the wire is little-endian.
+ * a hard contract shared with tools/isp.py and sim/tb_isp.v -- see
+ * docs/in-system-programming.md's "Wire protocol" section. Every byte on
+ * the wire is little-endian.
  *
  * Flash is only ever touched through flash_spi.c's bitbang driver -- this
  * file never reads the memory-mapped flash window, so flash_cache stays
- * cold the whole time the bootloader runs (see the plan's invariant).
+ * cold the whole time the bootloader runs (see docs/flash-cache.md, and
+ * docs/in-system-programming.md's restatement of the invariant).
  */
 
 #include <stdint.h>
@@ -335,7 +337,10 @@ static void cmd_crc(void)
 }
 
 /* '0x47' -- ACK, then release the flash and jump to the app. Never
- * returns. */
+ * returns: either the app runs, or (erased app region) this falls back
+ * into the programmer loop. */
+static void command_loop(int blink);
+
 static void cmd_go(void)
 {
     reply(ACK);
@@ -347,6 +352,19 @@ static void cmd_go(void)
     deadline_t d = deadline_start_cycles(12u * (UART_DIV_VAL + 2u));
     while (!deadline_expired(d))
         ;
+
+    /* The one 'G' that can jump blind: after an 'E' with no 'W' behind it,
+     * or a host that programs nothing. Jumping into erased flash parks the
+     * core on an illegal instruction with interrupts still masked -- no
+     * LEDs, no UART, the ISP dead until a power cycle. Make the same canary
+     * check boot_main's timeout path makes (bitbang, never through the
+     * flash window), and stay a programmer if the app is not there. */
+    uint8_t raw[4];
+    flash_read(APP_CANARY_PHYS, raw, 4);
+    uint32_t canary = (uint32_t)raw[0] | ((uint32_t)raw[1] << 8) |
+                      ((uint32_t)raw[2] << 16) | ((uint32_t)raw[3] << 24);
+    if (canary == 0xFFFFFFFFu)
+        command_loop(1);   /* erased: LD14-blinking programmer, never returns */
 
     GPIO->OUT = 0;
     flash_release();

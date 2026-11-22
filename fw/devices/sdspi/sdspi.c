@@ -8,7 +8,21 @@
 #include "clock.h"
 #include "spi.h"
 #include "delay.h"
+#include "dma.h"
 #include "sdspi.h"
+
+/* The DMA channel a block read uses when its buffer is in shared memory, and
+ * how long it may take. The channel is the driver's for the duration of the
+ * read (channels are global to both cores): override at build time if another
+ * driver already owns channel 1. A 512-byte block takes ~164 us on the wire at
+ * full speed, so the limit is generous -- it exists so that a card that stops
+ * answering, or a stopped core, cannot leave the driver spinning for ever. */
+#ifndef SDSPI_DMA_CH
+#define SDSPI_DMA_CH 1u
+#endif
+#define K_DMA_TIMEOUT_MS 100u
+
+static uint32_t s_dma_wait_cycles;   /* cycles spent waiting for DMA, see sdspi.h */
 
 #define K_CMD0   0u   /* GO_IDLE_STATE */
 #define K_CMD8   8u   /* SEND_IF_COND */
@@ -177,35 +191,144 @@ static sdspi_status_t stream_close(void)
     return (r1 & 0x80u) ? SDSPI_ERR_IO : SDSPI_OK;
 }
 
+/* Wait for the channel the driver just started (with DMA_CTRL_IRQ_EN): the core
+ * sleeps in waitirq until the channel stops or K_DMA_TIMEOUT_MS passes (dma.h,
+ * dma_wait_sleep), and on a timeout aborts it -- the abort is a finish too, so its
+ * interrupt is acknowledged as well. The cycles this takes are counted in
+ * s_dma_wait_cycles: the time the core is halted, free for whatever it is made to
+ * do instead. Returns the channel's STATUS. */
+static uint32_t dma_finish(void)
+{
+    uint32_t t0 = __picorv32_rdcycle();
+    uint32_t st = dma_wait_sleep(SDSPI_DMA_CH, K_DMA_TIMEOUT_MS);
+    if (st & DMA_STATUS_BUSY) {
+        dma_abort(SDSPI_DMA_CH);
+        st = dma_wait(SDSPI_DMA_CH);
+        dma_intr_clear(1u << SDSPI_DMA_CH);
+    }
+    s_dma_wait_cycles += __picorv32_rdcycle() - t0;
+    return st;
+}
+
+/* One 512-byte data block into dst, by DMA: the same RXN that starts the clocks,
+ * then a channel moving the 128 words from SPI1's RXW into memory, paced by the
+ * RX FIFO (it takes a word only when a whole word is queued, and the engine stops
+ * clocking when the FIFO is full, so neither side ever waits on the bus). The
+ * CPU is free from dma_start() to the wait that sees the channel stop -- the core
+ * sleeps there (waitirq, woken by the channel's finish interrupt), counted in
+ * s_dma_wait_cycles.
+ *
+ * Returns 1 when all 128 words arrived. On failure (the channel was refused or
+ * aborted, or did not finish in time) the transfer is cut and 0 is returned
+ * with the RX engine reset (RXN 0 clears the count and the FIFO), so the caller
+ * can report an I/O error without a half-finished receive left to run into the
+ * next command. */
+static int read_data_dma(uint8_t *dst)
+{
+    /* The channel is this driver's by convention only: if it is still
+     * running someone else's transfer (the same driver on the other core,
+     * against a SHARED device), starting would be ignored by the hardware
+     * and dma_finish() below would then wait on -- and return -- THAT
+     * transfer's status. Report the cut instead of fabricating a result. */
+    if (dma_busy(SDSPI_DMA_CH))
+        return 0;
+
+    spi_read_start(SPI1, 512u);
+    dma_start(SDSPI_DMA_CH, SPI1_RXW_ADDR, dma_addr(dst), 128u,
+              DMA_CTRL_DST_INC | DMA_CTRL_TREQ(DMA_TREQ_SPI1_RX) | DMA_CTRL_IRQ_EN);
+
+    uint32_t st = dma_finish();
+
+    if (!dma_succeeded(st)) {
+        spi_read_abort(SPI1);
+        return 0;
+    }
+    return 1;
+}
+
 /* Shifts one 512-byte data block into dst, then consumes its trailing
- * 2-byte CRC, on the burst path (rtl/spi_master.v's RXN/RXW): one
- * spi_read_start() clocks the whole block in (MOSI held 0xFF, the card's
- * data dummy) while the CPU pops it 4 bytes per spi_read_word() -- the
- * wire's 16-clock byte floor with the CPU's ~15-clock word loop hidden
- * underneath it, where the old xchg() loop made every loop instruction
- * ADD to the shift time instead. The RXW loads' blocking is the pacing:
- * when the FIFO is empty the bus stalls until the engine has produced.
+ * 2-byte CRC, on the burst path (rtl/spi_master.v's RXN/RXW). Where the
+ * block goes decides who moves it:
+ *
+ *   - dst in shared memory (the mailbox RAM, which the DMA engine reaches):
+ *     the engine, see read_data_dma().
+ *   - dst inside the SDSPI_DISPLAY_SINK range: nothing in RAM at all, the block
+ *     goes from SPI1's RXW straight to the display's TXW, see read_data_display().
+ *   - anywhere else (a core's private RAM, which it does not reach, or a
+ *     pointer that is not word aligned): the CPU, one spi_read_word() per
+ *     4 bytes. One spi_read_start() clocks the whole block in (MOSI held
+ *     0xFF, the card's data dummy) while the CPU pops it -- the wire's
+ *     16-clock byte floor with the CPU's ~15-clock word loop hidden
+ *     underneath it, where the old xchg() loop made every loop
+ *     instruction ADD to the shift time. The RXW loads' blocking is the
+ *     pacing: when the FIFO is empty the bus stalls until the engine has
+ *     produced, and when the CPU falls behind the engine stops clocking
+ *     (rtl/spi_master.v, RXN backpressure).
  *
  * The CRC is NOT another spi_read_word(): the block is 514 bytes, so a
  * fourth word would block forever against an engine that stops at 514
  * (pops must stay within the RXN count, see spi.h). The CRC goes through
  * an RXN of its own, then spi_rx_wait() (the bytes are still being
  * clocked when the CPU arrives) and two DATA pops, which on the burst
- * path drain the same RX FIFO one byte at a time. */
-static void read_block_data(uint8_t *dst)
+ * path drain the same RX FIFO one byte at a time.
+ *
+ * Returns 1 when the block arrived, 0 when the DMA path failed. */
+static int read_data_display(void);
+
+static int read_block_data(uint8_t *dst)
 {
-    spi_read_start(SPI1, 512u);
-    for (int i = 0; i < 512; i += 4) {
-        uint32_t w = spi_read_word(SPI1);
-        dst[i]     = (uint8_t)w;
-        dst[i + 1] = (uint8_t)(w >>  8);
-        dst[i + 2] = (uint8_t)(w >> 16);
-        dst[i + 3] = (uint8_t)(w >> 24);
+    if (SDSPI_IS_DISPLAY_SINK(dst)) {
+        if (!read_data_display())
+            return 0;
+    } else if (dma_reachable(dst, 512u)) {
+        if (!read_data_dma(dst))
+            return 0;
+    } else {
+        spi_read_start(SPI1, 512u);
+        for (int i = 0; i < 512; i += 4) {
+            uint32_t w = spi_read_word(SPI1);
+            dst[i]     = (uint8_t)w;
+            dst[i + 1] = (uint8_t)(w >>  8);
+            dst[i + 2] = (uint8_t)(w >> 16);
+            dst[i + 3] = (uint8_t)(w >> 24);
+        }
     }
     spi_read_start(SPI1, 2u);              /* trailing CRC, unused -- see sdspi.h */
     spi_rx_wait(SPI1, 2u);
     (void)spi_read_byte(SPI1);
     (void)spi_read_byte(SPI1);
+    return 1;
+}
+
+/* The "buffer" is the display: one block, SPI1's RXW straight into JA's TXW. Both
+ * addresses are fixed, so the channel increments neither; it is paced by the SD
+ * side only (a word is taken when a whole word is queued). The write into the
+ * display's TX FIFO can in principle find it full and wait for room, but that FIFO
+ * drains by itself at the same one byte per sixteen clocks the card fills this one
+ * at, so the wait is a fraction of a word, never a deadlock. Same failure handling
+ * as read_data_dma(). */
+static int read_data_display(void)
+{
+    /* Same channel-ownership guard as read_data_dma(). */
+    if (dma_busy(SDSPI_DMA_CH))
+        return 0;
+
+    spi_read_start(SPI1, 512u);
+    dma_start(SDSPI_DMA_CH, SPI1_RXW_ADDR, SPI_TXW_ADDR, 128u,
+              DMA_CTRL_TREQ(DMA_TREQ_SPI1_RX) | DMA_CTRL_IRQ_EN);
+
+    uint32_t st = dma_finish();
+
+    if (!dma_succeeded(st)) {
+        spi_read_abort(SPI1);
+        return 0;
+    }
+    return 1;
+}
+
+uint32_t sdspi_dma_wait_cycles(void)
+{
+    return s_dma_wait_cycles;
 }
 
 /* Reads count more blocks from the open stream into buf and advances
@@ -222,7 +345,10 @@ static sdspi_status_t stream_read(uint8_t *buf, uint32_t count)
             (void)stream_close();
             return SDSPI_ERR_IO;
         }
-        read_block_data(buf + i * 512u);
+        if (!read_block_data(buf + i * 512u)) {
+            (void)stream_close();
+            return SDSPI_ERR_IO;
+        }
     }
     s_stream_next += count;
     return SDSPI_OK;
@@ -338,7 +464,10 @@ sdspi_status_t sdspi_read_block(uint32_t lba, uint8_t *buf)
         return SDSPI_ERR_IO;
     }
 
-    read_block_data(buf);
+    if (!read_block_data(buf)) {
+        spi_cs_deselect(SPI1);
+        return SDSPI_ERR_IO;
+    }
 
     spi_cs_deselect(SPI1);
     xchg(0xFFu);

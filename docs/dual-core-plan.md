@@ -29,7 +29,7 @@ bootloader's borrowed region now `0x20007000`; 40 of 50 RAMB36, 10 spare). Step 
 configures from the flash, the single-core examples that need no extra hardware
 (`blink`, `seg7`, `switches`, `muldiv`, `heap`), the display example `st7789`,
 the SD-card example `slideshow` and both two-core test images (`dualcore`,
-`dualcore_sync`) and the two-core slideshow `dualslide` pass on a Basys 3
+`dualcore_sync`) and the two-core slideshow `dualslide` (removed later) pass on a Basys 3
 (158 ms per frame from the UART); `audio_dac` (needs the DAC), per-core cache
 counters and a re-run of `dualcore_sync` after the doorbell-wake fix remain.
 
@@ -175,11 +175,13 @@ Not delegated: needs the Basys 3. **Done:** bitstream written to the flash and
 configured from it, the five hardware-free single-core examples, and
 `dualcore` / `dualcore_sync` (both `0x600D` on the LEDs), `st7789` with a
 display on Pmod JA, `slideshow` with an SD card on Pmod JB, and the two-core
-slideshow `fw/examples/dualslide/` (core0 reads the SD card, core1 draws: the
+slideshow `fw/examples/dualslide/` (removed later; core0 reads the SD card, core1 draws: the
 images appear, 158 ms per frame over 21 frames, no error line; it also passes in
-simulation, `make simdual` mode 4, mutation-checked). **Open:** `audio_dac` (the
-DAC), per-core cache hit/miss counters, a re-run of `dualcore_sync` on the board
-(its image changed with the doorbell-wake fix). The single-core `slideshow` now
+simulation, `make simdual` mode 4 of the time, mutation-checked). **Open:** `audio_dac` (the
+DAC), per-core cache hit/miss counters. (`dualcore_sync` was re-run on the board after
+the doorbell-wake fix, and `dualcore_stop`, `dualcore_own` and `dualcore_dma` were run
+too: all 0x600D.) The single-core `slideshow` (the CPU-path version of the time, since replaced by the
+card-to-display DMA one) now
 prints its frame time too: 253 ms, against `dualslide`'s 158 ms (1.60 times
 faster. The profiling image `dualslide_prof` shows that the SD side limits the
 pipeline (155.1 ms of `f_read` per frame against 127.1 ms of drawing, core 1
@@ -200,4 +202,28 @@ missed (the RX engine did not stop at a full FIFO, and `RXW` returned its bytes
 in the wrong order); see the design doc. Loading the display words with a plain
 `lw` instead of building them from bytes (firmware only) then reached **45 ms**
 (22.2 frames a second, 5.6 times the single-core 253 ms): `draw` 37.4 ms, 0.5 ms
-above the wire, `read` 42.2 ms now the limit.
+above the wire, `read` 42.2 ms now the limit. Then the DMA engine took the word
+moving off both cores: the frame stays **45 ms**, but core 1 spends only ~1.9 of its
+37.6 ms draw time doing the work itself and core 0 waits 36.8 of its 42.7 ms
+`f_read` for the channel (a poll when measured, a sleep in `waitirq` since);
+see [DMA engine](dma-design.md). Streaming each block from the card straight to the
+display by DMA, on one core, then reached **39 ms a frame**, faster than the two cores
+(45 ms) and with the core ~6% busy. Board bring-up of the DMA also found, and fixed,
+a hold-time bug in the SPI block's seamless reload (colour distortion on the
+display).
+
+## Ideas not built yet
+
+* **Per-core flash-cache hit/miss counters.** Each tile has its own 8 KB, 4-way
+  read-only flash cache (`rtl/flash_cache.v`); nothing counts how it does. Two
+  32-bit counters per cache (hits, misses), readable from a small register block,
+  would show the miss ratio per core (a miss costs about 300 clocks on the
+  single-bit flash, and a stalled CPU is what once overflowed the SD driver's RX
+  FIFO), what the private caches cost against one shared cache (the RP2040 trade-off
+  discussed in the design doc), and which program phases take the misses. Cost: a
+  few dozen to ~100 LUTs and a new slave or a few `SPICFG`-style registers; a new
+  bitstream. Asked to be noted, not started.
+* The DMA wait is interrupt-driven now (a sleep in `waitirq`, see
+  [DMA engine](dma-design.md#waiting-for-a-channel)); an asynchronous driver API that
+  lets a core do other work between starting a transfer and waiting for it is the
+  use of that, and none of the example programs has such work yet.
