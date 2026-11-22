@@ -1,5 +1,5 @@
 /* Two-core test on the real SoC: rtl/soc.v with both tiles, the dual-ported
- * boot ROM (the real bootloader.hex, so core 1's real stub), the mailbox RAM,
+ * boot ROM (the real trampoline.hex, so core 1's real stub), the mailbox RAM,
  * the IPC block, the shared-slave arbiters and sim/spiflash_rw.v as the flash,
  * running the real firmware images of fw/examples/dualcore/ (a normal
  * `make firmware` output). Built once under Verilator and run twice, once per
@@ -28,14 +28,18 @@
  *                           bytes, the engine's refusals, the card's commands.
  *
  * How it boots. The app image is loaded straight into the flash model (at its
- * physical offset, as the .hex says), and the first two words of the boot ROM
- * are overwritten with a jump to the app's entry, 0x08001000 -- what the
- * bootloader does after its UART window. That skips the bootloader's 2 s
- * (100 M cycle) wait for a sync burst, which simisp already tests, and costs
- * nothing else: core 0 then runs the real app's Reset_Handler from the real
- * flash model through its real cache, and everything core 1 executes -- its
- * reset vector, the stub at 0x1FFF1F00, the rest of the ROM image -- is the
- * unmodified bootloader.hex.
+ * physical offset, as the .hex says) BEFORE reset, and the cores start
+ * through the real boot path: the hardware bootloader's sync window (no host
+ * ever syncs here) expires after BOOT_WINDOW_CYCLES -- a few hundred cycles,
+ * see the parameter -- its bitbanged canary read finds the app's first word
+ * programmed, and it releases the cores into the real trampoline, which
+ * jumps to the app's entry, 0x08001000. The C-era shortcut this replaces
+ * (patching a jump into ROM words 0-1) no longer works by construction: the
+ * tiles stay in reset until the FSM decides, ROM patch or no ROM patch.
+ * Core 0 then runs the real app's Reset_Handler from the real flash model
+ * through its real cache, and everything core 1 executes -- its reset
+ * vector, the stub at 0x1FFF1F00, the rest of the ROM image -- is the
+ * unmodified trampoline.hex.
  *
  * What it checks, besides the firmware's own verdict on the LEDs (0x600D
  * pass, 0xE0nn the failed check):
@@ -76,7 +80,12 @@
 `timescale 1ns / 1ps
 
 module tb_dual #(
-    parameter BOOTROM_INIT = ""      /* rtl/bootrom.v $readmemh image; set via -G */
+    parameter BOOTROM_INIT = "",              /* rtl/bootrom.v $readmemh image; the
+                                               * trampoline -- set via -G */
+    parameter [31:0] BOOT_WINDOW_CYCLES = 200 /* rtl/soc.v: the boot window, shrunk
+                                               * here so the FSM's no-host timeout
+                                               * releases the cores after a few
+                                               * hundred cycles instead of 2 s */
 ) ();
 
     localparam integer CLK_PERIOD = 20;                 /* 50 MHz */
@@ -109,7 +118,8 @@ module tb_dual #(
 
     soc #(
         .BOOTROM_INIT (BOOTROM_INIT),
-        .GPIO_SAMPLE_CYCLES (64)    /* a short debounce: mode 2 raises an edge on each input */
+        .GPIO_SAMPLE_CYCLES (64),   /* a short debounce: mode 2 raises an edge on each input */
+        .BOOT_WINDOW_CYCLES (BOOT_WINDOW_CYCLES)
     ) dut (
         .clk    (clk),
         .resetn (resetn),
@@ -194,11 +204,13 @@ module tb_dual #(
         #1;
         $readmemh(app_hex, flash_model.memory);
 
-        /* lui t0, 0x08001 ; jalr x0, 0(t0) -- the bootloader's final jump to
-         * APP_ENTRY_ADDR (see the header). Words 0 and 1 of the ROM only:
-         * core 1's stub is at the other end. */
-        dut.brom.mem[0] = 32'h080012b7;
-        dut.brom.mem[1] = 32'h00028067;
+        /* No ROM patch: the app starts through the REAL boot path. The
+         * hardware bootloader's window expires (shrunk to BOOT_WINDOW_CYCLES
+         * above), its bitbanged canary read finds the app's first word
+         * programmed, and it releases the cores into the trampoline, which
+         * jumps to APP_ENTRY_ADDR -- everything the bootloader did for the
+         * C owner's deleted "final jump", now on the real silicon path.
+         * simisp tests the window at its real length and the sync path. */
 
         #(10 * CLK_PERIOD);
         resetn = 1'b1;

@@ -29,7 +29,7 @@
  *                                            first on every reset: the UART ISP
  *                                            bootloader. Core 1's PROGADDR_RESET =
  *                                            0x1FFF1F00, the last 256 bytes: its
- *                                            start-up stub (fw/boot/startup_boot.S)
+ *                                            start-up stub (fw/boot/trampoline.S)
  *   0x20000000-0x20000FFF  4 KB BRAM header  .isr_vector (32 words) + .itcm dispatcher,
  *                                            copied from flash at boot;
  *                                            PROGADDR_IRQ = 0x20000080
@@ -110,7 +110,7 @@
  * The flash window is biased by +2MB so the payload sits above the FPGA
  * bitstream while the linker still sees the 0x08000000 origin. The bias
  * itself is the FLASH_PHYS_BASE parameter below; every other place that needs
- * to agree with it (the top-level Makefile's FLASH_OFFSET, fw/boot/boot.c,
+ * to agree with it (the top-level Makefile's FLASH_OFFSET, the fw hex images,
  * this file's own FLASH_BASE localparam vs. the linker script's FLASH
  * origin) must be kept in sync by hand -- there is no mechanical check for
  * it any more.
@@ -118,7 +118,14 @@
 
 module soc #(
     parameter integer GPIO_SAMPLE_CYCLES = 500000, /* 10 ms at 50 MHz; see rtl/gpio_in.v */
-    parameter         BOOTROM_INIT       = "",     /* rtl/bootrom.v $readmemh image */
+    parameter         BOOTROM_INIT       = "",     /* rtl/bootrom.v $readmemh image; with the
+                                                    * hardware bootloader this is the trampoline
+                                                    * image (fw/boot/trampoline.S) */
+    /* The bootloader's sync window, in clocks (100 M = 2 s at 50 MHz).
+     * A parameter so sim targets can shorten the dead wait when no host
+     * ever syncs: sim/tb_dual.v passes a few hundred cycles to start its
+     * apps through the real boot path; everything real uses the default. */
+    parameter [31:0]  BOOT_WINDOW_CYCLES = 32'd100_000_000,
     /* Physical flash offset the CPU's 2 MB flash window (FLASH_BASE below)
      * is biased to -- see the file header comment. Named here (rather than
      * left as the bare {3'b001, ...} concatenation this replaces) so the
@@ -293,6 +300,13 @@ module soc #(
 
     localparam [31:0] SPICFG_BASE   = 32'h4002_3C00;  localparam integer SPICFG_BITS   = 2;  /*  4 B   */
 
+    /* BOOTSTS: the hardware bootloader's two-word decision register, in a
+     * free 1 KB slot of the peripheral group (unmapped before the hardware
+     * bootloader was added). The
+     * trampoline reads it once, right after bootfsm releases the tile;
+     * nothing else does. RO, always ready, written only by bootfsm. */
+    localparam [31:0] BOOTSTS_BASE  = 32'h4002_4000;  localparam integer BOOTSTS_BITS  = 3;  /*  8 B   */
+
     /* IPC block (rtl/ipc.v), one 4 KB window above the peripheral group.
      * Unlike the peripherals above, its window is decoded whole here and
      * the block itself refuses the offsets that are no register (its `err`,
@@ -431,6 +445,10 @@ module soc #(
     wire [31:0] tile1_irq = {23'b0, dma_irq[1], ipc_irq_db[1], ipc_irq_fifo[1], 1'b0,
                              btn_irq && ipc_irq_route[3], sw_irq && ipc_irq_route[1], 3'b0};
 
+    /* Core 0's reset gate: the hardware bootloader holds both tiles until
+     * its decision; the trampoline then runs from the ROM. */
+    wire core0_resetn = resetn && boot_release;
+
     tile #(
         .PROGADDR_RESET (PROGADDR_RESET_L),
         .STACKADDR      (CORE0_STACKADDR),
@@ -438,7 +456,7 @@ module soc #(
         .HEAP_BITS      (CORE0_HEAP_BITS)
     ) tile0 (
         .clk          (clk),
-        .resetn       (resetn),
+        .resetn       (core0_resetn),
         .trap         (trap),
         .ext_irq      (tile0_irq),
 
@@ -483,7 +501,8 @@ module soc #(
      * that nothing will wait for. */
     wire core1_run;
     wire core1_stopping;
-    wire core1_resetn = resetn && core1_run;
+    /* boot_release: the hardware bootloader's gate on both tiles. */
+    wire core1_resetn = resetn && core1_run && boot_release;
 
     /* tile1_trap is left unused: the board's trap output stays core0's.
      *
@@ -541,7 +560,8 @@ module soc #(
                        S_IPC     = 10,
                        S_MBOX    = 11,
                        S_DMA     = 12,
-                       NS        = 13;
+                       S_BOOT    = 13,   /* BOOTSTS: read-only, written by bootfsm */
+                       NS        = 14;
 
     /* Which shared slave an address hits, as a one-hot (or all-zero) vector.
      * One function for both tiles, so their decodes cannot differ. Each
@@ -582,6 +602,7 @@ module soc #(
             slave_hit[S_IPC]     = in_region(a, IPC_BASE,    IPC_BITS);
             slave_hit[S_MBOX]    = in_region(a, MBOX_BASE,   MBOX_BITS);
             slave_hit[S_DMA]     = in_region(a, DMA_BASE,    DMA_BITS);
+            slave_hit[S_BOOT]    = in_region(a, BOOTSTS_BASE, BOOTSTS_BITS);
         end
     endfunction
 
@@ -879,6 +900,11 @@ module soc #(
     wire [31:0] spicfg_wd  = s_wdata[S_SPICFG*32 +: 32];
     wire [ 3:0] spicfg_ws  = s_wstrb[S_SPICFG*4  +: 4];
 
+    /* BOOTSTS: read-only, so only the offset matters (+0x0 flag, +0x4 entry).
+     * The flag reads 0 until the FSM decides and sets it. */
+    wire        boot_v     = s_valid[S_BOOT];
+    wire        boot_a_hi  = s_addr [S_BOOT*SAW + 2];
+
     wire        ipc_v      = s_valid[S_IPC];
     wire [11:0] ipc_a      = s_addr [S_IPC*SAW +: IPC_BITS];
     wire [31:0] ipc_wd     = s_wdata[S_IPC*32 +: 32];
@@ -1037,6 +1063,42 @@ module soc #(
      * misses (fc0_sp_*, fc1_sp_*) arrive here, already as offsets inside the
      * 2 MB window. Writes into the window are dropped and acknowledged by
      * the tile and never get this far. */
+
+    /* ---------------- the hardware ISP bootloader ----------------
+     * docs/boot-fsm-design.md, as built. From reset it owns the board:
+     * the tiles are held (boot_release below), it drives the UART and the
+     * SPICFG bitbang through the muxes its boot_active selects, and it
+     * releases core 0 into the trampoline only after the boot decision --
+     * a valid canary or a window timeout with a programmed app. There is
+     * no firmware bootloader any more; the ROM holds only the trampoline
+     * and core 1's stub (fw/boot/trampoline.S). */
+    wire        boot_active;
+    wire        boot_release;
+    wire        boot_flag;
+    wire [31:0] boot_entry;
+    wire [15:0] boot_leds;
+    wire [ 3:0] fsm_cfg_we;
+    wire [31:0] fsm_cfg_di;
+    wire        fsm_ser_tx;
+
+    bootfsm #(
+        .UART_DIV          (48),
+        .BOOT_WINDOW_CYCLES(BOOT_WINDOW_CYCLES)
+    ) u (
+        .clk         (clk),
+        .resetn      (resetn),
+        .ser_rx      (ser_rx),
+        .ser_tx       (fsm_ser_tx),
+        .boot_active  (boot_active),
+        .cpu_release  (boot_release),
+        .boot_leds    (boot_leds),
+        .cfg_we       (fsm_cfg_we),
+        .cfg_di       (fsm_cfg_di),
+        .cfg_do       (spicfg_do),
+        .boot_flag    (boot_flag),
+        .boot_entry   (boot_entry)
+    );
+
     wire [31:0] spicfg_do;
 
     /* One flash controller, two caches: rtl/arb_flash.v grants spimemio to
@@ -1131,8 +1193,8 @@ module soc #(
         .flash_io0_di (flash_io0_di), .flash_io1_di (flash_io1_di),
         .flash_io2_di (flash_io2_di), .flash_io3_di (flash_io3_di),
 
-        .cfgreg_we (spicfg_v ? spicfg_ws : 4'b0000),
-        .cfgreg_di (spicfg_wd),
+        .cfgreg_we (boot_active ? fsm_cfg_we : (spicfg_v ? spicfg_ws : 4'b0000)),
+        .cfgreg_di (boot_active ? fsm_cfg_di : spicfg_wd),
         .cfgreg_do (spicfg_do)
     );
 
@@ -1145,6 +1207,12 @@ module soc #(
      * LED alone keeping a hand-rolled register. */
     wire [31:0] led_rdata;
 
+    /* The LED pins are the CPU's gpio_out block's -- except while the
+     * hardware bootloader owns the board, where its LD14 pattern takes the
+     * pins (the CPU block is in reset, driving zeros, anyway). */
+    wire [15:0] led_pins;
+    assign leds = boot_active ? boot_leds : led_pins;
+
     gpio_out #(.WIDTH(16)) led (
         .clk    (clk),
         .resetn (resetn),
@@ -1153,7 +1221,7 @@ module soc #(
         .wstrb  (led_ws),
         .wdata  (led_wd),
         .rdata  (led_rdata),
-        .pins   (leds)
+        .pins   (led_pins)
     );
 
     /* ---------------- switches / buttons (gpio_in) ---------------- */
@@ -1393,10 +1461,14 @@ module soc #(
     wire [31:0] uart_dat_do;
     wire        uart_dat_wait;
 
+    /* The CPU's UART line, muxed against the hardware bootloader's own
+     * private UART while boot owns the board. */
+    wire cpu_ser_tx;
+
     simpleuart uart (
         .clk    (clk),
         .resetn (resetn),
-        .ser_tx (ser_tx),
+        .ser_tx (cpu_ser_tx),
         .ser_rx (ser_rx),
 
         .reg_div_we (uart_div_sel && uart_wr ? uart_ws : 4'b0000),
@@ -1473,6 +1545,7 @@ module soc #(
     assign s_ready[S_IPC]     = ipc_ready;
     assign s_ready[S_MBOX]    = mbox_ready;
     assign s_ready[S_DMA]     = 1'b1;
+    assign s_ready[S_BOOT]    = 1'b1;   /* RO, no wait states */
 
     assign s_rdata[S_UART*32    +: 32] = uart_dat_sel ? uart_dat_do : uart_div_do;
     assign s_rdata[S_LED*32     +: 32] = led_rdata;
@@ -1495,6 +1568,11 @@ module soc #(
     assign s_rdata[S_IPC*32     +: 32] = ipc_rdata;
     assign s_rdata[S_MBOX*32    +: 32] = mbox_rdata;
     assign s_rdata[S_DMA*32     +: 32] = dma_rdata;
+    assign s_rdata[S_BOOT*32    +: 32] = boot_a_hi ? boot_entry : {31'b0, boot_flag};
+
+    /* The UART line out: the CPU's UART unless the hardware bootloader is
+     * driving it (its own private instance, DIV=48). */
+    assign ser_tx = boot_active ? fsm_ser_tx : cpu_ser_tx;
 
     /* ---------------- read mux / handshake, per tile ---------------- */
 

@@ -9,7 +9,9 @@
 `default_nettype none
 
 module top #(
-    parameter BOOTROM_INIT = ""         /* rtl/bootrom.v $readmemh image */
+    parameter BOOTROM_INIT = "",        /* rtl/bootrom.v $readmemh image; the
+                                         * trampoline (fw/boot/trampoline.S) -- see
+                                         * docs/boot-fsm-design.md */
 ) (
     input  wire        clk100,          /* W5, 100 MHz oscillator */
     input  wire        btnC,            /* U18, reset */

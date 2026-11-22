@@ -1,6 +1,6 @@
 /* 8 KB read-only boot ROM: the bootloader that runs first on every reset,
  * before jumping into the app's .boot in flash, and core 1's start-up stub
- * (fw/boot/startup_boot.S, its own reset vector) -- see the memory map
+ * (fw/boot/trampoline.S, its own reset vector) -- see the memory map
  * comment in rtl/soc.v.
  *
  * Two independent read ports, one per tile, on one array: port 0 is tile 0's,

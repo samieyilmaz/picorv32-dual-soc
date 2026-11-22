@@ -38,7 +38,7 @@ void uart_putdec(uint32_t v);
  * which a real received byte can never equal since it is zero-extended
  * from 8 bits -- so the all-ones read is an unambiguous "empty" sentinel.
  * Reading consumes the byte (recv_buf_valid clears on reg_dat_re). Inline
- * for the same reason as uart_init(): fw/boot/boot.c polls this in tight
+ * for the same reason as uart_init(): rtl/bootfsm.v polls this in tight
  * loops where call overhead matters. */
 static inline int uart_getc(void)
 {

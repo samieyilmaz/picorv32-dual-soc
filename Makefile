@@ -1,8 +1,9 @@
 # PicoRV32 QSPI boot-to-BRAM SoC for the Digilent Basys 3.
 #
 #   make            firmware + the open-source bitstream ("make bit" uses Vivado instead)
-#   make firmware   build every fw/examples/<name> program + the bootloader
-#   make bootloader build the UART ISP bootloader that runs at every reset
+#   make firmware   build every fw/examples/<name> program + the trampoline ROM image
+#   make trampoline_image build the boot ROM image (the ISP protocol itself
+#                   lives in rtl/bootfsm.v -- fw/boot/ is only the trampoline)
 #   make simisp     run the end-to-end UART programming test
 #   make simcache   run the standalone flash-cache unit test
 #   make simarb     run the standalone flash miss arbiter unit test
@@ -54,16 +55,15 @@ VERILATOR  ?= verilator
 
 # Physical flash offset of the payload -- the +2MB bias in rtl/soc.v's
 # FLASH_PHYS_BASE parameter, restated here because fw/CMakeLists.txt (and
-# through it fw/boot/boot.c and the linker script) needs its own copy.
-# JTAG never touches this region (flow/vivado/mcs.tcl is bitstream-only), so
-# the mcs flow has no reason to know the value.
-# ONLY the bootloader's copy is plumbed: rtl/soc.v's parameter and the app
-# linker script stay at 0x200000 regardless, so any other value would build a
-# bootloader that erases/writes where the SoC never maps the app. Refuse
-# rather than ship that.
+# through it the byte-mode app hex images the flash-model sims load) needs
+# its own copy. JTAG never touches this region (flow/vivado/mcs.tcl is
+# bitstream-only), so the mcs flow has no reason to know the value.
+# rtl/soc.v's parameter and the app linker script stay at 0x200000
+# regardless, so any other value would desync the two: refuse rather than
+# ship that.
 FLASH_OFFSET ?= 0x200000
 ifneq ($(FLASH_OFFSET),0x200000)
-$(error FLASH_OFFSET=$(FLASH_OFFSET): not supported -- the SoC maps the app window at 0x200000 (rtl/soc.v FLASH_PHYS_BASE, picorv_soc.ld) and only the bootloader honours this variable)
+$(error FLASH_OFFSET=$(FLASH_OFFSET): not supported -- the SoC maps the app window at 0x200000 (rtl/soc.v FLASH_PHYS_BASE, picorv_soc.ld) and the fw hex images assume it)
 endif
 
 # Which fw/examples/<name>/ program "make isp" uploads before it. Each
@@ -101,13 +101,14 @@ firmware:
 	$(FW_CONFIGURE)
 	$(FW_BUILD) firmware
 
-# The UART ISP bootloader that runs at every reset, baked into the bitstream
-# as the boot ROM's initial content (rtl/bootrom.v, BOOTROM_INIT).
-bootloader:
+# The trampoline boot ROM image (fw/boot/trampoline.S): the trampoline plus
+# core 1's stub, ~40 words, no C -- the whole bootloader-side firmware there
+# is. The ISP protocol itself lives in rtl/bootfsm.v.
+trampoline_image:
 	$(FW_CONFIGURE)
-	$(FW_BUILD) bootloader
+	$(FW_BUILD) trampoline_image
 
-.PHONY: firmware bootloader
+.PHONY: firmware trampoline_image
 
 # ---- rule fragments ---------------------------------------------------------
 

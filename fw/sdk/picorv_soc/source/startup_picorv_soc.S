@@ -119,7 +119,7 @@ Reset_Handler:
 
 /* ---- core 1 start-up --------------------------------------------------------- */
 
-/* Where core 1 lands after its boot-ROM stub (fw/boot/startup_boot.S) has set
+/* Where core 1 lands after its boot-ROM stub (fw/boot/trampoline.S) has set
  * C1_STATUS.started and jumped to IPC->CORE1_ENTRY, which core1_start()
  * (ipc.h) has pointed here.  It is Reset_Handler with a different last call
  * and with core 1's OWN memory as the target of every copy: the same

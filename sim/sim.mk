@@ -18,6 +18,7 @@ RTL     := $(ROOT)/rtl/vendor/picorv32.v   \
            $(ROOT)/rtl/gpio_out.v          \
            $(ROOT)/rtl/i2c_master.v        \
            $(ROOT)/rtl/tile.v              \
+           $(ROOT)/rtl/bootfsm.v           \
            $(ROOT)/rtl/soc.v
 
 # End-to-end UART ISP test: the real RTL plus the bitbang-SPI flash model
@@ -91,23 +92,23 @@ endef
 # End-to-end UART ISP test: sync, identify, erase, program, verify, jump --
 # see sim/tb_isp.v. The uploaded "app" is a synthetic byte pattern generated
 # inside the testbench itself, not a compiled program, so this needs no
-# firmware build beyond the one bootloader image (real hardware timing --
-# there is no separate sim-timing bootloader build any more) it boots from.
+# firmware build beyond the one trampoline ROM image (real hardware timing
+# -- the ISP protocol itself is rtl/bootfsm.v's, running on the real SoC at
+# 1 Mbaud) it boots through.
 #
-# Run under Verilator, not iverilog: this test simulates ~480 ms of the whole
-# SoC (a real PicoRV32 running the real bootloader at 1 Mbaud) and takes
-# ~8 s compiled, versus 12+ minutes without finishing in iverilog. --timing
-# is what lets the testbench's #delays / @(posedge clk) run; the image path
-# is a string parameter of the top-level testbench, set with -G (the
-# counterpart of xelab's -generic_top). Warnings are non-fatal: the RTL is
-# not lint-clean under Verilator's stricter rules and that is not what this
-# test is about.
+# Run under Verilator, not iverilog: this test simulates ~200 ms of the whole
+# SoC and takes ~8 s compiled, versus 12+ minutes without finishing in
+# iverilog. --timing is what lets the testbench's #delays / @(posedge clk)
+# run; the image path is a string parameter of the top-level testbench, set
+# with -G (the counterpart of xelab's -generic_top). Warnings are non-fatal:
+# the RTL is not lint-clean under Verilator's stricter rules and that is not
+# what this test is about.
 simisp:
 	$(FW_CONFIGURE)
-	$(FW_BUILD) bootloader
+	$(FW_BUILD) trampoline_image
 	@mkdir -p $(SIMDIR)
 	$(VERILATOR) --binary --timing -Wno-fatal -Wno-lint -Wno-style \
-	    --top-module tb_isp -GBOOTROM_INIT=\"$(FWOUT)/bootloader.hex\" \
+	    --top-module tb_isp -GBOOTROM_INIT=\"$(FWOUT)/trampoline.hex\" \
 	    --Mdir $(SIMDIR)/tb_isp_vl -o tb_isp $(ISPSRC)
 	cd $(SIMDIR) && ./tb_isp_vl/tb_isp
 
@@ -125,7 +126,7 @@ symaddr = $$(awk '$$2 == "$(2)" && $$1 ~ /^0x/ { sub(/^0x/, "", $$1); print $$1;
 
 simdual:
 	$(FW_CONFIGURE)
-	$(FW_BUILD) bootloader
+	$(FW_BUILD) trampoline_image
 	$(FW_BUILD) dualcore_image
 	$(FW_BUILD) dualcore_stop_image
 	$(FW_BUILD) dualcore_own_image
@@ -133,7 +134,7 @@ simdual:
 	$(FW_BUILD) dualcore_dma_image
 	@mkdir -p $(SIMDIR)
 	$(VERILATOR) --binary --timing -Wno-fatal -Wno-lint -Wno-style \
-	    --top-module tb_dual -GBOOTROM_INIT=\"$(FWOUT)/bootloader.hex\" \
+	    --top-module tb_dual -GBOOTROM_INIT=\"$(FWOUT)/trampoline.hex\" \
 	    --Mdir $(SIMDIR)/tb_dual_vl -o tb_dual $(DUALSRC)
 	cd $(SIMDIR) && ./tb_dual_vl/tb_dual +MODE=0 +APP=$(FWOUT)/dualcore.hex \
 	    +PRIV=$(call symaddr,dualcore,dc_private) \

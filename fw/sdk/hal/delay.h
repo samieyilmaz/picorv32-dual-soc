@@ -34,7 +34,7 @@ static inline deadline_t deadline_start(uint32_t ms)
 
 /* Same idea as deadline_start(), but the budget is already a raw cycle
  * count rather than milliseconds -- for a caller reasoning in exact clock
- * cycles instead (e.g. fw/boot/boot.c's UART frame-idle/sync timeouts). */
+ * cycles instead (e.g. rtl/bootfsm.v's UART frame-idle/sync timeouts). */
 static inline deadline_t deadline_start_cycles(uint32_t cycles)
 {
     deadline_t d = { __picorv32_rdcycle(), cycles };

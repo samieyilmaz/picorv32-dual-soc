@@ -10,24 +10,28 @@ What happens between power-on and `main()`, and where everything sits in the
    board waits for a programmer instead.
 2. **Clock and reset settle.** The MMCM locks, then `resetn` is held low for 1024
    more clocks (see [Architecture](architecture.md#clock-and-reset)).
-3. **The CPU starts at `0x1FFF0000`, the boot ROM.** The ROM holds the UART
-   bootloader (`fw/boot/`), baked into the bitstream at synthesis from
-   `build/fw/bootloader.hex`. So the bootloader can only be changed by
-   rebuilding and reloading the bitstream; the **app** is what changes without
-   touching the FPGA.
-4. **Bootloader sync window.** It initialises the UART (~1.02 Mbaud: UART_DIV_VAL=48, DIV+1 clocks per bit) and the
-   bit-bang flash driver, then listens for up to `BOOT_WAIT_CYCLES` =
-   100,000,000 clocks (**2 s**) for the sync burst `A5 5A C3 3C`.
+3. **The hardware bootloader runs (`rtl/bootfsm.v`).** Both CPU tiles are
+   held in reset while it owns the board: it drives the UART and the flash
+   bit-bang itself, listens for up to 100,000,000 clocks (**2 s**) for the
+   sync burst `A5 5A C3 3C` (LD14 lit -- no CPU is executing anywhere).
    - Sync received: it serves the wire protocol until the host sends `G`
      (see [In-system programming](in-system-programming.md)).
-   - No sync: it reads the app's first instruction word at physical `0x201000`
-     (bit-banged, never through the flash window). If that word is
-     `0xFFFFFFFF` the region is erased, so it stays a programmer forever with
-     **LD14 blinking**.
-   - Otherwise it clears the LEDs, releases the flash and jumps to `0x08001000`.
-5. **The app's `Reset_Handler` runs** (below), then `main()`.
+   - No sync: it reads the app's first instruction word at physical
+     `0x201000` (bit-banged, never through the flash window). If that word
+     is `0xFFFFFFFF` the region is erased, so it stays a programmer forever
+     with **LD14 blinking**.
+   - Otherwise it releases the tiles: core 0 enters the ROM at
+     `0x1FFF0000`, which now holds only the **trampoline**
+     (`fw/boot/trampoline.S`, baked into the bitstream from
+     `build/fw/trampoline.hex`): five instructions that read the FSM's
+     BOOTFLAG/BOOTENTRY (the BOOTSTS window) and jump to `0x08001000`.
+     The boot ROM changes only with the bitstream; the **app** is what
+     changes without touching the FPGA.
+4. **The app's `Reset_Handler` runs** (below), then `main()`.
 
-The bootloader never reads the memory-mapped flash window, so `flash_cache`
+The bootloader never reads the memory-mapped flash window, and the tiles
+are held in reset until the flash holds its final content, so
+`flash_cache`
 is still cold when the app takes its first fetch; this is asserted by
 `sim/tb_isp.v`.
 
@@ -79,7 +83,7 @@ Physical flash        Contents
   (`make ossflash`, or `make mcs program` with Vivado).
 - The `+2 MB` bias exists in several places that must be kept in step by hand:
   `FLASH_PHYS_BASE` in `rtl/soc.v`, `FLASH_OFFSET` in the top `Makefile`,
-  `FLASH_PHYS_BASE`/`APP_REGION_SIZE` in `fw/boot/boot.c`, `tools/isp.py`,
+  `FLASH_BASE`/`APP_SIZE` in `rtl/bootfsm.v`, `tools/isp.py`,
   `sim/tb_isp.v` and the `FLASH` origin in the linker script.
 
 ## Reprogramming paths

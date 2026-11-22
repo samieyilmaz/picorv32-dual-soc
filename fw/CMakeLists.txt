@@ -14,7 +14,8 @@
 #              riding on top of sdk/, not part of the CPU/SoC platform
 #              itself, so sdk/ stays usable with nothing plugged in at all.
 #              Linked only by the examples that use one (picorv-devices).
-#   boot/      the UART ISP bootloader, built from its own sources
+#   boot/      the trampoline boot ROM image (the ISP protocol itself is
+#              rtl/bootfsm.v's; see docs/boot-fsm-design.md)
 #   examples/  programs; each examples/<name>/ has its own CMakeLists.txt
 #              building app_<name>, picked up without a line here
 #
@@ -31,7 +32,7 @@
 # paths they already expect:
 #
 #   cmake -S fw -B build/fw -DCMAKE_TOOLCHAIN_FILE=fw/sdk/picorv-sdk-toolchain.cmake
-#   cmake --build build/fw --target firmware   # payload + apps + bootloader
+#   cmake --build build/fw --target firmware   # payload + apps + ROM image
 #
 # The top-level Makefile runs exactly these commands, passing APP and
 # FLASH_OFFSET through as -D's (FLASH_OFFSET's default lives there;
@@ -54,4 +55,4 @@ add_subdirectory(boot)
 
 # ---- convenience targets (what the outer Makefile drives) -------------------
 
-add_custom_target(firmware DEPENDS examples bootloader_image)
+add_custom_target(firmware DEPENDS examples trampoline_image)

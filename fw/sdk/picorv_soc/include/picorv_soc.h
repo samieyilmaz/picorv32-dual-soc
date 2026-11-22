@@ -24,6 +24,15 @@
  * boot ROM (fw/boot/bootloader.ld pins it, rtl/soc.v PROGADDR_RESET_C1). */
 #define CORE1_STUB_ADDR (BOOTROM_BASE + 0x1F00)
 
+/* The hardware ISP bootloader's decision register (rtl/bootfsm.v;
+ * docs/boot-fsm-design.md). The trampoline (fw/boot/trampoline.S) reads
+ * BOOTSTS_FLAG right after the FSM releases the core: 1 = jump to
+ * BOOTSTS_ENTRY, 0 = park (the FSM only sets the flag after a canary
+ * check proved an app is there). */
+#define BOOTSTS_BASE       0x40024000u
+#define BOOTSTS_FLAG_OFF   0u
+#define BOOTSTS_ENTRY_OFF  4u
+
 /* Peripherals, spaced 1 KB apart.
  *
  * Spacing is not decoding: rtl/soc.v still decodes only the real registers
@@ -45,7 +54,7 @@
 #define DMA_BASE      (PERIPH_BASE + 0x00040000)   /* DMA engine, 256 B window (rtl/dma.v) */
 
 /* The IPC registers the startup assembly itself touches (the boot ROM's
- * core 1 stub, fw/boot/startup_boot.S), as plain offsets for the same reason
+ * core 1 stub, fw/boot/trampoline.S), as plain offsets for the same reason
  * as the bases above: GNU as has no C struct. IPC_TypeDef below has the whole
  * map, with static asserts tying these to it. */
 #define IPC_CORE1_ENTRY_OFF  0x400
@@ -381,7 +390,7 @@ typedef struct {
  * Bit 31 (EN) picks the mode: 1 = spimemio drives the bus itself (normal,
  * memory-mapped XIP through the flash window); 0 = "bitbang" -- software
  * drives csb/clk/do directly and cfgreg_do reads back the live io_di pins
- * in bits [3:0]. fw/boot/flash_spi.c is the only user: it never touches
+ * in bits [3:0]. rtl/bootfsm.v is the only user: it never touches
  * the flash window (FLASH_BASE, 2 MB) and instead bitbangs single-lane
  * SPI mode 0 through this register (IO0 = MOSI, IO1 = MISO), so it can
  * erase/program the app region without spimemio's own XIP state machine --
@@ -396,7 +405,8 @@ typedef struct {
 
 /* CPU address of the app image's Reset_Handler (the .boot pin in
  * fw/sdk/picorv_soc/linker/picorv_soc.ld, inside the flash window).
- * The bootloader (fw/boot/boot.c) jumps here after a successful 'G' or
+ * The hardware bootloader (rtl/bootfsm.v) releases the core here after a
+ * successful 'G' or
  * an unsynced timeout. Not the CPU's reset vector -- that is BOOTROM_BASE,
  * the boot ROM. Must be kept in sync by hand with the selected app's own
  * Reset_Handler address -- there is no mechanical check tying them together

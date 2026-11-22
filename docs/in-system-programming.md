@@ -30,19 +30,20 @@ blank-slate/recovery path that needs no Vivado session beyond the one that
 flashed the original bitstream. The erase takes tens of seconds on the real
 part; `isp.py` allows five minutes before giving up.
 
-**Boot sequence.** The CPU resets into the boot ROM at `0x1FFF0000`
-(`PROGADDR_RESET`): 8 KB of block RAM whose contents, `build/fw/bootloader.hex`,
-are baked in at synthesis, so a bootloader change needs `make bit`. The
-bootloader (`fw/boot/`) listens for 2 s with LD14 lit. The rate is the boot
-ROM's `UART_DIV_VAL=48` at 50 MHz — a bit is `DIV+1` clocks, so ≈1.0204 Mbaud;
-`isp.py` opens its port at the nominal 1,000,000 baud, ~2% below, which stays
-inside UART framing tolerance in both directions (the whole frame drifts at
-most ~0.2 bit against either side's sampling):
+**Boot sequence.** No CPU is involved in booting: the hardware ISP
+bootloader (`rtl/bootfsm.v`, [design](boot-fsm-design.md)) holds both tiles
+in reset while it owns the UART and the flash bit-bang, and listens for 2 s
+with LD14 lit. The rate is the FSM's `UART_DIV=48` at 50 MHz — a bit is
+`DIV+2` clocks, so 1 Mbaud, the rate `isp.py` opens its port at:
 
 - if the sync bytes `A5 5A C3 3C` arrive, it ACKs and serves the protocol below;
 - if nothing arrives, it reads the app's first word at flash `0x201000`. An
-  erased region keeps it in the programmer (LD14 blinks); otherwise it jumps
-  to the app's `Reset_Handler` at `0x08001000`.
+  erased region keeps it in the programmer (LD14 blinks); otherwise it
+  releases the tiles and core 0 enters the **trampoline** — the whole boot
+  ROM, 8 KB of block RAM whose contents, `build/fw/trampoline.hex`, are
+  baked in at synthesis (so a trampoline change needs `make bit`) — which
+  reads the FSM's BOOTFLAG/BOOTENTRY and jumps to the app's
+  `Reset_Handler` at `0x08001000`.
 
 **How it writes flash.** The PC only speaks UART; the flash chip is wired to
 the FPGA alone. The bootloader drives the flash pins itself by bitbanging

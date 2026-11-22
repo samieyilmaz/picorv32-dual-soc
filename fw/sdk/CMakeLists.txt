@@ -26,7 +26,7 @@ add_library(picorv-sdk-drivers OBJECT hal/uart.c hal/seg7.c)
 target_link_libraries(picorv-sdk-drivers PUBLIC picorv-sdk-headers)
 
 # The app-layout SoC glue: reset entry/vector table, IRQ dispatch,
-# SystemInit. fw/boot/ has its own startup_boot.S/layout and never links
+# SystemInit. fw/boot/ has its own trampoline.S/layout and never links
 # this -- it doesn't have the app's IRQ handlers to dispatch to.
 add_library(picorv-sdk-startup OBJECT
     picorv_soc/source/startup_picorv_soc.S

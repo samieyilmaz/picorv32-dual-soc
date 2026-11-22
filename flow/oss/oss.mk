@@ -59,6 +59,13 @@ OSS_PYTHON  ?= $(OXC7)/venv/bin/python
 OSS_F2F     ?= $(OXC7)/prjxray/utils/fasm2frames.py
 OSS_F2BIT   ?= $(OXC7)/prjxray/build/tools/xc7frames2bit
 OSS_COMPRESS ?= $(ROOT)/flow/oss/xc7compress.py
+# nextpnr's placement/router seed. Deterministic per seed; pinned because
+# the default (1) produced a 47 MHz routing of this design's long
+# t1_ext_addr->decode->arbiter path once the hardware bootloader became
+# unconditional (the logic never changed -- the router just scattered the
+# hop chain badly), while seed 2 lands it comfortably above the 50 MHz
+# target. Change it only with a full Fmax check.
+OSS_SEED ?= 2
 OFL         ?= $(OXC7)/build-ofl/openFPGALoader
 # openFPGALoader loads this small helper bitstream to reach the flash over
 # JTAG; it looks for it under /usr/local/share unless "make install"ed, so
@@ -73,17 +80,21 @@ OSS_BIT     := $(BUILD)/top_oss.bit
 # the board top, which sim does not use.
 OSS_SRC     := $(RTL) $(ROOT)/board/basys3/top.v
 
-# bootloader.hex is a $readmemh image baked into the boot ROM at synthesis,
-# exactly as build.tcl's -generic BOOTROM_INIT does.
-$(OSSDIR)/top.json: $(OSS_SRC) $(FWOUT)/bootloader.hex | $(OSSDIR)
+# trampoline.hex (fw/boot/trampoline.S: the trampoline + core 1's stub) is
+# the $readmemh image baked into the boot ROM at synthesis, exactly as
+# build.tcl's -generic BOOTROM_INIT does. The ISP wire protocol itself is
+# rtl/bootfsm.v's -- the flow needs the fw tree only for that one hex.
+ROM_HEX := $(FWOUT)/trampoline.hex
+
+$(OSSDIR)/top.json: $(OSS_SRC) $(ROM_HEX) | $(OSSDIR)
 	$(YOSYS) -q -l $(OSSDIR)/synth.log -p "\
 	    read_verilog -sv $(OSS_SRC); \
-	    chparam -set BOOTROM_INIT \"$(FWOUT)/bootloader.hex\" top; \
+	    chparam -set BOOTROM_INIT \"$(ROM_HEX)\" top; \
 	    synth_xilinx -flatten -arch xc7 -top top; \
 	    write_json $@"
 
 $(OSSDIR)/top.fasm: $(OSSDIR)/top.json $(ROOT)/board/basys3/basys3.xdc
-	$(OSS_PNR) --device $(OSS_PART) --chipdb $(OSS_CHIPDB) \
+	$(OSS_PNR) --device $(OSS_PART) --chipdb $(OSS_CHIPDB) --seed $(OSS_SEED) \
 	    -o xdc=$(ROOT)/board/basys3/basys3.xdc --json $< -o fasm=$@ \
 	    --router router2 -l $(OSSDIR)/pnr.log
 
@@ -108,8 +119,9 @@ $(OSS_BIT): $(OSSDIR)/top_raw.bit $(OSSDIR)/top.frames $(OSS_COMPRESS)
 $(OSSDIR):
 	mkdir -p $@
 
-# bootloader first, as for "bit": its hex is baked into the bitstream.
-ossbit: bootloader
+# the trampoline ROM image first (fw/boot/trampoline.S): its hex is baked
+# into the bitstream. The ISP protocol itself is rtl/bootfsm.v's.
+ossbit: trampoline_image
 	$(MAKE) $(OSS_BIT)
 
 # Volatile load: configuration memory only, lost at power-off, flash

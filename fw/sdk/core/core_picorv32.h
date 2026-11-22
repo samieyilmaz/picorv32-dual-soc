@@ -61,7 +61,7 @@ static inline uint32_t __picorv32_waitirq(void)
  * opcode SYSTEM (0x73), funct3 CSRRS (2), rs1 = x0, csr = 0xC00. The CSR
  * address rides in the .insn i immediate field, which packs it as a signed
  * 12-bit value -- 0xC00 two's-complement is -1024, not 0xC00 itself. Used
- * by fw/boot/boot.c for the host wait window and its timeouts; not needed
+ * by rtl/bootfsm.v for the host wait window and its timeouts; not needed
  * anywhere else, hence no assembler-macro counterpart. */
 static inline uint32_t __picorv32_rdcycle(void)
 {

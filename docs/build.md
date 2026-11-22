@@ -4,8 +4,9 @@
 make            # firmware + ossbit (no Vivado needed)
 make firmware   # every fw/examples/<name> program, each its own
                 #                         -> build/fw/<name>.{elf,bin,hex,dis}
-make bootloader # boot ROM image          -> build/fw/bootloader.{elf,bin,hex,dis}
-make simisp     # end-to-end UART programming test (bootloader only;
+make trampoline_image # the boot ROM image -> build/fw/trampoline.{elf,bin,hex,dis}
+                 # (the ISP protocol itself is rtl/bootfsm.v)
+make simisp     # end-to-end UART programming test (hardware bootloader only;
                 #  the uploaded "app" is a synthetic byte pattern, not a
                 #  compiled program -- see [Verification status](verification.md))
 make simcache   # standalone rtl/flash_cache.v unit test

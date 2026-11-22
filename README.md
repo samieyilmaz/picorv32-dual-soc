@@ -5,7 +5,8 @@ Quad-SPI flash and executes `.text`/`.rodata` in place out of that flash for
 the program's entire life, through a read-only cache.
 
 The reset vector points into a small boot ROM baked into the bitstream. That
-bootloader gives a PC on the USB-UART 2 s to reprogram the app (see
+hardware bootloader (rtl/bootfsm.v) gives a PC on the USB-UART 2 s to
+reprogram the app (see
 [In-system programming](docs/in-system-programming.md)), then jumps into the
 memory-mapped flash window, so the app's instructions are fetched over SPI. The
 app's assembly startup copies `.data` into BRAM, zeroes `.bss`, and jumps to
@@ -44,7 +45,7 @@ The original specification laid out five requirements. All five are verified
 ## Quick start
 
 ```
-make firmware       # every fw/examples/<name> program + the bootloader
+make firmware       # every fw/examples/<name> program + the trampoline ROM image
 make ossbit         # bitstream with open-source tools  -> build/top_oss.bit
 make ossprogram     # load it over JTAG (volatile)      (or: make ossflash)
 make isp APP=blink  # upload an app over UART; press btnC when prompted
@@ -75,6 +76,7 @@ blank machine, follow [Getting started](docs/getting-started.md).
 | [DMA engine](docs/dma-design.md) | four-channel general-purpose DMA between memory and the SPI FIFOs, its bus, authority and rules — implemented, tested in simulation |
 | [Dual-core design](docs/dual-core-design.md) | two identical tiles, IPC, peripheral ownership, the mutex/semaphore/queue layer — implemented, tested in simulation |
 | [Dual-core plan](docs/dual-core-plan.md) | the implementation steps and their acceptance criteria |
+| [Hardware bootloader](docs/boot-fsm-design.md) | **as built, the only bootloader**: `rtl/bootfsm.v` owns the whole ISP boot with the tiles held until it decides, the trampoline ROM (`fw/boot/trampoline.S`), BOOTSTS — verified in sim (42/42 + the mutation matrix) and on the board; the C bootloader is deleted |
 
 ## Configuration
 
@@ -111,7 +113,7 @@ rtl/arb3.v       3:1 round-robin arbiter (arb2 plus the DMA engine), in front of
 rtl/dma.v        DMA engine: four channels, one bus port, paced by the SPI FIFOs
 rtl/ipc.v        IPC block: CORE_ID, hardware locks, FIFOs, doorbell, core1 run
                  control, IRQ_ROUTE + ACCESS (peripheral ownership)
-rtl/bootrom.v    8 KB read-only boot ROM, initialised with the bootloader
+rtl/bootrom.v    8 KB read-only boot ROM, initialised with the trampoline + core1 stub
 rtl/flash_cache.v  8 KB, 4-way set-associative read-only cache, flash window
 rtl/gpio_in.v    debounced, edge-interruptible input block (SWITCH, BUTTON)
 rtl/busfault.v   latches the first unmapped bus access, raises IRQ 5 (BUSFAULT)
@@ -183,8 +185,8 @@ fw/devices/sdspi/sdspi.[ch]  SD/SDHC/SDXC-over-SPI block driver, hardwired to SP
 fw/devices/sdspi/ffconf.h  FatFs config for this board (3 changes from stock)
 fw/devices/sdspi/diskio.c  FatFs<->sdspi.h disk I/O glue
 fw/devices/vendor/fatfs/  FatFs R0.16 (elm-chan.org), unmodified: ff.[ch], diskio.h
-fw/boot/         ISP bootloader (boot ROM): startup, bitbang SPI flash
-                 driver, UART protocol, own linker script
+fw/boot/         the trampoline boot ROM image (the ISP protocol itself is
+                 rtl/bootfsm.v's): trampoline + core1 stub, ~40 words, no C
 fw/examples/blink/     default program: timer-IRQ LED walk
 fw/examples/switches/  switch->LED mirror + button demo (make isp APP=switches)
 fw/examples/seg7/      0..9999 decimal counter on the 7-segment display

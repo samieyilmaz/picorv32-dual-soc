@@ -5,7 +5,7 @@
 | `0x00000000`–`0x07FFFFFF` | 128 MB | **Unmapped** — the NULL guard band (see below) |
 | `0x08000000`–`0x081FFFFF` | 2 MB | Flash window, read-only, read through `flash_cache` → physical flash `0x200000`–`0x3FFFFF`; holds `.text`/`.rodata`, executed in place |
 | `0x08001000` | — | App entry: `.boot`, the `Reset_Handler` the bootloader jumps to (`APP_ENTRY_ADDR`) |
-| `0x1FFF0000`–`0x1FFF1FFF` | 8 KB | Boot ROM, read-only (writes dropped but acked), dual-ported (one read port per tile, no arbiter — `rtl/bootrom.v`): the ISP bootloader, entered at reset (`PROGADDR_RESET`), and core 1's start-up stub at `0x1FFF1F00` (`PROGADDR_RESET_C1`) |
+| `0x1FFF0000`–`0x1FFF1FFF` | 8 KB | Boot ROM, read-only (writes dropped but acked), dual-ported (one read port per tile, no arbiter — `rtl/bootrom.v`): the trampoline core 0 enters after the hardware bootloader releases it (`PROGADDR_RESET`), and core 1's start-up stub at `0x1FFF1F00` (`PROGADDR_RESET_C1`) — the whole ROM image is `fw/boot/trampoline.S`, ~40 words |
 | `0x20000000`–`0x20007FFF` | 32 KB | BRAM (`rtl/bram.v`): the IRQ header (`.isr_vector` at the base, `.itcm` at `0x20000080` = `PROGADDR_IRQ`), then `.data`, `.bss`, stack (the bootloader borrows `0x20007000`–`0x20007FFF` before the app starts) |
 | `0x30000000`–`0x30007FFF` | 32 KB | Heap BRAM: a second, independent `rtl/bram.v` instance, dedicated to the heap only — see [Heap BRAM](peripherals.md#heap-bram) below |
 | `0x40000000` | 4 B | UART clock divider |
@@ -133,7 +133,7 @@ bitstream while `fw/sdk/picorv_soc/linker/picorv_soc.ld` keeps a clean
 agree:** the `FLASH_PHYS_BASE` parameter in `rtl/soc.v` (named now, not the
 bare bit-concatenation it used to be), `FLASH_OFFSET` in both the top
 `Makefile` and `fw/CMakeLists.txt` (the former passes it to the latter),
-`FLASH_PHYS_BASE` in `fw/boot/boot.c`
+`FLASH_PHYS_BASE` in `rtl/bootfsm.v` (and `tools/isp.py`, which mirrors it)
 (the bootloader's app-region base — derived from `fw/CMakeLists.txt`'s
 `FLASH_OFFSET` via a `-D`, not restated as a literal), and the CPU-side pair
 `FLASH_BASE` in `rtl/soc.v` / `FLASH` in
@@ -144,7 +144,7 @@ These have to be trusted to "move together" by eye. `rtl/soc.v` also asserts
 at elaboration time that its own `FLASH_PHYS_BASE` default is 2 MB-aligned
 and that base+window fits inside the 4 MB device.
 
-Note the base-vs-size trap this bias creates in `fw/boot/boot.c`: its
+Note the base-vs-size trap this bias creates in `rtl/bootfsm.v`: its
 `FLASH_PHYS_BASE` (a base) and `APP_REGION_SIZE` (a size) are both `0x200000`
 today, but only because the bias and the window happen to both be 2 MB — one
 is not derived from the other. `tools/isp.py` has the same pair (a hardcoded `MAX_IMAGE`

@@ -11,23 +11,30 @@ that no longer exists — so app-level correctness (requirements 2-5 and the
 NULL guard band's unmapped-access property) is now verified on hardware only
 (see below), not in simulation.
 
-`make simisp` (`sim/tb_isp.v`) runs the programmer end to end against a writable
-flash model (`sim/spiflash_rw.v`) at the real ~1.02 Mbaud divider (UART_DIV_VAL=48; a bit is DIV+1 clocks), so the receive
-loop's actual margin is exercised. The uploaded "app" is a synthetic byte
-pattern generated inside the testbench, not a compiled program -- this test
-is scoped to the wire protocol and the bootloader's own behaviour, not to a
-real app executing afterward. All 41 checks pass. The run:
+`make simisp` (`sim/tb_isp.v`) runs the programmer end to end against a
+writable flash model (`sim/spiflash_rw.v`) at the real 1 Mbaud divider
+(UART_DIV=48; a bit is DIV+2 clocks), so the receive loop's actual margin is
+exercised. The "bootloader" under test is the hardware ISP bootloader
+(`rtl/bootfsm.v`): both tiles are held in reset while it owns the wire, and
+the ROM image is the trampoline (`fw/boot/trampoline.S`). The uploaded
+"app" is a synthetic byte pattern generated inside the testbench, not a
+compiled program -- this test is scoped to the wire protocol and the
+bootloader's own behaviour, not to a real app executing afterward. All 42
+checks pass. The run:
 
-1. Starts from erased flash with no sync. The bootloader is in its boot
-   wait (the check samples early -- the real `BOOT_WAIT_CYCLES` window is
-   2 s, which the sim never sits through); what is asserted is that no
-   instruction fetch enters the flash window during it. The boot-timeout
-   path itself -- canary read, jump to the app, or the LD14-blinking
-   programmer -- runs on hardware only.
+1. Starts from erased flash with no sync. The FSM is in its boot wait and
+   no CPU is executing anywhere; what is asserted is that the tile never
+   left reset and no fetch entered the flash window during the wait (the
+   check samples early -- the real 2 s window is 100 M clocks, which the
+   sim never sits through). The boot-timeout path itself -- canary read,
+   release, or the LD14-blinking programmer -- is additionally covered by
+   check 11b on both the FSM and, historically, the deleted C bootloader.
 2. Syncs (consumed by the boot wait's concurrent UART poll) and checks
-   `I`; a second sync burst sent once the bootloader is really inside the
+   `I`; a second sync burst sent once the FSM is really inside the
    command loop gets its one ACK too, with nothing else answered.
-3. Gets NAKs for an out-of-range write, a bad CRC and a truncated frame.
+3. Gets NAKs for an out-of-range write, a bad CRC and a truncated frame --
+   and a command letter sent *inside* the NAK drain must be swallowed with
+   no reply (the hostile-host path).
 4. Full-chip erase `F`: a wrong magic NAKs and erases nothing; the right
    magic ACKs and wipes the whole model -- the sentinel byte at physical
    `0x100000` and the bitstream region at physical 0 included, proving the
@@ -35,13 +42,17 @@ real app executing afterward. All 41 checks pass. The run:
 5. Erases, writes the 8200-byte synthetic pattern in 256-byte frames, and
    matches both the `C` CRC and every flash byte.
 6. Finds the sentinel byte below the app region untouched.
-7. After `G`, sees the first flash-window fetch land at `0x08001000` with an
-   empty cache -- what the CPU does with the synthetic bytes after that first
-   fetch is not asserted.
+7. After `G`, sees the first flash-window fetch land at `0x08001000` with a
+   structurally cold cache (it was inside the reset-held tile the whole
+   boot) and the line fill completing through the flash arbiter.
+8. Check 11b, the `'G'`-into-erased-app path: board reset, resync, erase
+   the canary's sector, `'G'` -- the FSM must refuse the release and stay
+   a programmer that still answers `'I'`.
 
-It takes 479 ms of sim time (the real, non-shrunk `FRAME_IDLE_CYCLES` window
-now applies to every idle wait -- there is no separate sim-timing bootloader
-build), about a minute and a half wall-clock.
+It takes ~200 ms of sim time (the real, non-shrunk 20 ms idle windows
+apply to every wait), about half a minute wall-clock. The same harness
+with the mutation script (`tools/bootfsm_mutations.py`) is what the
+design page's verification section records.
 
 `make simcache` (`sim/tb_flash_cache.v`, a standalone unit testbench for
 `flash_cache` with its own `simcache` Makefile target) drives the cache

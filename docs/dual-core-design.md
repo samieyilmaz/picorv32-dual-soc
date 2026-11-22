@@ -120,7 +120,7 @@ power-on / btnC
 
 - core0's reset vector is `0x1FFF0000` (the bootloader, as today); core1's is a
   20-byte stub in the last 256 bytes of the same boot ROM, `0x1FFF1F00`
-  (`fw/boot/startup_boot.S`, pinned and asserted by `fw/boot/bootloader.ld`; the
+  (`fw/boot/trampoline.S`, pinned and asserted by `fw/boot/trampoline.ld`; the
   bootloader keeps the first 7.75 KB). Both are fixed parameters of `rtl/soc.v`. The
   stub uses registers only: no stack, no RAM, nothing core0's bootloader owns.
 - Which C function core1 runs is not an argument. `core1_start(fn)` stores `fn` in

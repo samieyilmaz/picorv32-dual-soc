@@ -10,7 +10,7 @@ Opens the serial port at 1,000,000 baud 8N1, sends a sync burst and waits for
 the board to be reset (btnC or PROG), then runs the wire protocol below to
 erase, program and CRC-verify the app region before jumping to it with 'G'.
 
-Wire protocol (must match fw/boot/boot.c and sim/tb_isp.v exactly):
+Wire protocol (must match rtl/bootfsm.v and sim/tb_isp.v exactly):
   ACK = 0x06, NAK = 0x15. Sync = bytes A5 5A C3 3C, repeated until ACK'd.
   All integers little-endian. CRC32 is zlib's. Offsets are relative to the
   2 MB app region (physical = 0x200000 + off).
@@ -36,7 +36,7 @@ NAK = 0x15
 CHUNK = 256
 
 # Confirmation payload for 'F', as the 4 wire bytes it is sent as. Must
-# match ERASE_ALL_MAGIC in fw/boot/boot.c and sim/tb_isp.v.
+# match ERASE_ALL_MAGIC in rtl/bootfsm.v and sim/tb_isp.v.
 ERASE_CHIP_MAGIC = 0x53415245  # b"ERAS"
 
 # Chip erase on a real part takes tens of seconds (typ ~10 s, data-sheet
@@ -48,9 +48,9 @@ ERASE_CHIP_TIMEOUT = 300.0
 # below), which upload() checks the image against once connected; nothing on
 # the real upload path uses this constant. It exists so --selftest's FakeBoard
 # has a region SIZE to work with without a real board to ask. It mirrors
-# fw/boot/boot.c's APP_REGION_SIZE (a SIZE) -- and is numerically equal to
+# rtl/bootfsm.v's APP_SIZE (a SIZE) -- and is numerically equal to
 # FLASH_PHYS_BASE there (a BASE) purely by coincidence; see the comment on
-# that pair in boot.c, and on FakeBoard._handle's synthetic 'I' reply below,
+# that pair in bootfsm.v, and on FakeBoard._handle's synthetic 'I' reply below,
 # before assuming the two are related.
 MAX_IMAGE = 0x00200000
 
@@ -261,7 +261,7 @@ def erase_chip(ser, sync_timeout=30, out=sys.stdout):
 # --- self-test: an in-process fake board implementing the protocol ---------
 
 class FakeBoard:
-    """Emulates fw/boot/boot.c's command loop over a byte-at-a-time feed()."""
+    """Emulates rtl/bootfsm.v's command loop over a byte-at-a-time feed()."""
 
     def __init__(self, size=MAX_IMAGE):  # SIZE: see MAX_IMAGE's comment above
         self.size = size
@@ -285,7 +285,7 @@ class FakeBoard:
                 self._sync_window.clear()
                 self.out.append(ACK)
             return
-        # Command-loop level, mirroring boot.c: a fresh sync burst still
+        # Command-loop level, mirroring bootfsm.v: a fresh sync burst still
         # gets an ACK (the host flushes its input right after syncing, so
         # the duplicate is harmless).
         self._sync_window.append(byte)
@@ -326,7 +326,7 @@ class FakeBoard:
             # 0x00200000 here is a BASE (mirrors rtl/soc.v's FLASH_PHYS_BASE
             # default) -- it is numerically equal to MAX_IMAGE (a SIZE)
             # purely by coincidence, exactly like FLASH_PHYS_BASE and
-            # APP_REGION_SIZE in fw/boot/boot.c. This synthetic reply is
+            # APP_SIZE in rtl/bootfsm.v. This synthetic reply is
             # test scaffolding, not a real board, so it is not tied to
             # rtl/soc.v's value by anything mechanical.
             self.out += struct.pack("<IIIB", 0x00C22016, 0x00200000, self.size, 2)

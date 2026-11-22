@@ -26,6 +26,7 @@ read_verilog [list \
     $root/rtl/gpio_out.v          \
     $root/rtl/i2c_master.v        \
     $root/rtl/tile.v              \
+    $root/rtl/bootfsm.v           \
     $root/rtl/soc.v               \
     $root/board/basys3/top.v    ]
 
@@ -34,9 +35,11 @@ read_xdc $root/board/basys3/basys3.xdc
 # BOOTROM_INIT is a string generic -- Vivado infers the string type on its own
 # from a plain NAME=value; adding literal quote characters around the path
 # here would put them IN the string and break $readmemh in synthesis.
-set bootrom_hex $outdir/fw/bootloader.hex
+# The image is the trampoline ROM (fw/boot/trampoline.S): the ISP protocol
+# itself lives in rtl/bootfsm.v (docs/boot-fsm-design.md).
+set bootrom_hex $outdir/fw/trampoline.hex
 if {![file exists $bootrom_hex]} {
-    puts "ERROR: $bootrom_hex not found -- run 'make bootloader' first"
+    puts "ERROR: $bootrom_hex not found -- run 'make trampoline_image' first"
     exit 1
 }
 

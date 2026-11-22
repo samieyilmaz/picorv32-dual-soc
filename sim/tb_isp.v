@@ -10,7 +10,7 @@
  * FRAME_IDLE_CYCLES windows; there is no separate sim-timing bootloader
  * build, so the receive loop's actual margin is what gets tested) plays the
  * same role as tools/isp.py and drives the exact
- * wire protocol in fw/boot/boot.c: sync, 'I', a second sync burst sent
+ * wire protocol in rtl/bootfsm.v: sync, 'I', a second sync burst sent
  * once the command loop is really running, a rejected out-of-range write,
  * a rejected bad-CRC write, a frame that times out for want of its last
  * bytes, 'E', 'W' in <=256 B chunks over the whole (4-byte-padded) app
@@ -44,23 +44,26 @@
  *     while tile 0's first line fill goes through that arbiter (check 12)
  *
  * Wire protocol reference: the plan's "Wire protocol" section, mirrored
- * here, in fw/boot/boot.c and in tools/isp.py -- all three must agree.
+ * here, in rtl/bootfsm.v and in tools/isp.py -- all three must agree.
  */
 
 `timescale 1ns / 1ps
 
 module tb_isp #(
-    parameter BOOTROM_INIT = ""      /* rtl/bootrom.v $readmemh image; set via -generic_top */
+    parameter BOOTROM_INIT = ""      /* rtl/bootrom.v $readmemh image; the
+                                      * trampoline (fw/boot/trampoline.S), which
+                                      * is what the hardware bootloader leaves
+                                      * in the ROM -- see docs/boot-fsm-design.md */
 ) ();
 
     localparam integer CLK_PERIOD = 20;                 /* 50 MHz */
     localparam integer UART_DIV   = 48;                 /* must match fw/boot/CMakeLists.txt's bootloader_elf */
     localparam integer BIT_NS     = (UART_DIV + 2) * CLK_PERIOD;   /* 1000 ns/bit */
 
-    /* Real production values from fw/boot/boot.c -- there is no separate
-     * sim-timing bootloader build any more, so these must track boot.c's
+    /* Real production values from rtl/bootfsm.v -- there is no separate
+     * sim-timing build, so these must track the RTL's
      * #ifndef defaults exactly. */
-    localparam integer FRAME_IDLE_CYCLES    = 1_000_000;  /* boot.c FRAME_IDLE_CYCLES, 20 ms at 50 MHz */
+    localparam integer FRAME_IDLE_CYCLES    = 1_000_000;  /* bootfsm FRAME_IDLE_CYCLES, 20 ms at 50 MHz */
     localparam integer POST_NAK_IDLE_CYCLES = 1_050_000;  /* > FRAME_IDLE_CYCLES, with margin */
 
     localparam [7:0] ACK = 8'h06;
@@ -72,7 +75,7 @@ module tb_isp #(
     localparam [31:0] JEDEC_EXPECT    = 32'h0016_20c2;  /* RDID C2 20 16 -> u32 0x001620C2 */
 
     /* 'F' confirmation payload, as recv_u32 assembles it: wire bytes
-     * 'E','R','A','S'. Must match ERASE_ALL_MAGIC in fw/boot/boot.c and
+     * 'E','R','A','S'. Must match ERASE_ALL_MAGIC in rtl/bootfsm.v and
      * ERASE_CHIP_MAGIC in tools/isp.py. */
     localparam [31:0] ERASE_ALL_MAGIC = 32'h5341_5245;
 
@@ -384,7 +387,7 @@ module tb_isp #(
         begin
             $display("");
             $display("-- check 1: erased flash, no sync --");
-            /* An arbitrary early sample point, nowhere near boot.c's real
+            /* An arbitrary early sample point, nowhere near bootfsm's real
              * BOOT_WAIT_CYCLES (100,000,000, ~2 s): wait_for_sync() polls
              * the UART concurrently with its own timeout (see check2), so
              * this only needs to catch the bootloader touching the flash
@@ -443,7 +446,7 @@ module tb_isp #(
             $display("-- check 3b: a second sync, from inside the command loop --");
             /* check2's burst is consumed by wait_for_sync()'s concurrent
              * UART poll, so the "sync also works from inside the command
-             * loop" promise in boot.c is not yet tested by it. This one
+             * loop" promise in the FSM is not yet tested by it. This one
              * lands while the bootloader is really servicing I/E/F/W/C/G,
              * where the bytes are not a command frame at all: command_loop
              * must fold them into its window, recognise the pattern and
@@ -486,6 +489,7 @@ module tb_isp #(
         reg [7:0] data16 [0:15];
         reg [31:0] good_crc, bad_crc;
         integer    pb_before, pb_after;
+        integer    rxwr_before;
         begin
             $display("");
             $display("-- check 5: bad-CRC 'W' --");
@@ -507,6 +511,18 @@ module tb_isp #(
             chk(pop_ok && pop_data == NAK, "bad-CRC 'W' NAK'd");
             pb_after = flash_model.program_bytes;
             chk(pb_after == pb_before, "flash_model.program_bytes unchanged after bad-CRC 'W'");
+
+            /* The NAK's drain, exercised the way it exists for: a hostile
+             * or resynchronising host that talks DURING the 20 ms drain
+             * window. Send a command letter right after the NAK -- the
+             * bootloader must swallow it and answer nothing; if the drain
+             * were missing, this 'I' would execute and an ACK + 13 reply
+             * bytes would land in the RX FIFO. */
+            rxwr_before = rx_wr;
+            send_byte("I");
+            repeat (FRAME_IDLE_CYCLES + 100000) @(posedge clk);
+            chk(rx_wr == rxwr_before, "a command sent inside the NAK drain was swallowed (no reply)");
+            flush_rx;
             idle_after_nak;
         end
     endtask
@@ -700,6 +716,71 @@ module tb_isp #(
      * counters above. Waits first for tile 0's first line fill to complete
      * after 'G', so the run includes real traffic through the flash
      * arbiter, not just the bootloader's boot ROM/BRAM/SPICFG accesses. */
+    /* The one 'G' path a valid-app run never exercises: jumping into an
+     * ERASED app. Board reset (a btnC press), sync, erase the sector that
+     * holds the app entry's canary word, then 'G' -- the bootloader must
+     * NOT jump (the canary reads 0xFFFFFFFF); it must stay a programmer and
+     * still answer. A final 'I' proves it: had the core been released into
+     * erased flash, nothing would ACK. This covers both boot owners -- the
+     * C bootloader's cmd_go canary check and bootfsm's S_CANARY -- and is
+     * the check a canary-bypassing mutation must fall over. */
+    task check11b_g_erased;
+        integer attempts;
+        reg     got;
+        reg [31:0] jedec_dummy;
+        reg        jok_dummy;
+        begin
+            $display("");
+            $display("-- check 11b: 'G' into an erased app stays a programmer --");
+
+            /* btnC: the whole board, bootloader included, from scratch. The
+             * flash model has no reset, so the programmed image survives. */
+            resetn = 1'b0;
+            repeat (20) @(posedge clk);
+            resetn = 1'b1;
+
+            /* Re-sync into the fresh boot window (burst-and-retry, the same
+             * shape as check 2). */
+            attempts = 0;
+            got      = 1'b0;
+            while (!got && attempts < SYNC_MAX_ATTEMPTS) begin
+                send_byte(8'hA5); send_byte(8'h5A); send_byte(8'hC3); send_byte(8'h3C);
+                recv_byte(SYNC_POLL_CYCLES);
+                if (pop_ok && pop_data == ACK) got = 1'b1;
+                attempts = attempts + 1;
+            end
+            chk(got, "resync after board reset got ACK");
+            repeat (5000) @(posedge clk);
+            flush_rx;
+
+            /* Erase the one 4K sector that holds the app entry's first word
+             * (off 0x1000): the canary reads erased from here on. */
+            send_byte("E");
+            send_u32(32'h0000_1000);
+            send_u32(32'd4);
+            recv_byte(ERASE_ACK_TIMEOUT);
+            chk(pop_ok && pop_data == ACK, "canary-sector 'E' ACK'd");
+
+            /* 'G': ACK, then the canary read must refuse the jump. */
+            send_byte("G");
+            recv_byte(QUICK_TIMEOUT);
+            chk(pop_ok && pop_data == ACK, "'G' into the erased app ACK'd");
+
+            /* Wait out the ACK's shift plus the canary read (and, in the C
+             * owner, its margin) before asking anything -- the bootloader
+             * is mid-'G' and would swallow an early byte. */
+            repeat (100_000) @(posedge clk);
+
+            /* The programmer must still be alive: 'I' answers. */
+            send_byte("I");
+            recv_byte(QUICK_TIMEOUT);
+            chk(pop_ok && pop_data == ACK, "'I' answered after the refused 'G' -- still a programmer");
+            recv_u32(QUICK_TIMEOUT, jedec_dummy, jok_dummy);
+            chk(jok_dummy, "'I' jedec answered after the refused 'G'");
+            flush_rx;
+        end
+    endtask
+
     task check12_tile1_held;
         integer waited;
         begin
@@ -776,6 +857,7 @@ module tb_isp #(
         check10_canary;
         check11_go;
         check12_tile1_held;
+        check11b_g_erased;
 
         finish_up;
     end

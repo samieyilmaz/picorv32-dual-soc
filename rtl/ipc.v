@@ -339,7 +339,7 @@ module ipc #(
 
     /* CORE1_RUN drives tile 1's reset (rtl/soc.v: core1_resetn = resetn &&
      * CORE1_RUN), after the stop handshake described in the header. Tile 1's
-     * reset vector is its own stub in the boot ROM (fw/boot/startup_boot.S:
+     * reset vector is its own stub in the boot ROM (fw/boot/trampoline.S:
      * set C1_STATUS.started, jump to CORE1_ENTRY), so a released core 1 never
      * runs the bootloader. */
     reg [31:0] c1_entry;
