@@ -23,8 +23,8 @@ flash layout are in [Boot and flash layout](boot-and-flash.md).
  |        v                                                               |
  |   address decode (exact-size regions) --- unmapped_sel (acked) ---+    |
  |        |                                                          |    |
- |        +--> BRAM 64 KB  0x20000000   (.data/.bss/stack/IRQ header)|    |
- |        +--> heap BRAM 64 KB 0x30000000                            |    |
+ |        +--> BRAM 32 KB  0x20000000   (.data/.bss/stack/IRQ header)|    |
+ |        +--> heap BRAM 32 KB 0x30000000                            |    |
  |        +--> boot ROM 8 KB 0x1FFF0000 (the UART bootloader)        |    |
  |        +--> flash window 2 MB 0x08000000                          |    |
  |        |        flash_cache (8 KB, 4-way) --> spimemio --+        |    |
@@ -38,24 +38,42 @@ flash layout are in [Boot and flash layout](boot-and-flash.md).
                        4 x IOBUF (QSPI data) + STARTUPE2 (CCLK) + CS  --> 4 MB flash
 ```
 
-Everything the CPU can reach is on one 32-bit bus with no arbitration: the
-CPU is the only master. The flash is reached two ways: memory-mapped (through
-`flash_cache` and `spimemio`, used for execute-in-place) and by bit-banging the
-SPI pins through the `SPICFG` register (used only by the bootloader, see
-[In-system programming](in-system-programming.md)).
+Everything the CPU can reach is on one 32-bit bus; what is arbitrated and what
+is not changed with the dual-core work (see
+[Dual-core design](dual-core-design.md)): inside a tile the CPU is the only
+master, so RAM, heap, cache and BUSFAULT answer with no arbitration, but every
+slave the two tiles share (each peripheral, the IPC block, the mailbox RAM,
+the boot ROM excepted) sits behind its own 2:1 round-robin arbiter, and the
+two caches' misses meet at a round-robin arbiter in front of `spimemio`. Two
+cores reaching different shared slaves proceed in parallel; reaching the same
+one, one waits (`mem_ready` low). The flash is reached two ways: memory-mapped
+(through `flash_cache` and `spimemio`, used for execute-in-place) and by
+bit-banging the SPI pins through the `SPICFG` register (used only by the
+bootloader, see [In-system programming](in-system-programming.md)).
+
+The diagram above is the single-core picture it grew from. Since the dual-core
+extension the SoC is two instances of the tile around this uncore, each with
+its own RAM, heap, cache, BUSFAULT and timer; the uncore's shared slaves, the
+boot ROM (dual-ported, one port per tile) and the IPC block are the parts the
+two cores meet at. [Dual-core design](dual-core-design.md) has the two-tile
+diagram and the rationale.
 
 ## Modules
 
 | File | Role |
 |---|---|
 | `board/basys3/top.v` | Board top level: MMCM, reset, STARTUPE2, QSPI IOBUFs, all pin ports |
-| `rtl/soc.v` | CPU, address decode, read-data mux, wiring of everything below |
+| `rtl/soc.v` | Uncore: boot ROM, peripherals, `spimemio`/`SPICFG`, decode and read-data mux for the shared slaves, the access-mask enforcement and the two arbiters below; instantiates the two tiles |
+| `rtl/tile.v` | CPU tile: picorv32, main and heap BRAM, `flash_cache`, BUSFAULT, the tile-local decode; forwards every other address to the uncore |
+| `rtl/arb2.v` | 2:1 round-robin arbiter, one in front of every shared slave; serves one transaction at a time and never lets either core starve the other |
+| `rtl/arb_flash.v` | Round-robin arbiter between the two tiles' `flash_cache` misses, in front of `spimemio` |
+| `rtl/ipc.v` | IPC block: `CORE_ID`, 16 hardware locks, two 32-word FIFOs, doorbell, core1 run/entry with the stop handshake, `IRQ_ROUTE`, `ACCESS`; see [Dual-core design](dual-core-design.md) and [Peripherals](peripherals.md#ipc-block) |
 | `rtl/vendor/picorv32.v` | The CPU (unmodified upstream, ISC) |
 | `rtl/vendor/spimemio.v` | QSPI flash controller: memory-mapped reads plus a bit-bang mode (unmodified upstream) |
 | `rtl/vendor/simpleuart.v` | UART (unmodified upstream) |
 | `rtl/flash_cache.v` | Read-only 8 KB 4-way cache in front of `spimemio`; see [Flash cache](flash-cache.md) |
-| `rtl/bram.v` | 64 KB byte-write-enabled block RAM; instantiated twice (main RAM and heap) |
-| `rtl/bootrom.v` | 8 KB read-only ROM, initialised from `build/fw/bootloader.hex` at synthesis |
+| `rtl/bram.v` | byte-write-enabled block RAM; instantiated twice per tile (main RAM 32 KB, heap 32 KB) |
+| `rtl/bootrom.v` | 8 KB read-only ROM, initialised from `build/fw/bootloader.hex` at synthesis; dual-ported, one read port per tile |
 | `rtl/gpio_out.v` | Output register; used for the LEDs (16 bits) and the Pmod JA display pins (2 bits) |
 | `rtl/gpio_in.v` | Debounced input block with edge-triggered interrupts; switches (16) and buttons (4) |
 | `rtl/seg7.v` | 4-digit multiplexed 7-segment driver |
@@ -124,7 +142,7 @@ picorv32 as instantiated in `rtl/soc.v`:
 | `CATCH_MISALIGN`, `CATCH_ILLINSN` | 1, 1 | misaligned access and illegal instruction raise IRQ 2 and IRQ 1 instead of trapping |
 | `PROGADDR_RESET` | `0x1FFF0000` | boot ROM; the bootloader runs first on every reset |
 | `PROGADDR_IRQ` | `0x20000080` | the IRQ entry stub in BRAM |
-| `STACKADDR` | `0x20010000` | top of the main BRAM |
+| `STACKADDR` | `0x20008000` | top of the main BRAM |
 | `LATCHED_IRQ` | `0x00000007` | only the three core events stay latched; external lines are levels |
 
 `soc.v` carries elaboration-time `$error` guards that the three addresses lie
@@ -133,17 +151,23 @@ boot/vector/stack layout fails at elaboration rather than on the board.
 
 ## Interrupts
 
+Per core: since the dual-core work, lines 3 and 4 are routed per core
+(`IRQ_ROUTE`) and 6 and 7 are per-core IPC sources.
+
 | IRQ | Source | Notes |
 |---|---|---|
-| 0 | picorv32 timer | one-shot countdown (`timer` instruction) |
+| 0 | picorv32 timer | one-shot countdown (`timer` instruction), the core's own |
 | 1 | `ebreak` / illegal instruction | core-internal |
 | 2 | misaligned access / bus error | core-internal |
-| 3 | `SWITCH` (`gpio_in`) | level, high while any `PEND` bit is set |
-| 4 | `BUTTON` (`gpio_in`) | level, same |
+| 3 | `SWITCH` (`gpio_in`), routed by `IRQ_ROUTE` bits 1:0 | level, high while any `PEND` bit is set |
+| 4 | `BUTTON` (`gpio_in`), routed by `IRQ_ROUTE` bits 3:2 | level, same |
 | 5 | `BUSFAULT` | level, high while `PEND` is set |
-| 6..31 | free | tied to zero, the hook for future sources |
+| 6 | IPC: my RX FIFO not empty | per core, gated by that core's `FIFO_IE` |
+| 7 | IPC: doorbell (`DB_PEND & DB_IE`) | per core, the inter-core wake-up |
+| 8..31 | free | tied to zero, the hook for future sources |
 
-The external lines are **levels cleared by writing `PEND`**, not pulses, which
+The external lines are **levels cleared by writing `PEND`** (or, for 6 and 7,
+by draining the FIFO and clearing `DB_PEND`), not pulses, which
 is why `LATCHED_IRQ` leaves bits 3..31 unlatched: with the default all-ones
 latching the core would re-latch a still-high line on entry to the handler and
 dispatch one spurious interrupt per event. The software side (a single vector,

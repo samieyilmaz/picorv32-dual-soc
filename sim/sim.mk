@@ -6,12 +6,16 @@ RTL     := $(ROOT)/rtl/vendor/picorv32.v   \
            $(ROOT)/rtl/bram.v              \
            $(ROOT)/rtl/bootrom.v           \
            $(ROOT)/rtl/flash_cache.v       \
+           $(ROOT)/rtl/arb_flash.v         \
+           $(ROOT)/rtl/arb2.v              \
+           $(ROOT)/rtl/ipc.v               \
            $(ROOT)/rtl/gpio_in.v           \
            $(ROOT)/rtl/busfault.v          \
            $(ROOT)/rtl/seg7.v              \
            $(ROOT)/rtl/spi_master.v        \
            $(ROOT)/rtl/gpio_out.v          \
            $(ROOT)/rtl/i2c_master.v        \
+           $(ROOT)/rtl/tile.v              \
            $(ROOT)/rtl/soc.v
 
 # End-to-end UART ISP test: the real RTL plus the bitbang-SPI flash model
@@ -23,6 +27,11 @@ ISPSRC  := $(RTL) $(ROOT)/sim/spiflash_rw.v $(ROOT)/sim/tb_isp.v
 # behavioural stand-in for spimemio (built into the testbench) -- no soc.v,
 # no firmware build.
 CACHESRC := $(ROOT)/rtl/flash_cache.v $(ROOT)/sim/tb_flash_cache.v
+
+# Standalone testbench for the flash miss arbiter: two real flash_caches
+# sharing a behavioural spimemio stand-in (built into the testbench) through
+# rtl/arb_flash.v -- no soc.v, no firmware build.
+ARBSRC := $(ROOT)/rtl/flash_cache.v $(ROOT)/rtl/arb_flash.v $(ROOT)/sim/tb_arb_flash.v
 
 # Standalone testbench for the switch/button GPIO input block alone -- no
 # soc.v, no firmware build.
@@ -47,6 +56,16 @@ GPIOOUTSRC := $(ROOT)/rtl/gpio_out.v $(ROOT)/sim/tb_gpio_out.v
 # Standalone testbench for the I2C master alone -- no soc.v, no firmware
 # build.
 I2CSRC := $(ROOT)/rtl/i2c_master.v $(ROOT)/sim/tb_i2c_master.v
+
+# Standalone testbench for the IPC block and the shared-slave arbiter: two
+# bus-functional masters through rtl/arb2.v into rtl/ipc.v, plus a second
+# arb2 in front of a stalling slave model and a third in front of rtl/gpio_out.v
+# -- no soc.v, no firmware build.
+IPCSRC := $(ROOT)/rtl/arb2.v $(ROOT)/rtl/ipc.v $(ROOT)/rtl/gpio_out.v $(ROOT)/sim/tb_ipc.v
+
+# Two-core test on the real SoC (the dualcore example images, see
+# sim/tb_dual.v): the same RTL as simisp plus the flash model.
+DUALSRC := $(RTL) $(ROOT)/sim/spiflash_rw.v $(ROOT)/sim/tb_dual.v
 
 # One iverilog compile + vvp run per testbench. $(1) = top module, $(2) = source
 # list, $(3) = extra iverilog flags. IVFLAGS (Makefile) picks the language level; the testbenches use
@@ -82,8 +101,42 @@ simisp:
 	    --Mdir $(SIMDIR)/tb_isp_vl -o tb_isp $(ISPSRC)
 	cd $(SIMDIR) && ./tb_isp_vl/tb_isp
 
+# Two-core test: boots the real SoC straight into the app (the app image goes
+# into the flash model, the first ROM words jump to it -- sim/tb_dual.v says
+# why) and runs four images on one Verilator build: dualcore (core 1 writes
+# the mailbox RAM and sends a FIFO word, and uses the peripheral it was given),
+# dualcore_stop (core 1 stopped in the middle of an SPI byte), dualcore_own
+# (peripheral ownership, interrupt routing, the GPIO aliases) and
+# dualcore_sync (the upper API layer; the 20000 mutex counter). The test needs
+# variable addresses of the dualcore and dualcore_sync images, which it reads
+# from the link map: symaddr gives the hex address of a symbol without the 0x.
+symaddr = $$(awk '$$2 == "$(2)" && $$1 ~ /^0x/ { sub(/^0x/, "", $$1); print $$1; exit }' $(FWOUT)/$(1).map)
+
+simdual:
+	$(FW_CONFIGURE)
+	$(FW_BUILD) bootloader
+	$(FW_BUILD) dualcore_image
+	$(FW_BUILD) dualcore_stop_image
+	$(FW_BUILD) dualcore_own_image
+	$(FW_BUILD) dualcore_sync_image
+	@mkdir -p $(SIMDIR)
+	$(VERILATOR) --binary --timing -Wno-fatal -Wno-lint -Wno-style \
+	    --top-module tb_dual -GBOOTROM_INIT=\"$(FWOUT)/bootloader.hex\" \
+	    --Mdir $(SIMDIR)/tb_dual_vl -o tb_dual $(DUALSRC)
+	cd $(SIMDIR) && ./tb_dual_vl/tb_dual +MODE=0 +APP=$(FWOUT)/dualcore.hex \
+	    +PRIV=$(call symaddr,dualcore,dc_private) \
+	    +PATTERN=$(call symaddr,dualcore,dc_pattern) \
+	    +SHINIT=$(call symaddr,dualcore,dc_shared_init)
+	cd $(SIMDIR) && ./tb_dual_vl/tb_dual +MODE=1 +APP=$(FWOUT)/dualcore_stop.hex
+	cd $(SIMDIR) && ./tb_dual_vl/tb_dual +MODE=2 +APP=$(FWOUT)/dualcore_own.hex
+	cd $(SIMDIR) && ./tb_dual_vl/tb_dual +MODE=3 +APP=$(FWOUT)/dualcore_sync.hex \
+	    +CNT=$(call symaddr,dualcore_sync,dc_counter)
+
 simcache:
 	$(call run_sim,tb_flash_cache,$(CACHESRC),)
+
+simarb:
+	$(call run_sim,tb_arb_flash,$(ARBSRC),)
 
 simgpio:
 	$(call run_sim,tb_gpio_in,$(GPIOSRC),)
@@ -103,4 +156,7 @@ simgpioout:
 simi2c:
 	$(call run_sim,tb_i2c_master,$(I2CSRC),)
 
-.PHONY: simisp simcache simgpio simbusfault simseg7 simspi simgpioout simi2c
+simipc:
+	$(call run_sim,tb_ipc,$(IPCSRC),)
+
+.PHONY: simisp simdual simcache simarb simgpio simbusfault simseg7 simspi simgpioout simi2c simipc

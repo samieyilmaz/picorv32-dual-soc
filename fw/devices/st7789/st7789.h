@@ -48,7 +48,7 @@ void st7789_draw_image(const uint8_t *image);
 /* Lower-level pair st7789_draw_image() itself is built on, for streaming
  * a full-screen 240x240 RGB565 frame from a source that can't hand over
  * all 115200 bytes at once (e.g. read off an SD card into a small
- * buffer) -- neither BRAM region on this SoC (main or heap, 64 KB each)
+ * buffer) -- neither BRAM region on this SoC (main 32 KB, heap 32 KB)
  * is big enough to hold a whole frame, so st7789_draw_image() alone
  * cannot be used for that case.
  *

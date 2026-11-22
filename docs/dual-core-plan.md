@@ -5,21 +5,53 @@ a time. Each step leaves the tree working: every existing test still passes and
 the single-core behaviour is unchanged unless the step says otherwise. Steps run
 **in order**; each depends on the RTL of the one before.
 
-Status: step 0 not started.
+Status: step 0 done (`rtl/soc.v` split into `rtl/tile.v` + uncore); step 1 done
+(heap 16 KB per tile, second tile held in reset, `rtl/arb_flash.v`, 46 RAMB36 + 2
+reserved); step 2 done (`rtl/arb2.v` in front of every shared slave, `rtl/ipc.v`,
+`CORE1_RUN` drives tile 1's reset, IRQ 6/7 per core, still 46 RAMB36; no
+firmware writes `CORE1_RUN` until step 3's boot stub); step 3 done (mailbox RAM at
+`0x60000000` behind its own arbiter, core 1's stub at `0x1FFF1F00` in a now
+dual-ported boot ROM, `.shared`/`.shared_bss`, `core1_entry`, the lower API layer in
+`fw/sdk/hal/ipc.h`, `fw/examples/dualcore/`, `make simdual`, and the stop-mid-transfer
+fix: `CORE1_RUN <- 0` waits until core 1 has no unfinished shared-slave access;
+48 RAMB36, Fmax 63.2 MHz); step 4 done (access mask enforced in the uncore: a refused access is acked
+unmapped-style and recorded in that core's BUSFAULT, decision from registers
+only, revocation takes effect on core 1's next access; `IRQ_ROUTE` wired;
+`gpio_out` OUT_SET/OUT_CLR/OUT_XOR; `ipc_setup(owners, n, fn)` replaces
+core1_start's path; 48 RAMB36, Fmax 65.5 MHz); **step 5 done** (the upper API
+layer in `fw/sdk/hal/ipc.h`: `mutex_t`/`semaphore_t`/`queue_t` under four
+reserved locks, the message pool and log ring in the mailbox RAM's upper half,
+timeouts in cycles with the core's own timer as the alarm, `lock_claim_unused()`;
+the 20,000 mutex counter in `dualcore_sync` under `make simdual`'s fourth mode,
+mutation-checked; `docs/` moved from proposal to as-built; no RTL change, 48
+RAMB36, Fmax 69.9 MHz). Afterwards the per-tile memories were resized (RAM 64 KB -> 32 KB, heap 16 KB -> 32 KB,
+bootloader's borrowed region now `0x20007000`; 40 of 50 RAMB36, 10 spare). Step 6 (on the board) is partly done: the 40-block bitstream
+configures from the flash, the single-core examples that need no extra hardware
+(`blink`, `seg7`, `switches`, `muldiv`, `heap`), the display example `st7789`,
+the SD-card example `slideshow` and both two-core test images (`dualcore`,
+`dualcore_sync`) pass on a Basys 3; `audio_dac` (needs the DAC) and the two-core
+slideshow remain.
 
 ## Rules for every step
 
-- **Regression before commit:** all eight sim targets (`make simcache simgpio
-  simbusfault simseg7 simspi simgpioout simi2c simisp`) print `RESULT: PASS`,
-  `python3 tools/isp.py --selftest` passes, `make ossbit` builds. A step that adds
-  tests adds them to this list.
+- **Regression before commit:** all eleven sim targets (`make simcache simarb
+  simgpio simbusfault simseg7 simspi simgpioout simi2c simisp simipc simdual`) print
+  `RESULT: PASS`, `python3 tools/isp.py --selftest` passes, `make ossbit` builds. A step
+  that adds tests adds them to this list. (`simarb`, step 1: the flash miss
+  arbiter with two caches; `simisp` also checks, since step 1, that tile 1 makes
+  no bus access while held in reset, and since step 2 that no shared-slave
+  arbiter serves it; `simipc`, step 2: the IPC block and `rtl/arb2.v` with two
+  bus-functional masters; `simdual`, step 3: both cores on the real SoC running the
+  `dualcore`, `dualcore_stop`, and since step 4 the `dualcore_own` and since
+  step 5 the `dualcore_sync` images.) Also `make firmware`, and from step 3 the
+  Fmax from `build/oss/pnr.log` stays at or above 55 MHz.
 - **BRAM never exceeds 50 RAMB36** (check the yosys cell count in
   `build/oss/synth.log`).
 - New source files are added to `sim/sim.mk`, `flow/oss/oss.mk` and
   `flow/vivado/build.tcl` alike.
 - Comment style is the repository's: long "why" comments are intentional and are
-  kept; only stale or wrong comments are fixed. No ARM/STM32 names; the on-chip
-  memory is "BRAM".
+  kept; only stale or wrong comments are fixed. No borrowed vendor architecture
+  names; the on-chip memory is "BRAM".
 - `fw/` keeps its CMake structure: each example standalone and nested through
   `add_subdirectory`.
 - One commit per step, ending with the attribution line; never pushed.
@@ -73,33 +105,75 @@ Status: step 0 not started.
 - **Mailbox RAM** 8 KB at `0x60000000` behind an arbiter.
 - **Boot ROM:** core1's reset vector is a stub that sets `C1_STATUS.started` and
   jumps to `CORE1_ENTRY`. Dual-port if the open-source flow infers it, otherwise an
-  arbiter.
+  arbiter. (Done: yosys maps the two read ports onto the same 2 RAMB36 in true
+  dual-port mode and nextpnr places it; the stub is 20 bytes at `0x1FFF1F00`, the last
+  256 bytes of the ROM, the bootloader below it is 2,748 bytes of the remaining
+  7.75 KB.)
 - **Firmware:** linker sections `.shared` / `.shared_bss`, their copy and zero
   loops in core0's `Reset_Handler`, a core1 start-up (`core1_entry`), the lower
-  API layer in `fw/sdk/hal/ipc.h`, a minimal `ipc_setup` (start core1).
+  API layer in `fw/sdk/hal/ipc.h`, a minimal start (`core1_start(fn)`; the
+  ownership-table `ipc_setup` is step 4). `core1_start` sets `CORE1_ENTRY` to
+  `core1_entry` and passes `fn` in `ipc_core1_fn`, one `.shared_bss` word that
+  `core1_entry` reads, so no FIFO protocol is needed.
 - **Example `fw/examples/dualcore/`** and a Verilator test (`make simdual`): core1
   starts, writes the shared RAM and sends a FIFO word; core0 checks both.
+- **Stopping core1 mid-transfer** (from step 2's known issue): `CORE1_RUN <- 0` takes
+  effect only once no shared arbiter is serving core1 an unfinished transaction
+  (`CORE1_RUN` bit 1, STOPPING, reads 1 meanwhile; core1 finishes the access in
+  flight but starts no new one). Tested in `tb_ipc` (7b) and on the SoC by the
+  `dualcore_stop` image (`simdual`).
 
 ## Step 4: peripheral ownership
 
 - **Access mask enforcement:** a core not allowed by `ACCESS[d]` gets an
   unmapped-style acknowledgement and a BUSFAULT record; `ACCESS_LOCK` freezes it.
+  (Done in `rtl/soc.v`, "Peripheral ownership": the access never reaches the
+  slave's arbiter, and a transaction core 1 already has in flight is let finish,
+  the same rule as the stop handshake.)
 - **IRQ routing** for the switch and button interrupts.
-- **`gpio_out` SET/CLR/XOR** aliases.
+- **`gpio_out` SET/CLR/XOR** aliases (`+0x4/+0x8/+0xC` of the LED and JA GPIO blocks).
 - `ipc_setup` writes the ownership table and the lock bit before starting core1.
+  (`core1_start` stays for restarting core 1 with the table as locked; both share
+  `ipc_core1_launch`.)
 - **Tests:** forbidden access, writes after the lock, routing, SET/CLR/XOR.
+  (`tb_ipc` test 9: the aliases through an arbiter; `simdual` mode 0: core 1 uses
+  the peripheral it was given and is refused another; mode 2, the `dualcore_own`
+  image: the refusals counted per tile, the lock, all 16 `IRQ_ROUTE` values on the
+  interrupt lines, both cores XOR-ing different LED bits in the same cycle.)
 
 ## Step 5: upper API layer and documentation
 
-- `mutex_t`, `semaphore_t`, `queue_t`, the message pool and the log ring, with the
-  reserved lock and doorbell numbers, interrupt masking inside the SDK and
-  timeouts.
-- **Test:** both cores increment one mutex-protected counter 10,000 times each;
-  exactly 20,000.
-- **Docs:** the design moves from "proposal" to "implemented"; architecture,
-  memory map, software and getting-started pages updated.
+- (Done.) `mutex_t`, `semaphore_t`, `queue_t`, the message pool and the log
+  ring in `fw/sdk/hal/ipc.h`, header-only. Four reserved hardware locks, one
+  per object kind (mutex 0, semaphore 1, queue 2, message pool 3), doorbell
+  bit 0 (`IPC_EV_SYNC`) as the wake-up, `lock_claim_unused()` for the user's
+  raw locks. Every reserved-lock hold masks the holding core's interrupts and
+  restores them after; every waiting call takes a cycle timeout, sleeps with
+  `__WFI()`, and arms the core's own one-shot timer as the timeout alarm (the
+  one rule: a program does not arm or unmask the timer across a waiting
+  call). The message pool's blocks and the log ring live at fixed addresses
+  in the mailbox RAM's upper half, which the linker script now protects.
+- **Test:** `dualcore_sync`, the fourth `make simdual` image: both cores
+  increment one mutex-protected counter 10,000 times each and the testbench
+  reads exactly 20,000 out of the mailbox RAM; mutation-checked (with the
+  mutex's internal lock skipped it reads 77). The same image covers the owner
+  errors (`IPC_ERR_RECURSE`, `IPC_ERR_NOT_OWNER`), a sleeping `mutex_lock`
+  woken by the unlock's doorbell ring, the semaphore and queue fed from
+  core1's timer interrupt, the message pool (exhaustion, the empty-FIFO
+  `msg_recv() == NULL`, a three-block transfer checked both ways) and the log
+  ring (512 known characters drained while core1 writes, then
+  `ipc_log_drain()`).
+- **Docs:** the design moved from "proposal" to as-built (the reserved
+  numbers, the mailbox's SDK half, the timer-as-alarm rule, the as-built BRAM
+  budget and open items); architecture, memory map, peripherals, software,
+  getting-started and the README updated.
 
 ## Step 6: on the board
 
-Not delegated: needs the Basys 3. A two-core slideshow (core0 reads the SD card,
-core1 draws) and per-core cache hit/miss counters.
+Not delegated: needs the Basys 3. **Done:** bitstream written to the flash and
+configured from it, the five hardware-free single-core examples, and
+`dualcore` / `dualcore_sync` (both `0x600D` on the LEDs), `st7789` with a
+display on Pmod JA, and `slideshow` with an SD card on Pmod JB. **Open:**
+`audio_dac` (the DAC), a two-core
+slideshow (core0 reads the SD card, core1 draws) and per-core cache hit/miss
+counters.

@@ -46,7 +46,7 @@ make firmware       # every fw/examples/<name> program + the bootloader
 make ossbit         # bitstream with open-source tools  -> build/top_oss.bit
 make ossprogram     # load it over JTAG (volatile)      (or: make ossflash)
 make isp APP=blink  # upload an app over UART; press btnC when prompted
-make simisp         # end-to-end test (plus simcache, simgpio, simi2c, ...)
+make simisp         # end-to-end test (plus simcache, simgpio, simi2c, simdual, ...)
 ```
 
 With Vivado instead of the open-source tools: `make bit mcs program`. The
@@ -70,7 +70,7 @@ blank machine, follow [Getting started](docs/getting-started.md).
 | [Verification status](docs/verification.md) | what is tested in simulation and what on hardware |
 | [Limitations](docs/limitations.md) | two things this design does not do |
 | [Bring-up notes](docs/bring-up.md) | board-level gotchas found along the way |
-| [Dual-core design](docs/dual-core-design.md) | **proposal, not implemented**: two identical tiles, IPC, peripheral ownership |
+| [Dual-core design](docs/dual-core-design.md) | two identical tiles, IPC, peripheral ownership, the mutex/semaphore/queue layer — implemented, tested in simulation |
 | [Dual-core plan](docs/dual-core-plan.md) | the implementation steps and their acceptance criteria |
 
 ## Configuration
@@ -98,9 +98,14 @@ blank machine, follow [Getting started](docs/getting-started.md).
 build/             ALL generated output: firmware, simulation, bitstream, mcs
 board/basys3/top.v      Basys 3 top: MMCME2_BASE, reset, STARTUPE2, QSPI IOBUFs, pin ports
 board/basys3/basys3.xdc pins + configuration properties
-rtl/soc.v        CPU + address decode + peripherals
-rtl/bram.v       64 KB byte-write-enabled block RAM, instantiated twice:
-                 the main one (.data/.bss/stack) and the dedicated heap BRAM
+rtl/soc.v        uncore: boot ROM, peripherals, IPC block, flash controller, shared-slave decode + arbiters
+rtl/tile.v       CPU tile: picorv32, main + heap BRAM, flash cache, BUSFAULT, local decode
+rtl/bram.v       byte-write-enabled block RAM, instantiated twice per tile:
+                 the main one (32 KB, .data/.bss/stack) and the heap (32 KB)
+rtl/arb_flash.v  round-robin arbiter between the two tiles' cache misses
+rtl/arb2.v       2:1 round-robin arbiter, one in front of every shared slave
+rtl/ipc.v        IPC block: CORE_ID, hardware locks, FIFOs, doorbell, core1 run
+                 control, IRQ_ROUTE + ACCESS (peripheral ownership)
 rtl/bootrom.v    8 KB read-only boot ROM, initialised with the bootloader
 rtl/flash_cache.v  8 KB, 4-way set-associative read-only cache, flash window
 rtl/gpio_in.v    debounced, edge-interruptible input block (SWITCH, BUTTON)
@@ -111,12 +116,15 @@ rtl/gpio_out.v   plain GPIO output register (LED, JA_GPIO): LEDs + display DC/RS
 rtl/i2c_master.v I2C master, Pmod JB top row: DIV/CTRL/DATA, open-drain START/STOP/byte state machine
 rtl/vendor/      picorv32.v, spimemio.v, simpleuart.v  (unmodified upstream)
 sim/tb_flash_cache.v  standalone flash_cache unit testbench (make simcache)
+sim/tb_arb_flash.v  standalone flash miss arbiter testbench, two caches (make simarb)
 sim/tb_gpio_in.v standalone gpio_in unit testbench (make simgpio)
 sim/tb_busfault.v standalone busfault unit testbench (make simbusfault)
 sim/tb_seg7.v    standalone seg7 unit testbench (make simseg7)
 sim/tb_spi_master.v  standalone spi_master unit testbench (make simspi)
 sim/tb_gpio_out.v  standalone gpio_out unit testbench (make simgpioout)
 sim/tb_i2c_master.v  standalone i2c_master unit testbench (make simi2c)
+sim/tb_ipc.v     IPC block + arb2 testbench, two bus-functional masters (make simipc)
+sim/tb_dual.v    both cores on the real SoC, four dualcore firmware images (make simdual)
 sim/spiflash_rw.v  writable single-lane flash model (erase/program)
 sim/tb_isp.v     end-to-end UART programming testbench (make simisp)
 fw/sdk/core/core_picorv32.h
@@ -148,6 +156,9 @@ fw/sdk/hal/gpio_out.h    header-only driver for JA.gpio: gpio_pin_t
 fw/sdk/hal/i2c.h         I2C master driver: init/start/stop/write/read,
                  all inline, takes the I2C_TypeDef* (there is only one)
 fw/sdk/hal/delay.h       cycle-counter delay_ms()/deadline_t, header-only
+fw/sdk/hal/ipc.h         the dual-core API: ipc_setup/core1_start and the lower
+                 register wrappers; on top of them mutex_t/semaphore_t/queue_t,
+                 the message pool and the log ring, header-only
 fw/devices/mcp4725/mcp4725.h  MCP4725 12-bit I2C DAC driver: Fast Mode
                  Write, built on i2c.h, all inline
 fw/devices/st7789/st7789.[ch]  ST7789 240x240 SPI display driver (+ st7789_font8x8.h)
@@ -165,6 +176,9 @@ fw/examples/heap/      malloc()/free() + printf() against the heap BRAM (make is
 fw/examples/st7789/    full-speed screen redraw demo, Pmod JA (make isp APP=st7789)
 fw/examples/slideshow/  img0.raw..img9.raw from SD card (FatFs) to ST7789, Pmod JA+JB (make isp APP=slideshow)
 fw/examples/audio_dac/  SD-card-streamed audio to the MCP4725 DAC, I2C fast mode 400 kHz (make isp APP=audio_dac)
+fw/examples/dualcore/   the two-core programs: the first two-core program, core1
+                 stopped mid-transfer, peripheral ownership, and the mutex/
+                 semaphore/queue/message-pool/log-ring test (make simdual)
 flow/vivado/           Vivado batch scripts: build, cfgmem, program
 flow/oss/              open-source bitstream flow (oss.mk, xc7compress.py)
 tools/isp.py           PC upload tool for the bootloader (make isp)

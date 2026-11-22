@@ -5,12 +5,15 @@
 #   make bootloader build the UART ISP bootloader that runs at every reset
 #   make simisp     run the end-to-end UART programming test
 #   make simcache   run the standalone flash-cache unit test
+#   make simarb     run the standalone flash miss arbiter unit test
 #   make simgpio    run the standalone gpio_in unit test
 #   make simbusfault run the standalone busfault unit test
 #   make simseg7    run the standalone 7-segment unit test
 #   make simspi     run the standalone SPI master unit test
 #   make simgpioout run the standalone GPIO output unit test
 #   make simi2c     run the standalone I2C master unit test
+#   make simipc     run the standalone IPC block + shared-slave arbiter unit test
+#   make simdual    run both cores on the real SoC (the dualcore example images)
 #   make bit        synthesise, implement, write build/top.bit
 #   make ossbit     synthesise + implement with open-source tools, write build/top_oss.bit
 #   make ossprogram load build/top_oss.bit over JTAG (volatile -- flash untouched)

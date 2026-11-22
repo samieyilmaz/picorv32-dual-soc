@@ -27,14 +27,17 @@ typedef struct {
     uint32_t      mask;
 } gpio_pin_t;
 
+/* One bus write each (OUT_SET / OUT_CLR, rtl/gpio_out.v), not a
+ * read-modify-write of OUT: with two cores on one block (the LEDs, say), a
+ * read-modify-write can overwrite the other core's change to another pin. */
 static inline void gpio_pin_set(gpio_pin_t pin)
 {
-    pin.port->OUT |= pin.mask;
+    pin.port->OUT_SET = pin.mask;
 }
 
 static inline void gpio_pin_clear(gpio_pin_t pin)
 {
-    pin.port->OUT &= ~pin.mask;
+    pin.port->OUT_CLR = pin.mask;
 }
 
 static inline void gpio_pin_write(gpio_pin_t pin, int level)

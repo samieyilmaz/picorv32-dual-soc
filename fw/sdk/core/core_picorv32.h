@@ -89,12 +89,36 @@ static inline uint32_t __picorv32_getq0(void)
  * where a cold cache-line fill costs ~500 clocks. */
 #define __RAMFUNC __attribute__((section(".itcm"), noinline))
 
+/* Data in the mailbox RAM, the one memory both cores see (picorv_soc.ld's
+ * SHARED region, 0x60000000). Every other global exists once PER CORE -- the
+ * same address means each core's own BRAM -- so anything the two cores are to
+ * share must be marked:
+ *
+ *   __SHARED int mode = 3;        .shared: has an initial value, copied from
+ *                                 flash by core 0's Reset_Handler
+ *   __SHARED_BSS int result;      .shared_bss: no initial value, zeroed by
+ *                                 core 0's Reset_Handler (and saves flash)
+ *
+ * Both sections are set up by core 0 only, before main() and so before core 1
+ * can run; core 1's start-up never touches them. Both are needed: an
+ * initialiser on a variable in a NOLOAD section would be silently discarded
+ * by the linker. Shared variables are accessed with volatile and ipc.h's
+ * ipc_barrier() where the order of stores matters (docs/dual-core-design.md,
+ * "Synchronisation"). */
+#define __SHARED     __attribute__((section(".shared")))
+#define __SHARED_BSS __attribute__((section(".shared_bss")))
+
 /* ---- interrupt control ----------------------------------------------- */
 
 typedef void (*IRQHandler_t)(void);
 
 /* Both defined by the device's startup code. */
-extern IRQHandler_t __VECTOR_TABLE[32];     /* BRAM shadow, writable */
+/* __VECTOR_TABLE is volatile because it is rewritten at run time by
+ * IRQ_SetVector() and read on every interrupt by the dispatcher: a rebind
+ * has to take effect on the next dispatch, so the optimiser must never
+ * assume the entries are the compile-time ones, and a write whose entry it
+ * can see is overwritten again before any read must not be deleted. */
+extern volatile IRQHandler_t __VECTOR_TABLE[32];  /* BRAM shadow, writable */
 extern uint32_t     __irq_active;           /* line being dispatched */
 
 /* PicoRV32's maskirq replaces the whole mask and returns the old one, so a

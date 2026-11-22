@@ -14,7 +14,7 @@ fw/sdk/        the reusable platform (everything an external project needs)
                  startup + IRQ stub (.S), vector table/dispatcher (irq_picorv_soc.c),
                  SystemInit, syscalls.c (_sbrk/_write for newlib), the linker script
   hal/           on-chip peripheral drivers: uart, seg7, and header-only gpio_in,
-                 gpio_out, spi, i2c, delay, clock
+                 gpio_out, spi, i2c, delay, clock, ipc (the dual-core API layers)
   picorv-sdk.cmake            picorv_executable() / picorv_image()
   picorv-sdk-toolchain.cmake  the cross-compiler description
 fw/devices/    drivers for external chips on a Pmod: st7789 (SPI display),
@@ -40,8 +40,10 @@ the script `ASSERT`s the ones that matter):
 | `.text`, `.rodata` | flash window | same | execute/read **in place**, VMA = LMA |
 | `.data` | `0x20001000` (BRAM) | after `.rodata` | copied at reset |
 | `.bss` | BRAM above `.data` | none | zeroed at reset; a 1 KB IRQ stack follows it |
-| stack | top of BRAM `0x20010000` | none | grows down |
-| heap | `0x30000000`–`0x3000FFFF` | none | a separate 64 KB BRAM, only for `malloc` |
+| stack | top of BRAM `0x20008000` | none | grows down |
+| heap | `0x30000000`–`0x30007FFF` | none | a separate 32 KB BRAM, only for `malloc` |
+| `.shared` | `0x60000000` (mailbox RAM) | after `.data`'s image | `__SHARED` variables: copied **by core0 only** |
+| `.shared_bss` | BRAM above `.shared` | none | `__SHARED_BSS` variables: zeroed by core0 only; must stay below `0x60001000`, where the IPC layer's own region begins (`picorv_soc.ld` asserts it) |
 
 `KEEP()` is load-bearing on `.isr_vector`, `.itcm` and `.boot`: the build uses
 `--gc-sections`, and the CPU reaches the reset handler and the IRQ stub by
@@ -65,7 +67,9 @@ software:
 - Mark a handler **`__RAMFUNC`** to place it in `.itcm`, so it runs from BRAM
   instead of behind a flash cache miss.
 - Unmask a line with `IRQ_EnableIRQ(Timer_IRQn)`. The timer is a one-shot you
-  re-arm with `Timer_Config(cycles)`.
+  re-arm with `Timer_Config(cycles)`. IRQ 6 is the IPC FIFO and IRQ 7 the
+  IPC doorbell; the switch/button routes (IRQ 3/4) are per core and set in
+  `ipc_setup()`'s table (see [The two cores](#the-two-cores)).
 - Defaults when a program defines nothing: the ordinary lines (`Timer`,
   `Switch`, `Button`, `IRQ6..31`) go to `Default_Handler`, which only counts in
   `irq_unhandled_count`. The three fault lines (`Ebreak`, `BusError`,
@@ -76,6 +80,72 @@ software:
 - The IRQ numbers and what drives them are in
   [Architecture](architecture.md#interrupts); the external ones are levels you
   clear by writing the block's `PEND` register.
+
+## The two cores
+
+Since the dual-core work the SoC is two identical CPU tiles running one
+firmware image; `fw/sdk/hal/ipc.h` carries both API layers for them, and
+[Dual-core design](dual-core-design.md) is the full picture. What a program
+needs to know:
+
+**Every ordinary global exists once per core.** The same address means each
+core's own BRAM: a plain `static int x;` in shared code is two independent
+variables. Anything the cores are to share goes in the mailbox RAM explicitly:
+
+```c
+__SHARED     int mode = 3;   // .shared: initial value copied from flash by core0
+__SHARED_BSS int result;     // .shared_bss: zeroed by core0
+```
+
+One writer wherever possible: write the data, `ipc_barrier()`, then the flag
+(or FIFO word / doorbell bit) that publishes it. Two writers take a
+`mutex_t`; a one-way stream of blocks is the message pool; core1's console is
+the log ring. "Which tool for which case" is table 1 of
+[Dual-core design](dual-core-design.md#synchronisation). Object state lives in
+`__SHARED_BSS` variables the caller declares, so there is no allocation and no
+limit beyond the 4 KB mailbox half the linker section owns.
+
+**Starting core1 is core0's job, from `main()`:**
+
+```c
+static const io_owner_t owners[] = {
+    { DEV_SPI, CORE1 }, { DEV_JA_GPIO, CORE1 }, { DEV_LED, SHARED },
+};
+
+if (ipc_setup(owners, 3, core1_main) != IPC_OK) { ... }
+static void core1_main(void) { ... for (;;) ...; }
+```
+
+`ipc_setup()` writes the peripheral ownership table (anything it does not name
+stays core0's, as after reset — so single-core programs are unaffected),
+freezes it, and releases core1 on `core1_main()`, which runs with its own
+stack and its own fresh copy of every non-shared global and must not return.
+`core1_start(fn)` starts or restarts core1 without touching the (locked)
+table. The message pool and log ring get their one-time setup
+(`msg_pool_setup()`, `ring_init()`) before that same call.
+
+**The two API layers** (`fw/sdk/hal/ipc.h`, both header-only): the upper one —
+`mutex_t`, `semaphore_t`, `queue_t`, the message pool, the log ring — for
+ordinary code, with cycle timeouts and `IPC_*` status returns; the lower one —
+`lock_try`/`lock_release`, `fifo_send`/`fifo_recv`, `db_ring`/`db_pending`/
+`db_clear` — for code that wants the registers' raw timing. Numbers are
+reserved so the two cannot collide: hardware locks 0..3 and doorbell bit 0
+are the SDK's, the user's raw locks start at `lock_claim_unused()` (LOCK[4] up)
+and its doorbell bits at bit 1.
+
+**Interrupt handlers follow stricter rules.** Only calls that never sleep are
+legal in a handler: `sem_post`, `mutex_try_lock`, `queue_try_push`/`try_pop`,
+the `msg_*` calls, `ring_put`/`ipc_log`. The waiting calls (`mutex_lock`,
+`sem_wait`, `queue_push`/`queue_pop`) sleep with `__WFI()` and are not.
+Handlers on core1 use the reserved doorbell bit (bit 0) only to be woken by,
+never to wake with — `db_ring()` reaches the other core. And the timer: a
+waiting call arms the core's own one-shot timer as its timeout alarm, so a
+program does not arm or unmask `Timer_IRQn` across one (see
+[Dual-core design](dual-core-design.md#user-api) for the exact rule).
+
+**Core1 has no UART** — the UART (and after reset every other peripheral) is
+core0's. Core1 logs with `ipc_log()` into the mailbox RAM ring that core0
+drains to the UART with `ipc_log_drain()`.
 
 ## Writing a program
 
@@ -97,7 +167,8 @@ software:
 
 `main()` must not return. Code is fetched over SPI through an 8 KB cache, so the
 first execution of any code path is slow; put anything latency-sensitive in
-`__RAMFUNC`.
+`__RAMFUNC`. (For a two-core program, that includes the interrupt handlers that
+feed the other core — see [The two cores](#the-two-cores) above.)
 
 ## Toolchain
 

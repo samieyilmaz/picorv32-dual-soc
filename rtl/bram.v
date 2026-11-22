@@ -1,4 +1,6 @@
-/* 64 KB byte-write-enabled block RAM, holding .data/.bss and the stack.
+/* Byte-write-enabled block RAM of WORDS x 32 bits, holding .data/.bss and
+ * the stack -- or, as each tile's second instance, the heap. rtl/tile.v sets
+ * WORDS from its BRAM_BITS/HEAP_BITS parameters.
  *
  * .text/.rodata now execute in place out of flash_cache/flash and are never
  * copied here; this array only ever holds runtime-writable state. Left

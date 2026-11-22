@@ -46,6 +46,16 @@ static inline int deadline_expired(deadline_t d)
     return (__picorv32_rdcycle() - d.start) >= d.cycles;
 }
 
+/* Cycles still left before the deadline expires: 0 once it has. What a
+ * caller needs when the deadline is not just a check but a countdown to
+ * arm something with -- ipc.h's waiting calls arm the core's one-shot
+ * timer with it as their timeout alarm. */
+static inline uint32_t deadline_left(deadline_t d)
+{
+    uint32_t gone = __picorv32_rdcycle() - d.start;
+    return (gone >= d.cycles) ? 0u : d.cycles - gone;
+}
+
 static inline void delay_ms(uint32_t ms)
 {
     deadline_t d = deadline_start(ms);

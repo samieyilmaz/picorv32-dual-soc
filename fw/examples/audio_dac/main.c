@@ -2,7 +2,7 @@
  * card (FatFs over SPI1, Pmod JB bottom row -- fw/devices/sdspi/sdspi.h) to
  * an MCP4725 DAC (Pmod JB top row, JB7 SCL / JB8 SDA -- fw/devices/
  * mcp4725.h) at I2C fast mode (400 kHz). A couple of minutes of audio at
- * this format is well past either 64 KB BRAM region, so the file is read
+ * this format is well past either BRAM region (32 KB / 32 KB), so the file is read
  * and played K_CHUNK bytes at a time, never buffered whole.
  *
  * Sample format: little-endian uint16_t, one per sample, value 0..4095

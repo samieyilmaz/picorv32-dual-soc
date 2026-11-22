@@ -160,11 +160,14 @@ void IRQ31_IRQHandler(void)    WEAK_ALIAS(Default_Handler);
 
 /* ---- vector table ------------------------------------------------------------ */
 
-/* Non-const: it lives in BRAM and IRQ_SetVector() writes it. KEEP()ed by
- * the linker script, which also asserts it is exactly 32 words at the BRAM
- * base (0x20000000 -- everything below 0x08000000, address 0 included,
- * is the unmapped NULL guard band). */
-IRQHandler_t __VECTOR_TABLE[32] __attribute__((section(".isr_vector"), used)) = {
+/* Non-const: it lives in BRAM and IRQ_SetVector() writes it. Volatile for
+ * the same reason as the extern declaration in core_picorv32.h: it is read
+ * here on every interrupt and rewritten at run time, so the compiler may
+ * neither cache an entry across a rebind nor drop a rebind it thinks no one
+ * reads. KEEP()ed by the linker script, which also asserts it is exactly 32
+ * words at the BRAM base (0x20000000 -- everything below 0x08000000, address
+ * 0 included, is the unmapped NULL guard band). */
+volatile IRQHandler_t __VECTOR_TABLE[32] __attribute__((section(".isr_vector"), used)) = {
     Timer_IRQHandler,       /*  0  built-in timer               */
     Ebreak_IRQHandler,      /*  1  EBREAK / illegal instruction */
     BusError_IRQHandler,    /*  2  misaligned / bus error       */

@@ -18,6 +18,9 @@
  *      wstrb byte 0 clear leaves pins unchanged even though wdata's low
  *      byte carries new bits.
  *   5. sel=0 during a write attempt is a no-op: pins/rdata stay put.
+ *   6. OUT_SET / OUT_CLR / OUT_XOR (addr 1..3) change only the bits written
+ *      (and only in the byte lanes wstrb enables), clip to WIDTH, read back
+ *      as OUT, and OUT itself still replaces the whole value.
  */
 
 `timescale 1ns / 1ps
@@ -35,6 +38,7 @@ module tb_gpio_out;
     /* ---------------- DUT 2 (JA_GPIO stand-in) ---------------- */
 
     reg         sel2   = 1'b0;
+    reg  [1:0]  addr2  = 2'b0;
     reg  [3:0]  wstrb2 = 4'b0;
     reg  [31:0] wdata2 = 32'b0;
     wire [31:0] rdata2;
@@ -44,6 +48,7 @@ module tb_gpio_out;
         .clk    (clk),
         .resetn (resetn),
         .sel    (sel2),
+        .addr   (addr2),
         .wstrb  (wstrb2),
         .wdata  (wdata2),
         .rdata  (rdata2),
@@ -53,6 +58,7 @@ module tb_gpio_out;
     /* ---------------- DUT 5 (odd, non-byte-aligned width) ---------------- */
 
     reg         sel5   = 1'b0;
+    reg  [1:0]  addr5  = 2'b0;
     reg  [3:0]  wstrb5 = 4'b0;
     reg  [31:0] wdata5 = 32'b0;
     wire [31:0] rdata5;
@@ -62,6 +68,7 @@ module tb_gpio_out;
         .clk    (clk),
         .resetn (resetn),
         .sel    (sel5),
+        .addr   (addr5),
         .wstrb  (wstrb5),
         .wdata  (wdata5),
         .rdata  (rdata5),
@@ -196,6 +203,31 @@ module tb_gpio_out;
         check_eq32("test5: dut2 unchanged when sel=0", rdata2, 32'h0000_0003);
 
         $display("[%8t ns] test5 (sel=0 is a no-op) done", $time);
+
+        /* ---- 6. SET / CLR / XOR aliases ---- */
+        d5_write(32'h0000_0000, 4'hF);                       /* OUT = 0 */
+        addr5 = 2'd1; d5_write(32'h0000_0005, 4'hF);         /* SET bits 0, 2 */
+        check_eq5("test6: SET", pins5, 5'b00101);
+        addr5 = 2'd1; d5_write(32'h0000_0002, 4'hF);         /* SET bit 1: 0 and 2 kept */
+        check_eq5("test6: SET keeps the other bits", pins5, 5'b00111);
+        addr5 = 2'd2; d5_write(32'h0000_0001, 4'hF);         /* CLR bit 0 */
+        check_eq5("test6: CLR", pins5, 5'b00110);
+        addr5 = 2'd3; d5_write(32'h0000_0003, 4'hF);         /* XOR bits 0, 1 */
+        check_eq5("test6: XOR", pins5, 5'b00101);
+        addr5 = 2'd1; d5_write(32'hFFFF_FFFF, 4'hF);         /* SET everything: clips */
+        check_eq32("test6: SET clips and reads back as OUT", rdata5, 32'h0000_001F);
+        addr5 = 2'd2; d5_write(32'h0000_00FF, 4'b1110);      /* byte 0 lane off: no-op */
+        check_eq5("test6: CLR honours wstrb", pins5, 5'b11111);
+        addr5 = 2'd0; d5_write(32'h0000_0008, 4'hF);         /* OUT replaces */
+        check_eq5("test6: OUT still replaces", pins5, 5'b01000);
+        addr5 = 2'd1; d5_write(32'h0000_0001, 4'hF);
+        addr5 = 2'd0;
+        sel5 = 1'b0;
+        addr2 = 2'd3; d2_write(32'h0000_0001, 4'hF, 1'b1);   /* dut2 XOR, from 0b11 */
+        check_eq32("test6: dut2 XOR", rdata2, 32'h0000_0002);
+        addr2 = 2'd0;
+
+        $display("[%8t ns] test6 (SET/CLR/XOR aliases) done", $time);
 
         finish_up;
     end

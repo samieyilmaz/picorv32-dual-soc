@@ -14,12 +14,16 @@ read_verilog [list \
     $root/rtl/bram.v              \
     $root/rtl/bootrom.v           \
     $root/rtl/flash_cache.v       \
+    $root/rtl/arb_flash.v         \
+    $root/rtl/arb2.v              \
+    $root/rtl/ipc.v               \
     $root/rtl/gpio_in.v           \
     $root/rtl/busfault.v          \
     $root/rtl/seg7.v              \
     $root/rtl/spi_master.v        \
     $root/rtl/gpio_out.v          \
     $root/rtl/i2c_master.v        \
+    $root/rtl/tile.v              \
     $root/rtl/soc.v               \
     $root/board/basys3/top.v    ]
 

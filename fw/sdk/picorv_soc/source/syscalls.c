@@ -16,8 +16,8 @@
 #include "picorv_soc.h"
 #include "uart.h"
 
-/* _heap_start/_heap_end bound the HEAP BRAM region (rtl/soc.v HEAP_BASE/
- * HEAP_BITS; fw/sdk/picorv_soc/linker/picorv_soc.ld). Nothing else is ever
+/* _heap_start/_heap_end bound the HEAP BRAM region (rtl/tile.v HEAP_BASE,
+ * rtl/soc.v CORE0_HEAP_BITS; fw/sdk/picorv_soc/linker/picorv_soc.ld). Nothing else is ever
  * placed there, so a bump allocator with no free-list is enough -- free()
  * only has to satisfy newlib-nano's malloc, which never expects _sbrk() to
  * shrink the break. */

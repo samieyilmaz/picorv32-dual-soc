@@ -38,9 +38,11 @@ it (see [Build and program](build.md)); the default `make` does not.
 
 ## Order of steps
 
-1. **Check the host tools without a board.** `make simcache simgpio simbusfault
-   simseg7 simspi simgpioout simi2c simisp` should print `RESULT: PASS` for each
-   (`simisp` simulates the whole SoC running the real bootloader, about 8 s), and
+1. **Check the host tools without a board.** `make simcache simarb simgpio
+   simbusfault simseg7 simspi simgpioout simi2c simipc simisp simdual` should print `RESULT: PASS` for each
+   (`simisp` simulates the whole SoC running the real bootloader, about 8 s;
+   `simdual` runs both cores of the SoC on four real firmware images, a few
+   seconds more), and
    `python3 tools/isp.py --selftest` should print `PASS`. See
    [Verification status](verification.md).
 2. **Build.** `make` builds every firmware image under `build/fw/` and the

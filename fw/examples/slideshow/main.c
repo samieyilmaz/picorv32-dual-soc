@@ -6,7 +6,7 @@
  *
  * Each frame is exactly 240*240*2 = 115200 bytes (raw RGB565, row-major,
  * big-endian per pixel -- st7789_draw_image()'s expected format), but
- * neither BRAM region on this SoC (main or heap, 64 KB each) is big
+ * neither BRAM region on this SoC (main 32 KB, heap 32 KB) is big
  * enough to hold one whole frame. So unlike an image small enough to sit
  * in flash and be handed to st7789_draw_image() directly, each frame
  * here is streamed straight from the SD card to the display in

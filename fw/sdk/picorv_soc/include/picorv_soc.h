@@ -15,8 +15,14 @@
 #define BOOTROM_BASE  0x1FFF0000    /* boot ROM, PROGADDR_RESET -- the ISP bootloader  */
 #define BRAM_BASE     0x20000000    /* rtl/bram.v: .isr_vector/.itcm, .data/.bss/stack */
 #define HEAP_BASE     0x30000000    /* rtl/bram.v: dedicated second instance, heap only */
-#define HEAP_SIZE     0x10000       /* 64 KB, see picorv_soc.ld's HEAP region            */
+#define HEAP_SIZE     0x8000        /* 32 KB, see picorv_soc.ld's HEAP region            */
 #define PERIPH_BASE   0x40000000
+#define MBOX_BASE     0x60000000    /* mailbox RAM, shared by both cores: .shared/.shared_bss */
+#define MBOX_SIZE     0x2000        /* 8 KB, see picorv_soc.ld's SHARED region          */
+
+/* Where core 1 starts after reset: the stub in the last 256 bytes of the
+ * boot ROM (fw/boot/bootloader.ld pins it, rtl/soc.v PROGADDR_RESET_C1). */
+#define CORE1_STUB_ADDR (BOOTROM_BASE + 0x1F00)
 
 /* Peripherals, spaced 1 KB apart.
  *
@@ -35,6 +41,15 @@
 #define JA_GPIO_BASE  (PERIPH_BASE + 0x00021800)   /* display DC/RST GPIO, Pmod JA */
 #define I2C_BASE      (PERIPH_BASE + 0x00022000)   /* I2C master, Pmod JB top row (JB7/JB8) */
 #define SPIMEM_BASE   (PERIPH_BASE + 0x00023C00)   /* flash controller config */
+#define IPC_BASE      (PERIPH_BASE + 0x00030000)   /* inter-core block, 4 KB window (rtl/ipc.v) */
+
+/* The IPC registers the startup assembly itself touches (the boot ROM's
+ * core 1 stub, fw/boot/startup_boot.S), as plain offsets for the same reason
+ * as the bases above: GNU as has no C struct. IPC_TypeDef below has the whole
+ * map, with static asserts tying these to it. */
+#define IPC_CORE1_ENTRY_OFF  0x400
+#define IPC_CORE1_RUN_OFF    0x404
+#define IPC_C1_STATUS_OFF    0x408
 
 /* The bus-fault recorder (rtl/busfault.v): an ordinary peripheral on the
  * same flat bus as everything above, with the three registers of its own
@@ -44,6 +59,7 @@
 #ifndef __ASSEMBLER__
 
 #include <stdint.h>
+#include <stddef.h>
 
 #define SYS_CLK_HZ    50000000u
 
@@ -116,9 +132,18 @@ typedef struct {
  * rtl/gpio_out.v, which both instances below are built from. GPIO_BASE
  * (bits [15:0] -> LD0..LD15) is the original instance; JA_GPIO_BASE
  * (bits [1:0] only -- see DISP_GPIO_* below, reached as JA.gpio) reuses
- * the same struct shape for a display's DC/RST control pins. */
+ * the same struct shape for a display's DC/RST control pins.
+ *
+ * OUT_SET / OUT_CLR / OUT_XOR change only the bits you write, in one bus
+ * write (OUT |= v, OUT &= ~v, OUT ^= v, done in hardware), so a bit can be
+ * changed without the read-modify-write of `OUT |= v` -- the one that loses
+ * a bit if the other core changes a different one of the same block in
+ * between. Reading any of the four returns OUT. */
 typedef struct {
-    volatile uint32_t OUT;
+    volatile uint32_t OUT;      /* +0x0  RW  the pins; a write replaces them */
+    volatile uint32_t OUT_SET;  /* +0x4  WO  OUT |=  value */
+    volatile uint32_t OUT_CLR;  /* +0x8  WO  OUT &= ~value */
+    volatile uint32_t OUT_XOR;  /* +0xC  WO  OUT ^=  value */
 } GPIO_TypeDef;
 
 /* SEG7: the 4-digit multiplexed 7-segment display (rtl/seg7.v). A single
@@ -168,6 +193,59 @@ typedef struct {
                                            read: receive a byte (blocks) */
 } I2C_TypeDef;
 
+/* IPC: the inter-core block (rtl/ipc.v), reached by both cores through its
+ * own arbiter. The map is sparse and grouped by function, so the gaps are
+ * explicit padding; the static asserts below the struct pin every offset to
+ * the hardware's. ACCESS[] has the 10 entries the hardware implements.
+ * Reads of an offset that is no register, and a write by the wrong core to a
+ * core0-only register, are acknowledged like an unmapped access (read 0,
+ * write dropped) and recorded in the requesting core's BUSFAULT -- see
+ * rtl/ipc.v. ipc.h has the driver-level wrappers. */
+typedef struct {
+    volatile uint32_t CORE_ID;       /* +0x000 RO   0 or 1: the core reading it */
+    uint32_t          _r0[63];
+    volatile uint32_t LOCK[16];      /* +0x100 R/W  read: 1 = acquired by this read, 0 = held; write: release */
+    volatile uint32_t LOCK_STATUS;   /* +0x140 RO   bit n = lock n held */
+    volatile uint32_t LOCK_OWNER;    /* +0x144 RO   bit n = owner of lock n (0 while free) */
+    volatile uint32_t LOCK_ERR;      /* +0x148 RW1C bit n = lock n released by a core that did not hold it */
+    uint32_t          _r1[45];
+    volatile uint32_t FIFO_ST;       /* +0x200 RO/W1C IPC_FIFO_* bits */
+    volatile uint32_t FIFO_WR;       /* +0x204 WO   push to the OTHER core's RX FIFO */
+    volatile uint32_t FIFO_RD;       /* +0x208 RO   pop from MY RX FIFO */
+    volatile uint32_t FIFO_IE;       /* +0x20C RW   bit 0: IRQ 6 (RX FIFO not empty) enable */
+    uint32_t          _r2[60];
+    volatile uint32_t DB_SET;        /* +0x300 WO   OR the mask into the OTHER core's DB_PEND */
+    volatile uint32_t DB_PEND;       /* +0x304 RO/W1C my pending doorbell bits */
+    volatile uint32_t DB_IE;         /* +0x308 RW   doorbell IRQ mask: IRQ 7 = |(DB_PEND & DB_IE) */
+    uint32_t          _r3[61];
+    volatile uint32_t CORE1_ENTRY;   /* +0x400 RW   core 0 only: where core 1 jumps after its stub */
+    volatile uint32_t CORE1_RUN;     /* +0x404 RW   core 0 only: IPC_RUN_* bits */
+    volatile uint32_t C1_STATUS;     /* +0x408 RW   core 1 writes only: IPC_C1_STARTED; reads 0 while core 1 is held */
+    uint32_t          _r4[61];
+    volatile uint32_t IRQ_ROUTE;     /* +0x500 RW   core 0 only, frozen by ACCESS_LOCK: bits 1:0 switch (IRQ 3), 3:2 button (IRQ 4), each {core 1, core 0} */
+    uint32_t          _r5[63];
+    volatile uint32_t ACCESS[10];    /* +0x600 RW   core 0 only, frozen by ACCESS_LOCK: bits 1:0 {core 1, core 0} may use peripheral d (ipc.h DEV_*) */
+    uint32_t          _r6[22];
+    volatile uint32_t ACCESS_LOCK;   /* +0x680 RW   core 0 only, write 1: sticky until reset */
+} IPC_TypeDef;
+
+_Static_assert(offsetof(GPIO_TypeDef, OUT_SET) == 0x4, "GPIO OUT_SET offset");
+_Static_assert(offsetof(GPIO_TypeDef, OUT_CLR) == 0x8, "GPIO OUT_CLR offset");
+_Static_assert(offsetof(GPIO_TypeDef, OUT_XOR) == 0xC, "GPIO OUT_XOR offset");
+
+_Static_assert(offsetof(IPC_TypeDef, LOCK)        == 0x100, "IPC LOCK offset");
+_Static_assert(offsetof(IPC_TypeDef, LOCK_ERR)    == 0x148, "IPC LOCK_ERR offset");
+_Static_assert(offsetof(IPC_TypeDef, FIFO_ST)     == 0x200, "IPC FIFO_ST offset");
+_Static_assert(offsetof(IPC_TypeDef, FIFO_IE)     == 0x20C, "IPC FIFO_IE offset");
+_Static_assert(offsetof(IPC_TypeDef, DB_SET)      == 0x300, "IPC DB_SET offset");
+_Static_assert(offsetof(IPC_TypeDef, DB_IE)       == 0x308, "IPC DB_IE offset");
+_Static_assert(offsetof(IPC_TypeDef, CORE1_ENTRY) == IPC_CORE1_ENTRY_OFF, "IPC CORE1_ENTRY offset");
+_Static_assert(offsetof(IPC_TypeDef, CORE1_RUN)   == IPC_CORE1_RUN_OFF,   "IPC CORE1_RUN offset");
+_Static_assert(offsetof(IPC_TypeDef, C1_STATUS)   == IPC_C1_STATUS_OFF,   "IPC C1_STATUS offset");
+_Static_assert(offsetof(IPC_TypeDef, IRQ_ROUTE)   == 0x500, "IPC IRQ_ROUTE offset");
+_Static_assert(offsetof(IPC_TypeDef, ACCESS)      == 0x600, "IPC ACCESS offset");
+_Static_assert(offsetof(IPC_TypeDef, ACCESS_LOCK) == 0x680, "IPC ACCESS_LOCK offset");
+
 /* SWITCH (16 pins) and BUTTON (4 pins): two
  * instances of the same gpio_in block. DATA is the debounced level, CFG
  * holds 2 bits per pin (see GPIOIN_EDGE_* below), PEND is a sticky
@@ -200,6 +278,7 @@ typedef struct {
 #define SPI1          ((SPI_TypeDef *)SPI1_BASE)
 #define I2C           ((I2C_TypeDef *)I2C_BASE)
 #define BUSFAULT      ((BUSFAULT_TypeDef *)BUSFAULT_BASE)
+#define IPC           ((IPC_TypeDef *)IPC_BASE)
 
 /* Pmod JA is fully committed to one display: SPI (SPI_BASE, CPOL/CPHA/CS/
  * DATA) and the display's GPIO (JA_GPIO_BASE, DC/RST) are still two
@@ -287,6 +366,24 @@ typedef struct {
 #define GPIOIN_EDGE_RISING  1u
 #define GPIOIN_EDGE_FALLING 2u
 #define GPIOIN_EDGE_BOTH    3u
+
+/* IPC->FIFO_ST bits (all "mine": this core's RX FIFO, the other core's RX
+ * FIFO for TX_RDY). TX_OVF and RX_UDF are sticky, write 1 to clear. */
+#define IPC_FIFO_RX_VLD   (1u << 0)    /* my RX FIFO holds data */
+#define IPC_FIFO_TX_RDY   (1u << 1)    /* the other core's RX FIFO is not full */
+#define IPC_FIFO_TX_OVF   (1u << 2)    /* pushed while full (word dropped) */
+#define IPC_FIFO_RX_UDF   (1u << 3)    /* popped while empty (read 0) */
+#define IPC_FIFO_RX_LVL(st) (((st) >> 8) & 0x3Fu)   /* words in my RX FIFO, 0..32 */
+
+/* IPC->CORE1_RUN: bit 0 is written, bit 1 is read-only. A stop request
+ * (writing 0 while core 1 runs) takes effect only once core 1 has no
+ * peripheral access in flight; until then bit 1 reads 1 and bit 0 reads 0 --
+ * see rtl/ipc.v, "Stopping core 1", and ipc.h's core1_stop(). */
+#define IPC_RUN           (1u << 0)    /* 1 = core 1 released */
+#define IPC_RUN_STOPPING  (1u << 1)    /* a stop is pending: core 1 is finishing an access */
+
+/* IPC->C1_STATUS: written by core 1's boot-ROM stub. */
+#define IPC_C1_STARTED    (1u << 0)
 
 /* BUSFAULT->INFO bit layout: which kind of access faulted. */
 #define BUSFAULT_INFO_WRITE (1u << 0)  /* the access was a write (mem_wstrb != 0) */

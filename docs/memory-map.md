@@ -6,8 +6,8 @@
 | `0x08000000`–`0x081FFFFF` | 2 MB | Flash window, read-only, read through `flash_cache` → physical flash `0x200000`–`0x3FFFFF`; holds `.text`/`.rodata`, executed in place |
 | `0x08001000` | — | App entry: `.boot`, the `Reset_Handler` the bootloader jumps to (`APP_ENTRY_ADDR`) |
 | `0x1FFF0000`–`0x1FFF1FFF` | 8 KB | Boot ROM, read-only (writes dropped but acked): the ISP bootloader, entered at reset (`PROGADDR_RESET`) |
-| `0x20000000`–`0x2000FFFF` | 64 KB | BRAM (`rtl/bram.v`): the IRQ header (`.isr_vector` at the base, `.itcm` at `0x20000080` = `PROGADDR_IRQ`), then `.data`, `.bss`, stack (the bootloader borrows `0x2000F000`–`0x2000FFFF` before the app starts) |
-| `0x30000000`–`0x3000FFFF` | 64 KB | Heap BRAM: a second, independent `rtl/bram.v` instance, dedicated to the heap only — see [Heap BRAM](peripherals.md#heap-bram) below |
+| `0x20000000`–`0x20007FFF` | 32 KB | BRAM (`rtl/bram.v`): the IRQ header (`.isr_vector` at the base, `.itcm` at `0x20000080` = `PROGADDR_IRQ`), then `.data`, `.bss`, stack (the bootloader borrows `0x20007000`–`0x20007FFF` before the app starts) |
+| `0x30000000`–`0x30007FFF` | 32 KB | Heap BRAM: a second, independent `rtl/bram.v` instance, dedicated to the heap only — see [Heap BRAM](peripherals.md#heap-bram) below |
 | `0x40000000` | 4 B | UART clock divider |
 | `0x40000004` | 4 B | UART data |
 | `0x40000008` | — | **Unmapped** — reserved for a future UART `STATUS` register, deliberately not decoded (see [UART](peripherals.md#uart)) |
@@ -29,7 +29,20 @@
 | `0x40022008` | 4 B | `I2C` `DATA` — blocking byte write/read (`rtl/i2c_master.v`), Pmod JB top row (JB7/JB8) |
 | `0x4002200C` | — | **Unmapped** — reserved for a future `I2C` `STATUS`/IRQ register, deliberately not decoded (see [I2C master](peripherals.md#i2c-master-pmod-jb-top-row)) |
 | `0x40023C00` | 4 B | `spimemio` config (quad / DDR / dummy cycles) — ours *is* the flash controller's config register |
+| `0x40030000` | 4 KB | IPC block, the inter-core registers (see [Peripherals](peripherals.md#ipc-block) and [Dual-core design](dual-core-design.md)): `CORE_ID`, 16 locks, 2 FIFOs, doorbell, core1 run control, `IRQ_ROUTE`, `ACCESS` — open to both cores, always |
+| `0x60000000` | 4 KB | Mailbox RAM, **lower half**: `.shared`/`.shared_bss` (the shared variables both cores see; `fw/sdk/picorv_soc/linker/picorv_soc.ld` places and guards them) |
+| `0x60001000` | 4 KB | Mailbox RAM, **upper half**: the IPC layer's own fixed region (`fw/sdk/hal/ipc.h`) — the message pool's 47 blocks and the log ring; a program that uses neither leaves it alone |
 | `0xE000ED00` | 16 B | `BUSFAULT` register block (`ADDR`/`INFO`/`PEND`), IRQ 5 — see [Bus fault recorder](peripherals.md#bus-fault-recorder) |
+
+Two notes on the shared region. **The peripherals and the mailbox RAM are open
+to both cores**, but each peripheral's `ACCESS[d]` register decides which
+cores may use it — after reset that is core0 only, and `ipc_setup()` hands
+some to core1 (or to both) and locks the assignment; a core the mask does not
+allow gets an unmapped-style acknowledgement (reads 0, writes dropped,
+recorded in its own BUSFAULT), and the IPC block and the mailbox RAM are
+always open to both. **The two mailbox halves are one block RAM** (8 KB,
+`MBOX_BASE` in `rtl/soc.v`), a block RAM that a reset does not clear, so
+core0's `Reset_Handler` sets up both sections every run.
 
 Peripherals are spaced 1 KB apart, but spacing is not decoding: each is decoded
 exact-size (a 4 B or 16 B window), so the gaps between slots — and every

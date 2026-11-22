@@ -1,5 +1,18 @@
-/* PicoRV32 SoC: CPU + address decode + 64KB BRAM + QSPI flash reader (cached,
- * execute-in-place) + GPIO + UART.
+/* PicoRV32 SoC: CPU tiles + address decode + BRAM + QSPI flash reader
+ * (cached, execute-in-place) + GPIO + UART.
+ *
+ * This file is the uncore: the boot ROM, every peripheral, the IPC block
+ * (rtl/ipc.v), the QSPI flash controller (spimemio, SPICFG), the miss
+ * arbiter in front of it and the decode/arbitration/read mux for those
+ * shared slaves. A CPU and everything private to it -- main BRAM, heap BRAM,
+ * the flash cache, BUSFAULT -- is one CPU tile (rtl/tile.v), instantiated
+ * below twice: tile0 runs everything after reset, tile1 is held in reset
+ * until core 0 sets the IPC block's CORE1_RUN (see "CPU tiles"). A tile
+ * decodes its own regions and forwards every other address here on a
+ * picorv32-style valid/ready bus (tN_ext_*); every shared slave has its own
+ * 2:1 arbiter (rtl/arb2.v) between the two tiles' ports (see "shared-slave
+ * arbiters"). A tile's cache misses come here on a second port (fcN_sp_*),
+ * through rtl/arb_flash.v to spimemio.
  *
  * Memory map (CPU addresses):
  *
@@ -10,20 +23,27 @@
  *   0x08000000-0x081FFFFF  flash window, RO  -> physical flash 0x200000-0x3FFFFF;
  *                                            .text/.rodata execute in place
  *   0x08001000             app entry         .boot -- where the bootloader jumps
- *   0x1FFF0000-0x1FFF1FFF  8 KB boot ROM, RO writes dropped but acked; PROGADDR_RESET
- *                                            = 0x1FFF0000, runs first on every reset;
- *                                            the UART ISP bootloader (rtl/bootrom.v)
+ *   0x1FFF0000-0x1FFF1FFF  8 KB boot ROM, RO writes dropped but acked; dual-port, one
+ *                                            port per tile, no arbiter (rtl/bootrom.v).
+ *                                            Core 0's PROGADDR_RESET = 0x1FFF0000, runs
+ *                                            first on every reset: the UART ISP
+ *                                            bootloader. Core 1's PROGADDR_RESET =
+ *                                            0x1FFF1F00, the last 256 bytes: its
+ *                                            start-up stub (fw/boot/startup_boot.S)
  *   0x20000000-0x20000FFF  4 KB BRAM header  .isr_vector (32 words) + .itcm dispatcher,
  *                                            copied from flash at boot;
  *                                            PROGADDR_IRQ = 0x20000080
- *   0x20001000-0x2000FFFF  60 KB BRAM        .data/.bss/stack
- *   0x30000000-0x3000FFFF  64 KB HEAP BRAM   dedicated second rtl/bram.v instance, heap only
+ *   0x20001000-0x20007FFF  28 KB BRAM        .data/.bss/stack (32 KB BRAM per tile,
+ *                                            CORE0_BRAM_BITS below)
+ *   0x30000000-0x30007FFF  32 KB HEAP BRAM   dedicated second rtl/bram.v instance, heap only
+ *                                            (per tile, CORE0_HEAP_BITS below)
  *                                            -- never holds code/.data/.bss/stack, so a
  *                                            runaway heap cannot corrupt them
  *   0x40000000             UART clock divider
  *   0x40000004             UART data
  *   0x40000008             reserved (STATUS) -- deliberately NOT decoded, see below
- *   0x40020000             LED register      bits [15:0] -> LD0..LD15
+ *   0x40020000             LED register      bits [15:0] -> LD0..LD15; +0x4/+0x8/+0xC
+ *                                            OUT_SET/OUT_CLR/OUT_XOR (rtl/gpio_out.v)
  *   0x40020400             SWITCH gpio_in    16 slide switches, IRQ 3 (rtl/gpio_in.v)
  *   0x40020800             BUTTON gpio_in    btnU/L/R/D, IRQ 4 (rtl/gpio_in.v)
  *   0x40020C00             SEG7 display      4-digit 7-segment, hex + DP, hardware
@@ -31,17 +51,26 @@
  *   0x40021000             SPI master        DIV/CTRL/DATA, Pmod JA (rtl/spi_master.v)
  *   0x40021400             SPI1 master       DIV/CTRL/DATA, Pmod JB, second instance
  *                                            of the same rtl/spi_master.v block
- *   0x40021800             JA_GPIO           display DC/RST GPIO, Pmod JA (rtl/gpio_out.v)
+ *   0x40021800             JA_GPIO           display DC/RST GPIO, Pmod JA (rtl/gpio_out.v),
+ *                                            same OUT/SET/CLR/XOR registers as the LEDs
  *   0x40022000             I2C master        DIV/CTRL/DATA, Pmod JB top row (JB7/JB8),
  *                                            rtl/i2c_master.v
  *   0x40023C00             spimemio config   quad/DDR/dummy-cycle enable -- ours IS the
  *                                            flash controller's config register
+ *   0x40030000-0x40030FFF  IPC block         CORE_ID, hardware locks, FIFOs, doorbell,
+ *                                            core 1 run control, IRQ 6/7 (rtl/ipc.v);
+ *                                            undecoded offsets fault inside the block
+ *   0x60000000-0x60001FFF  8 KB mailbox RAM  shared by both cores (rtl/bram.v behind its
+ *                                            own rtl/arb2.v): the firmware's .shared and
+ *                                            .shared_bss sections
  *   0xE000ED00             BUSFAULT          first unmapped bus access, IRQ 5
  *                                            (rtl/busfault.v)
  *
  * The address decode below (in_region() plus the BASE/BITS localparams under
- * "address decode") is the authoritative, synthesised version of this table
- * -- if the two ever disagree, the localparams win. The firmware side of that
+ * "address decode"), together with the tile's own table in rtl/tile.v for
+ * the flash window, both BRAMs and BUSFAULT, is the authoritative,
+ * synthesised version of this table -- if the two ever disagree, the
+ * localparams win. The firmware side of that
  * agreement (fw/sdk/picorv_soc/include/picorv_soc.h) is a hand-copy of these
  * values and must be kept in sync by hand; there is no mechanical check for
  * it any more.
@@ -189,11 +218,14 @@ module soc #(
      * unmapped_sel/BUSFAULT rather than reading zero. That is deliberate --
      * do not widen a peripheral's BITS to "round it up" to its slot. */
 
-    /* Memory regions. BRAM is rtl/bram.v, the boot ROM is rtl/bootrom.v. */
-    localparam [31:0] FLASH_BASE    = 32'h0800_0000;  localparam integer FLASH_BITS    = 21;  /*  2 MB  */
+    /* Memory regions. The boot ROM is rtl/bootrom.v. The flash window, both
+     * BRAMs and BUSFAULT are decoded inside the tile (rtl/tile.v) and never
+     * reach this table; FLASH_BITS is repeated here only for the
+     * FLASH_PHYS_BASE guard and the width of the caches' miss ports and the
+     * miss arbiter, and must match the tile's. */
+    localparam integer FLASH_BITS = 21;                                                     /*  2 MB  */
     localparam [31:0] BOOTROM_BASE  = 32'h1FFF_0000;  localparam integer BOOTROM_BITS  = 13;  /*  8 KB  */
-    localparam [31:0] BRAM_BASE     = 32'h2000_0000;  localparam integer BRAM_BITS     = 16;  /* 64 KB  */
-    localparam [31:0] HEAP_BASE     = 32'h3000_0000;  localparam integer HEAP_BITS     = 16;  /* 64 KB  */
+    localparam [31:0] MBOX_BASE     = 32'h6000_0000;  localparam integer MBOX_BITS     = 13;  /*  8 KB  */
 
     /* Peripherals. UART is at the peripheral base; the LED and the two
      * gpio_in blocks follow 1 KB apart from 0x4002_0000; SPICFG tops the
@@ -203,7 +235,7 @@ module soc #(
      * to unmapped_sel/BUSFAULT (IRQ 5) instead of silently reading zero --
      * do not "fix" that by adding a third sel. */
     localparam [31:0] UART_BASE     = 32'h4000_0000;  localparam integer UART_BITS     =  2;  /*  4 B   */
-    localparam [31:0] LED_BASE      = 32'h4002_0000;  localparam integer LED_BITS      =  2;  /*  4 B   */
+    localparam [31:0] LED_BASE      = 32'h4002_0000;  localparam integer LED_BITS      = 4;  /* 16 B   */
     localparam [31:0] SW_BASE       = 32'h4002_0400;  localparam integer SW_BITS       = 4;  /* 16 B   */
     localparam [31:0] BTN_BASE      = 32'h4002_0800;  localparam integer BTN_BITS      = 4;  /* 16 B   */
     localparam [31:0] SEG7_BASE     = 32'h4002_0C00;  localparam integer SEG7_BITS     = 2;  /*  4 B   */
@@ -229,7 +261,7 @@ module soc #(
      * Pmod JA, unrelated to the SPI protocol itself -- see the file header
      * comment on rtl/gpio_out.v for why these are not part of SPI's CTRL
      * register. */
-    localparam [31:0] JA_GPIO_BASE  = 32'h4002_1800;  localparam integer JA_GPIO_BITS  = 2;  /*  4 B   */
+    localparam [31:0] JA_GPIO_BASE  = 32'h4002_1800;  localparam integer JA_GPIO_BITS  = 4;  /* 16 B   */
 
     /* I2C master (rtl/i2c_master.v), Pmod JB top row (JB7/JB8). Same
      * three-individually-decoded-register shape as SPI/SPI1 above, and
@@ -242,216 +274,609 @@ module soc #(
 
     localparam [31:0] SPICFG_BASE   = 32'h4002_3C00;  localparam integer SPICFG_BITS   = 2;  /*  4 B   */
 
-    localparam [31:0] BUSFAULT_BASE = 32'hE000_ED00;  localparam integer BUSFAULT_BITS =  4;  /* 16 B   */
+    /* IPC block (rtl/ipc.v), one 4 KB window above the peripheral group.
+     * Unlike the peripherals above, its window is decoded whole here and
+     * the block itself refuses the offsets that are no register (its `err`,
+     * which comes back as ext_unmapped -- see rtl/ipc.v): its register map
+     * is sparse and grouped by function, and repeating it in this table
+     * would be a second copy to keep in sync. The outcome for software is
+     * the same as for an undecoded peripheral offset: a BUSFAULT record. */
+    localparam [31:0] IPC_BASE      = 32'h4003_0000;  localparam integer IPC_BITS      = 12;  /*  4 KB  */
 
-    /* ---------------- CPU ---------------- */
+    /* Every peripheral sits in a 1 KB slot (bases 1 KB apart, above), so
+     * once a slave's arbiter has picked a master, the slave needs only the
+     * offset inside its slot: the slot itself was matched per tile before
+     * arbitration (see "shared-slave arbiters"). */
+    localparam integer PSLOT_BITS = 10;
 
-    /* The three addresses the core boots/vectors/stacks from, named once so
-     * the picorv32 instantiation below and the elaboration guards further
-     * down cannot drift apart: both read these, so an edit to one is either
-     * mirrored or caught. */
-    localparam [31:0] PROGADDR_RESET_L = 32'h1FFF_0000;
-    localparam [31:0] PROGADDR_IRQ_L   = 32'h2000_0080;
-    localparam [31:0] STACKADDR_L      = 32'h2001_0000;
+    /* ---------------- CPU tiles ---------------- */
 
-    wire        mem_valid;
-    wire        mem_instr;
-    reg         mem_ready;
-    wire [31:0] mem_addr;
-    wire [31:0] mem_wdata;
-    wire [ 3:0] mem_wstrb;
-    reg  [31:0] mem_rdata;
+    /* Both cores boot from the boot ROM, an uncore slave, so their reset
+     * addresses are named here next to BOOTROM_BASE and guarded against it
+     * below; PROGADDR_IRQ and STACKADDR point into the tile's own BRAM and
+     * are named and guarded in rtl/tile.v. Core 0 resets into the
+     * bootloader, core 1 into its stub in the last 256 bytes of the ROM;
+     * fw/boot/bootloader.ld pins both and asserts them. */
+    localparam [31:0] PROGADDR_RESET_L  = 32'h1FFF_0000;
+    localparam [31:0] PROGADDR_RESET_C1 = 32'h1FFF_1F00;
 
-    /* Bits [2:0] are core-internal (timer / fault / bus error) and are never
-     * driven here. Bit 3 is SWITCH's irq (|PEND), bit 4 is BUTTON's, bit 5 is
-     * BUSFAULT's (rtl/busfault.v: |PEND there too); all three are levels
-     * that a PEND write clears, never one-cycle pulses -- see the note on
-     * lost events in the dispatcher. Bits [31:6] are still tied off, the
-     * hook for future peripheral sources. */
-    wire        sw_irq, btn_irq, busfault_irq;
-    wire [31:0] cpu_irq = {26'b0, busfault_irq, btn_irq, sw_irq, 3'b0};
+    /* Each tile's private memory sizes, log2(bytes), and the BRAM budget
+     * they come from. The xc7a35t has 50 RAMB36, each 4 KB of 32-bit data;
+     * every memory below is a power of two (exact-size decode), so it costs
+     * size/4 KB blocks:
+     *
+     *   tile0: BRAM 32 KB (8) + heap 32 KB (8) + flash cache 8 KB (2)  = 18
+     *   tile1: BRAM 32 KB (8) + heap 32 KB (8) + flash cache 8 KB (2)  = 18
+     *   boot ROM 8 KB                                                  =  2
+     *   mailbox RAM 8 KB (one rtl/bram.v behind its own arbiter)       =  2
+     *                                                                   ----
+     *                                                                    40 of 50
+     *
+     * What the firmware actually needs (measured on every example's ELF):
+     * at most ~11 KB of the BRAM (4 KB IRQ header + .data/.bss + the 1 KB
+     * IRQ stack, slideshow being the largest, + well under 1 KB of main
+     * stack), and at most ~1.2 KB of heap (the heap example: newlib-nano's
+     * 1 KB stdout buffer plus its list nodes; no other example calls
+     * malloc). The single core had 64 KB + 64 KB (36 blocks); two such tiles
+     * would be 68 + 4 = 72 blocks, so something had to shrink. Step 1 of the
+     * dual-core work cut the heap to 16 KB (the memory nothing used) and kept
+     * the BRAM at 64 KB, 48 of 50 blocks. Now both are 32 KB: each is still
+     * about three times the largest measured need (BRAM) or more than twenty
+     * times it (heap), a runaway allocator still hits its own region's fault
+     * and never .data/.bss/stack, and the eight blocks freed are headroom
+     * (10 spare). STACKADDR moved to 0x20008000 and the bootloader's
+     * borrowed top 4 KB (fw/boot/bootloader.ld) to 0x20007000 with it.
+     *
+     * Both tiles get the same sizes on purpose, although the parameters
+     * allow core0 to be larger: both cores run one firmware image linked
+     * with one linker script (fw/sdk/picorv_soc/linker/picorv_soc.ld), so
+     * every .data/.bss/stack address that fits core0's BRAM must fit core1's
+     * too, and the stack top the script derives must be the top of both.
+     * Asymmetric sizes would need a second set of linker guards for core1
+     * and a second stack top in its start-up; equal sizes need neither. The
+     * two spare blocks are the margin.
+     *
+     * picorv_soc.ld's BRAM/HEAP regions and its ASSERTs must match core0's
+     * values here, and picorv_soc.h's HEAP_SIZE too -- kept in sync by hand.
+     * STACKADDR is derived from BRAM_BITS so it cannot drift from it; the
+     * tile guards it anyway. */
+    localparam integer CORE0_BRAM_BITS = 15;  /* 32 KB */
+    localparam integer CORE0_HEAP_BITS = 15;  /* 32 KB */
+    localparam integer CORE1_BRAM_BITS = 15;  /* 32 KB */
+    localparam integer CORE1_HEAP_BITS = 15;  /* 32 KB */
 
-    picorv32 #(
-        .PROGADDR_RESET   (PROGADDR_RESET_L),  /* boot ROM; the bootloader jumps to the app's .boot at 0x0800_1000 */
-        .PROGADDR_IRQ     (PROGADDR_IRQ_L),    /* .itcm in BRAM; must match fw/sdk/picorv_soc/linker/picorv_soc.ld */
-        .STACKADDR        (STACKADDR_L),       /* top of BRAM; Reset_Handler sets sp too */
-        .BARREL_SHIFTER   (1),
-        .COMPRESSED_ISA   (0),
-        /* Partial-product multiplier; Vivado will likely map this to DSP48
-         * slices -- first DSP usage in this design, previously always 0.
-         * ENABLE_MUL is left off: picorv32.v's mul generate block checks
-         * ENABLE_FAST_MUL first (picorv32.v:272-306), so ENABLE_MUL would
-         * never be evaluated here anyway. */
-        .ENABLE_FAST_MUL  (1),
-        .ENABLE_DIV       (1),  /* serial divider, no DSP cost */
-        .ENABLE_IRQ       (1),  /* vectored IRQ support */
-        .ENABLE_IRQ_QREGS (1),  /* q0/q1 instead of clobbering gp/tp */
-        .ENABLE_IRQ_TIMER (1),  /* free cycle-countdown timer on IRQ 0 */
-        .ENABLE_COUNTERS  (1),
-        .ENABLE_COUNTERS64(0),
-        .CATCH_MISALIGN   (1),  /* with ENABLE_IRQ: misalign faults as IRQ 2 */
-        .CATCH_ILLINSN    (1),  /* with ENABLE_IRQ: illegal insn faults as IRQ 1 */
-        /* Bits 0-2 (timer/ebreak/buserror) are one-cycle events and must stay
-         * latched (the default). Bits 3-31 are external IRQ lines and are
-         * level-sensitive (SWITCH/BUTTON's irq = |PEND): with the default
-         * all-ones latching, the core ORs the still-high line back into
-         * irq_pending on the very cycle it enters the handler (picorv32.v
-         * :1512-1516,:1915-1920), before the handler has cleared PEND, so
-         * after retirq it dispatches once more for a source the handler
-         * already serviced -- one spurious interrupt per event. Unlatching
-         * bits 3-31 makes irq_pending track the live level instead, so it
-         * drops out on its own once PEND is cleared. */
-        .LATCHED_IRQ      (32'h0000_0007)
-    ) cpu (
-        .clk       (clk),
-        .resetn    (resetn),
-        .trap      (trap),
-        .mem_valid (mem_valid),
-        .mem_instr (mem_instr),
-        .mem_ready (mem_ready),
-        .mem_addr  (mem_addr),
-        .mem_wdata (mem_wdata),
-        .mem_wstrb (mem_wstrb),
-        .mem_rdata (mem_rdata),
-        .irq       (cpu_irq)
+    localparam [31:0] TILE_BRAM_BASE   = 32'h2000_0000;  /* rtl/tile.v BRAM_BASE */
+    localparam [31:0] CORE0_STACKADDR  = TILE_BRAM_BASE + (32'h1 << CORE0_BRAM_BITS);
+    localparam [31:0] CORE1_STACKADDR  = TILE_BRAM_BASE + (32'h1 << CORE1_BRAM_BITS);
+
+    /* The uncore side of each tile's ext_* port. tN_ext_valid is already
+     * qualified by the tile: it is high only for an address the tile does
+     * not own, so every hit below is a plain region match on it. */
+    wire        t0_ext_valid,    t1_ext_valid;
+    wire        t0_ext_ready,    t1_ext_ready;
+    wire [31:0] t0_ext_addr,     t1_ext_addr;
+    wire [31:0] t0_ext_wdata,    t1_ext_wdata;
+    wire [ 3:0] t0_ext_wstrb,    t1_ext_wstrb;
+    reg  [31:0] t0_ext_rdata,    t1_ext_rdata;
+    wire        t0_ext_unmapped, t1_ext_unmapped;
+
+    /* Each cache's miss port, toward the miss arbiter and spimemio below. */
+    wire                  fc0_sp_valid,  fc1_sp_valid;
+    wire                  fc0_sp_ready,  fc1_sp_ready;
+    wire [FLASH_BITS-1:0] fc0_sp_addr,   fc1_sp_addr;
+    wire [31:0]           fc_sp_rdata;   /* broadcast to both caches */
+
+    /* IRQ lines into the tiles. Bit 5 (BUSFAULT) is each tile's own and
+     * bits [2:0] are core-internal, so those stay zero here. Bits 6 and 7
+     * are the IPC block's, one pair per core: IRQ 6 = my RX FIFO not empty
+     * (gated by my FIFO_IE), IRQ 7 = |(my DB_PEND & DB_IE). Both are levels
+     * that fall once software drains the FIFO or clears DB_PEND, like
+     * SWITCH/BUTTON's |PEND, so they sit with them among the unlatched bits
+     * of the tile's LATCHED_IRQ (rtl/tile.v). Bit 3 is SWITCH's irq, bit 4
+     * BUTTON's, and each goes to the tile(s) IRQ_ROUTE selects -- two bits
+     * per source, {core 1, core 0}, so a source can go to either core, both
+     * or neither. The routing is a plain AND per tile: the source is still
+     * one level (|PEND), and with both cores selected each sees the same
+     * level, so who clears PEND is software's business (an interrupt is
+     * shared only by agreement; docs/dual-core-design.md, "Interrupts (per
+     * core)"). The reset default routes both to core 0, as before there
+     * were two cores. A route that changes while the source is pending just
+     * changes who sees the level: software that cares sets it once, before
+     * the lock (ipc_setup). Bits [31:8] are tied off, the hook for future
+     * sources. */
+    wire        sw_irq, btn_irq;
+    wire [ 1:0] ipc_irq_fifo, ipc_irq_db;   /* bit N = core N */
+
+    /* The IPC block's ownership registers (ACCESS is used in "Peripheral
+     * ownership" below; IRQ_ROUTE here). Declared ahead of their users,
+     * driven by ipc_i at the end of the file. */
+    wire [ 3:0] ipc_irq_route;              /* {button core1, core0, switch core1, core0}, see ipc.v */
+    wire [19:0] ipc_access;                 /* ACCESS[d] at [2d+1:2d] = {core 1, core 0} */
+    wire        ipc_access_lock;
+
+    wire [31:0] tile0_irq = {24'b0, ipc_irq_db[0], ipc_irq_fifo[0], 1'b0,
+                             btn_irq && ipc_irq_route[2], sw_irq && ipc_irq_route[0], 3'b0};
+    wire [31:0] tile1_irq = {24'b0, ipc_irq_db[1], ipc_irq_fifo[1], 1'b0,
+                             btn_irq && ipc_irq_route[3], sw_irq && ipc_irq_route[1], 3'b0};
+
+    tile #(
+        .PROGADDR_RESET (PROGADDR_RESET_L),
+        .STACKADDR      (CORE0_STACKADDR),
+        .BRAM_BITS      (CORE0_BRAM_BITS),
+        .HEAP_BITS      (CORE0_HEAP_BITS)
+    ) tile0 (
+        .clk          (clk),
+        .resetn       (resetn),
+        .trap         (trap),
+        .ext_irq      (tile0_irq),
+
+        .ext_valid    (t0_ext_valid),
+        .ext_ready    (t0_ext_ready),
+        .ext_addr     (t0_ext_addr),
+        .ext_wdata    (t0_ext_wdata),
+        .ext_wstrb    (t0_ext_wstrb),
+        .ext_rdata    (t0_ext_rdata),
+        .ext_unmapped (t0_ext_unmapped),
+
+        .sp_valid     (fc0_sp_valid),
+        .sp_ready     (fc0_sp_ready),
+        .sp_addr      (fc0_sp_addr),
+        .sp_rdata     (fc_sp_rdata)
     );
 
-    wire is_write = |mem_wstrb;
+    /* Core 1's run control. Core 1 is held in reset until core 0 sets the
+     * IPC block's CORE1_RUN (rtl/ipc.v), which only core 0 may write; so
+     * core1_resetn is resetn && CORE1_RUN -- ANDed with resetn rather than
+     * used on its own, so that core 1 also stays in reset through every
+     * system reset (CORE1_RUN resets to 0) until core 0 starts it again.
+     * Released, core 1 starts at its own reset vector, the stub at the top of
+     * the boot ROM, which reports `started` and jumps to CORE1_ENTRY.
+     *
+     * Putting core 1 back into reset while it is stalled in a peripheral
+     * access -- a UART/SPI/I2C data write waiting for its byte -- would
+     * abandon an access the peripheral has already latched: it would finish
+     * the byte on its own, and a core 0 access to the same peripheral arriving
+     * before then could be acknowledged when the orphaned transfer completes,
+     * without its own byte having been sent (spi_master.v and i2c_master.v
+     * start a transfer only from idle, and report done for whichever write is
+     * waiting). So the stop is a handshake, not an instant: the IPC block
+     * (rtl/ipc.v, "Stopping core 1") asserts the reset only once
+     * c1_idle says no shared arbiter is serving core 1 an unfinished
+     * transaction, and while a stop is pending (core1_stopping) core 1 may
+     * finish the transaction it has in flight but starts no new one. The
+     * wait is bounded by that one transaction. Core 1's requests to the
+     * shared slaves are also masked outright while it is in reset, since
+     * picorv32's mem_valid is a register that can still be high in the first
+     * cycle of its reset; such a request could otherwise start a transaction
+     * that nothing will wait for. */
+    wire core1_run;
+    wire core1_stopping;
+    wire core1_resetn = resetn && core1_run;
+
+    /* tile1_trap is left unused: the board's trap output stays core0's.
+     *
+     * tile1 used to carry keep_hierarchy: while its reset was a constant 0
+     * it was dead logic that a flattening synthesis deleted. With CORE1_RUN
+     * a register core 0 can write, the tile is live logic and synthesis
+     * keeps it on its own (build/oss/synth.log still counts both tiles'
+     * RAMB36s). */
+    wire tile1_trap;
+
+    tile #(
+        .PROGADDR_RESET (PROGADDR_RESET_C1),
+        .STACKADDR      (CORE1_STACKADDR),
+        .BRAM_BITS      (CORE1_BRAM_BITS),
+        .HEAP_BITS      (CORE1_HEAP_BITS)
+    ) tile1 (
+        .clk          (clk),
+        .resetn       (core1_resetn),
+        .trap         (tile1_trap),
+        .ext_irq      (tile1_irq),
+
+        .ext_valid    (t1_ext_valid),
+        .ext_ready    (t1_ext_ready),
+        .ext_addr     (t1_ext_addr),
+        .ext_wdata    (t1_ext_wdata),
+        .ext_wstrb    (t1_ext_wstrb),
+        .ext_rdata    (t1_ext_rdata),
+        .ext_unmapped (t1_ext_unmapped),
+
+        .sp_valid     (fc1_sp_valid),
+        .sp_ready     (fc1_sp_ready),
+        .sp_addr      (fc1_sp_addr),
+        .sp_rdata     (fc_sp_rdata)
+    );
 
     /* ---------------- address decode ---------------- */
 
-    wire bram_sel     = mem_valid && in_region(mem_addr, BRAM_BASE,     BRAM_BITS);
-    wire heap_sel     = mem_valid && in_region(mem_addr, HEAP_BASE,     HEAP_BITS);
-    wire bootrom_sel  = mem_valid && in_region(mem_addr, BOOTROM_BASE,  BOOTROM_BITS);
-    wire flash_sel    = mem_valid && in_region(mem_addr, FLASH_BASE,    FLASH_BITS);
-    wire spicfg_sel   = mem_valid && in_region(mem_addr, SPICFG_BASE,   SPICFG_BITS);
-    /* UART_BASE + 0x8 (STATUS) is intentionally not given a sel here -- see
-     * the comment on UART_BASE above. It falls through to unmapped_sel. */
-    wire uart_div_sel = mem_valid && in_region(mem_addr, UART_BASE + 32'h0, UART_BITS);
-    wire uart_dat_sel = mem_valid && in_region(mem_addr, UART_BASE + 32'h4, UART_BITS);
-    wire led_sel      = mem_valid && in_region(mem_addr, LED_BASE,      LED_BITS);
-    wire sw_sel       = mem_valid && in_region(mem_addr, SW_BASE,       SW_BITS);
-    wire btn_sel      = mem_valid && in_region(mem_addr, BTN_BASE,      BTN_BITS);
-    wire seg7_sel     = mem_valid && in_region(mem_addr, SEG7_BASE,     SEG7_BITS);
-    /* SPI_BASE + 0xC (a future STATUS/IRQ register) is intentionally not
-     * given a sel here -- see the comment on SPI_BASE above. */
-    wire spi_div_sel  = mem_valid && in_region(mem_addr, SPI_DIV_BASE,  SPI_DIV_BITS);
-    wire spi_ctrl_sel = mem_valid && in_region(mem_addr, SPI_CTRL_BASE, SPI_CTRL_BITS);
-    wire spi_data_sel = mem_valid && in_region(mem_addr, SPI_DATA_BASE, SPI_DATA_BITS);
-    /* SPI1_BASE + 0xC is likewise left undecoded -- see SPI1_BASE above. */
-    wire spi1_div_sel  = mem_valid && in_region(mem_addr, SPI1_DIV_BASE,  SPI1_DIV_BITS);
-    wire spi1_ctrl_sel = mem_valid && in_region(mem_addr, SPI1_CTRL_BASE, SPI1_CTRL_BITS);
-    wire spi1_data_sel = mem_valid && in_region(mem_addr, SPI1_DATA_BASE, SPI1_DATA_BITS);
-    wire ja_gpio_sel   = mem_valid && in_region(mem_addr, JA_GPIO_BASE,   JA_GPIO_BITS);
-    /* I2C_BASE + 0xC is likewise left undecoded -- see I2C_BASE above. */
-    wire i2c_div_sel   = mem_valid && in_region(mem_addr, I2C_DIV_BASE,   I2C_DIV_BITS);
-    wire i2c_ctrl_sel  = mem_valid && in_region(mem_addr, I2C_CTRL_BASE,  I2C_CTRL_BITS);
-    wire i2c_data_sel  = mem_valid && in_region(mem_addr, I2C_DATA_BASE,  I2C_DATA_BITS);
-    wire busfault_sel = mem_valid && in_region(mem_addr, BUSFAULT_BASE, BUSFAULT_BITS);
+    /* One bit per arbitrated shared slave: each peripheral block, SPICFG,
+     * the IPC block and the mailbox RAM. Each has its own rtl/arb2.v below,
+     * and the index is also its position in the s_* vectors between the
+     * arbiters and the slaves. A peripheral with several registers is one
+     * slave (its registers share one state machine, so they share one
+     * arbiter). The boot ROM is not in this list: it is dual-ported, one port
+     * per tile, and needs no arbiter (see "boot ROM"). */
+    localparam integer S_UART    = 0,
+                       S_LED     = 1,
+                       S_SW      = 2,
+                       S_BTN     = 3,
+                       S_SEG7    = 4,
+                       S_SPI     = 5,
+                       S_SPI1    = 6,
+                       S_JA_GPIO = 7,
+                       S_I2C     = 8,
+                       S_SPICFG  = 9,
+                       S_IPC     = 10,
+                       S_MBOX    = 11,
+                       NS        = 12;
+
+    /* Which shared slave an address hits, as a one-hot (or all-zero) vector.
+     * One function for both tiles, so their decodes cannot differ. Each
+     * slave's bit is the exact union of its registers, not its 1 KB slot:
+     * UART_BASE + 0x8 (STATUS) and SPI/SPI1/I2C_BASE + 0xC (a future
+     * STATUS/IRQ register) are intentionally not in any slave's bit -- see
+     * the comments on UART_BASE and SPI_BASE above -- and fall through to
+     * unmapped below. */
+    function automatic [NS-1:0] slave_hit;
+        input [31:0] a;
+        begin
+            slave_hit = {NS{1'b0}};
+            slave_hit[S_UART]    = in_region(a, UART_BASE + 32'h0, UART_BITS) ||
+                                   in_region(a, UART_BASE + 32'h4, UART_BITS);
+            slave_hit[S_LED]     = in_region(a, LED_BASE,  LED_BITS);
+            slave_hit[S_SW]      = in_region(a, SW_BASE,   SW_BITS);
+            slave_hit[S_BTN]     = in_region(a, BTN_BASE,  BTN_BITS);
+            slave_hit[S_SEG7]    = in_region(a, SEG7_BASE, SEG7_BITS);
+            slave_hit[S_SPI]     = in_region(a, SPI_DIV_BASE,  SPI_DIV_BITS)  ||
+                                   in_region(a, SPI_CTRL_BASE, SPI_CTRL_BITS) ||
+                                   in_region(a, SPI_DATA_BASE, SPI_DATA_BITS);
+            slave_hit[S_SPI1]    = in_region(a, SPI1_DIV_BASE,  SPI1_DIV_BITS)  ||
+                                   in_region(a, SPI1_CTRL_BASE, SPI1_CTRL_BITS) ||
+                                   in_region(a, SPI1_DATA_BASE, SPI1_DATA_BITS);
+            slave_hit[S_JA_GPIO] = in_region(a, JA_GPIO_BASE, JA_GPIO_BITS);
+            slave_hit[S_I2C]     = in_region(a, I2C_DIV_BASE,  I2C_DIV_BITS)  ||
+                                   in_region(a, I2C_CTRL_BASE, I2C_CTRL_BITS) ||
+                                   in_region(a, I2C_DATA_BASE, I2C_DATA_BITS);
+            slave_hit[S_SPICFG]  = in_region(a, SPICFG_BASE, SPICFG_BITS);
+            slave_hit[S_IPC]     = in_region(a, IPC_BASE,    IPC_BITS);
+            slave_hit[S_MBOX]    = in_region(a, MBOX_BASE,   MBOX_BITS);
+        end
+    endfunction
+
+    wire [NS-1:0] t0_dec = slave_hit(t0_ext_addr);
+    wire [NS-1:0] t1_dec = slave_hit(t1_ext_addr);
+    wire          t0_rom_dec = in_region(t0_ext_addr, BOOTROM_BASE, BOOTROM_BITS);
+    wire          t1_rom_dec = in_region(t1_ext_addr, BOOTROM_BASE, BOOTROM_BITS);
+
+    /* Tile 1's requests reach the arbiters only while core 1 runs, and while
+     * a stop is pending only those an arbiter is already serving (m1_held):
+     * the handshake described under "Core 1's run control". With core 1
+     * running normally this is just t1_ext_valid. */
+    wire [NS-1:0] t1_held;                        /* arbiter i is mid-transaction for tile 1 */
+    wire [NS-1:0] t1_may   = {NS{core1_run}} & (core1_stopping ? t1_held : {NS{1'b1}});
+
+    /* Peripheral ownership. The ten peripheral slaves are numbered like the
+     * IPC block's ACCESS[d] (S_UART..S_SPICFG = d = 0..9); ACCESS[d] bit 0
+     * lets core 0 reach slave d, bit 1 core 1. An access from a core whose
+     * bit is 0 never reaches the slave's arbiter: below, it counts as
+     * unmapped -- acknowledged at once, a read returns 0, a write changes
+     * nothing, and that tile's BUSFAULT records it (ADDR/INFO of the access)
+     * through ext_unmapped, exactly like an address nothing decodes. The IPC
+     * block and the mailbox RAM are always open to both cores (they are what
+     * the cores use to cooperate; the IPC block refuses by register on its
+     * own). The boot ROM is not a shared slave and is not covered.
+     *
+     * Same rule as the stop handshake (t1_may above): a masked core 1 must
+     * not start a shared access, but one an arbiter is already serving it
+     * must be let finish, or the slave would be left holding an access
+     * nobody is waiting for (see rtl/arb2.v). So core 1's bit counts as set
+     * while that slave's arbiter is mid-transaction for it (t1_held): a
+     * core 0 write that revokes the bit takes effect for core 1's NEXT
+     * access to that slave, never mid-access. Core 0 needs no such term:
+     * only core 0 writes ACCESS, and its own write is not in flight while
+     * it is stalled in a slave. The decision is made in the cycle the
+     * access is presented, from registers only (ACCESS, t1_held), so it
+     * adds an AND level to the hit path and no wait state.
+     *
+     * ACCESS resets to "core 0 only" for every peripheral, so single-core
+     * firmware sees no difference, and ACCESS_LOCK (rtl/ipc.v) freezes it
+     * until reset. */
+    wire [NS-1:0] t0_ok, t1_ok;
+    genvar oi;
+    generate
+        for (oi = 0; oi < NS; oi = oi + 1) begin : own
+            if (oi < 10) begin : dev
+                assign t0_ok[oi] = ipc_access[2*oi];
+                assign t1_ok[oi] = ipc_access[2*oi+1] || t1_held[oi];
+            end else begin : open_
+                assign t0_ok[oi] = 1'b1;
+                assign t1_ok[oi] = 1'b1;
+            end
+        end
+    endgenerate
+
+    wire [NS-1:0] t0_pass = t0_dec & t0_ok;       /* decoded and allowed */
+    wire [NS-1:0] t1_pass = t1_dec & t1_ok;
+    wire [NS-1:0] t0_hit = t0_ext_valid ? t0_pass : {NS{1'b0}};
+    wire [NS-1:0] t1_hit = t1_ext_valid ? (t1_pass & t1_may) : {NS{1'b0}};
 
     /* Anything unmapped is still acknowledged. Without this a stray access
      * stalls the core forever and looks identical to a dead clock.
      *
-     * busfault_sel MUST be in this exclusion list: without it, reading the
-     * fault recorder's own registers would itself fault. */
-    wire unmapped_sel = mem_valid && !bram_sel && !heap_sel && !bootrom_sel && !flash_sel &&
-                        !led_sel && !uart_div_sel && !uart_dat_sel &&
-                        !spicfg_sel && !sw_sel && !btn_sel && !busfault_sel &&
-                        !seg7_sel && !spi_div_sel && !spi_ctrl_sel && !spi_data_sel &&
-                        !spi1_div_sel && !spi1_ctrl_sel && !spi1_data_sel &&
-                        !ja_gpio_sel && !i2c_div_sel && !i2c_ctrl_sel && !i2c_data_sel;
+     * The tile's own regions (BRAM, heap, flash window, BUSFAULT) are not in
+     * this list because they never reach the uncore: the tile masks them off
+     * ext_valid, which is exactly what keeps BUSFAULT's own registers from
+     * faulting. tN_unmapped goes back to tile N on ext_unmapped, and the
+     * tile's BUSFAULT records it -- see rtl/tile.v's header for why the
+     * decision is made here but recorded there.
+     *
+     * Decided per tile and answered at once, with no arbiter: an unmapped
+     * address is no shared slave, so there is nothing to take turns for,
+     * and a core that strays never waits on the other. An address that
+     * decodes to a slave the core is not allowed (t0_pass/t1_pass, above)
+     * is answered the same way. */
+    wire t0_unmapped = t0_ext_valid && !(|t0_pass) && !t0_rom_dec;
+    wire t1_unmapped = t1_ext_valid && !(|t1_pass) && !t1_rom_dec;
 
-    /* ---------------- BRAM ---------------- */
+    /* ---------------- shared-slave arbiters ---------------- */
 
-    wire [31:0] bram_rdata;
-    reg         bram_ready;
+    /* One rtl/arb2.v per shared slave (see its header for the protocol):
+     * two cores reaching different slaves proceed in parallel, two reaching
+     * the same one alternate access by access, and a slave that stalls (a
+     * UART/SPI/I2C data write, the mailbox RAM's registered read) stalls only
+     * the core it is serving, while the other waits at that slave's arbiter
+     * and nowhere else.
+     *
+     * One arbiter per slave rather than one in front of the whole uncore:
+     * the single arbiter would be cheaper in muxes, but it would make core 1
+     * wait out every one of core 0's multi-cycle accesses -- a byte on the
+     * SD card's SPI1 at a slow divider stalls for microseconds -- even when
+     * core 1 only wants its own display SPI or the IPC block, which defeats
+     * the point of giving each core its own peripherals. The cost is one
+     * address/wdata/wstrb mux per slave, kept small by forwarding only
+     * SAW offset bits (the window was already matched per tile), and the
+     * slaves that use only a few wdata bits keep only those after synthesis.
+     *
+     * s_* is each slave's side, packed one slave after another: slave i's
+     * address is s_addr[i*SAW +: SAW] and so on. */
+    localparam integer SAW = MBOX_BITS;      /* 13: the largest arbitrated window, the 8 KB mailbox RAM */
 
-    bram #(.WORDS(16384)) ram (
-        .clk   (clk),
-        .sel   (bram_sel),
-        .addr  (mem_addr),
-        .wdata (mem_wdata),
-        .wstrb (mem_wstrb),
-        .rdata (bram_rdata)
-    );
+    wire [NS-1:0]     s_valid, s_ready, s_master;
+    wire [NS*SAW-1:0] s_addr;
+    wire [NS*32-1:0]  s_wdata;
+    wire [NS*4-1:0]   s_wstrb;
+    wire [NS*32-1:0]  s_rdata;
+    wire [NS-1:0]     t0_ready, t1_ready;    /* each slave's ready, back to the tile it serves */
+    wire [NS-1:0]     t1_busy = s_valid & s_master & ~s_ready;   /* tile 1 granted, not yet answered */
 
-    always @(posedge clk) begin
-        if (!resetn) bram_ready <= 1'b0;
-        else         bram_ready <= bram_sel && !bram_ready;
-    end
+    genvar si;
+    generate
+        for (si = 0; si < NS; si = si + 1) begin : arb
+            arb2 #(.AW(SAW)) u (
+                .clk      (clk),
+                .resetn   (resetn),
 
-    /* ---------------- heap BRAM ---------------- */
+                .m0_valid (t0_hit[si]),
+                .m0_ready (t0_ready[si]),
+                .m0_addr  (t0_ext_addr[SAW-1:0]),
+                .m0_wdata (t0_ext_wdata),
+                .m0_wstrb (t0_ext_wstrb),
 
-    /* A second, independent rtl/bram.v instance dedicated to the heap
-     * (fw/sdk/picorv_soc/linker/picorv_soc.ld: HEAP region, _heap_start/
-     * _heap_end). Deliberately its own BRAM rather than space carved out of
-     * the main one above: a runaway allocator can only run into its own
-     * region's unmapped_sel/BUSFAULT, never into .data/.bss/stack. */
-    wire [31:0] heap_rdata;
-    reg         heap_ready;
+                .m1_valid (t1_hit[si]),
+                .m1_ready (t1_ready[si]),
+                .m1_held  (t1_held[si]),
+                .m1_addr  (t1_ext_addr[SAW-1:0]),
+                .m1_wdata (t1_ext_wdata),
+                .m1_wstrb (t1_ext_wstrb),
 
-    bram #(.WORDS(16384)) heap_ram (
-        .clk   (clk),
-        .sel   (heap_sel),
-        .addr  (mem_addr),
-        .wdata (mem_wdata),
-        .wstrb (mem_wstrb),
-        .rdata (heap_rdata)
-    );
+                .s_valid  (s_valid[si]),
+                .s_ready  (s_ready[si]),
+                .s_addr   (s_addr [si*SAW +: SAW]),
+                .s_wdata  (s_wdata[si*32  +: 32]),
+                .s_wstrb  (s_wstrb[si*4   +: 4]),
+                .s_master (s_master[si])
+            );
+        end
+    endgenerate
 
-    always @(posedge clk) begin
-        if (!resetn) heap_ready <= 1'b0;
-        else         heap_ready <= heap_sel && !heap_ready;
-    end
+    /* Each slave's side of its arbiter, by name. The address is rebuilt to
+     * a full 32-bit one from the slave's constant base and the forwarded
+     * offset bits, so the register sub-decodes below can keep using
+     * in_region() on the same BASE/BITS table as the per-tile decode: the
+     * constant upper bits fold away and only the offset bits remain. */
+    wire        uart_v     = s_valid[S_UART];
+    wire [31:0] uart_a     = {UART_BASE[31:PSLOT_BITS], s_addr[S_UART*SAW +: PSLOT_BITS]};
+    wire [31:0] uart_wd    = s_wdata[S_UART*32 +: 32];
+    wire [ 3:0] uart_ws    = s_wstrb[S_UART*4  +: 4];
+    wire        uart_wr    = |uart_ws;
+
+    wire        led_v      = s_valid[S_LED];
+    wire [ 1:0] led_a      = s_addr [S_LED*SAW + 2 +: 2];
+    wire [31:0] led_wd     = s_wdata[S_LED*32 +: 32];
+    wire [ 3:0] led_ws     = s_wstrb[S_LED*4  +: 4];
+
+    wire        sw_v       = s_valid[S_SW];
+    wire [ 3:0] sw_a       = s_addr [S_SW*SAW +: 4];
+    wire [31:0] sw_wd      = s_wdata[S_SW*32  +: 32];
+    wire [ 3:0] sw_ws      = s_wstrb[S_SW*4   +: 4];
+
+    wire        btn_v      = s_valid[S_BTN];
+    wire [ 3:0] btn_a      = s_addr [S_BTN*SAW +: 4];
+    wire [31:0] btn_wd     = s_wdata[S_BTN*32  +: 32];
+    wire [ 3:0] btn_ws     = s_wstrb[S_BTN*4   +: 4];
+
+    wire        seg7_v     = s_valid[S_SEG7];
+    wire [31:0] seg7_wd    = s_wdata[S_SEG7*32 +: 32];
+    wire [ 3:0] seg7_ws    = s_wstrb[S_SEG7*4  +: 4];
+
+    wire        spi_v      = s_valid[S_SPI];
+    wire [31:0] spi_a      = {SPI_BASE[31:PSLOT_BITS], s_addr[S_SPI*SAW +: PSLOT_BITS]};
+    wire [31:0] spi_wd     = s_wdata[S_SPI*32 +: 32];
+    wire [ 3:0] spi_ws     = s_wstrb[S_SPI*4  +: 4];
+    wire        spi_wr     = |spi_ws;
+
+    wire        spi1_v     = s_valid[S_SPI1];
+    wire [31:0] spi1_a     = {SPI1_BASE[31:PSLOT_BITS], s_addr[S_SPI1*SAW +: PSLOT_BITS]};
+    wire [31:0] spi1_wd    = s_wdata[S_SPI1*32 +: 32];
+    wire [ 3:0] spi1_ws    = s_wstrb[S_SPI1*4  +: 4];
+    wire        spi1_wr    = |spi1_ws;
+
+    wire        ja_gpio_v  = s_valid[S_JA_GPIO];
+    wire [ 1:0] ja_gpio_a  = s_addr [S_JA_GPIO*SAW + 2 +: 2];
+    wire [31:0] ja_gpio_wd = s_wdata[S_JA_GPIO*32 +: 32];
+    wire [ 3:0] ja_gpio_ws = s_wstrb[S_JA_GPIO*4  +: 4];
+
+    wire        i2c_v      = s_valid[S_I2C];
+    wire [31:0] i2c_a      = {I2C_BASE[31:PSLOT_BITS], s_addr[S_I2C*SAW +: PSLOT_BITS]};
+    wire [31:0] i2c_wd     = s_wdata[S_I2C*32 +: 32];
+    wire [ 3:0] i2c_ws     = s_wstrb[S_I2C*4  +: 4];
+    wire        i2c_wr     = |i2c_ws;
+
+    wire        spicfg_v   = s_valid[S_SPICFG];
+    wire [31:0] spicfg_wd  = s_wdata[S_SPICFG*32 +: 32];
+    wire [ 3:0] spicfg_ws  = s_wstrb[S_SPICFG*4  +: 4];
+
+    wire        ipc_v      = s_valid[S_IPC];
+    wire [11:0] ipc_a      = s_addr [S_IPC*SAW +: IPC_BITS];
+    wire [31:0] ipc_wd     = s_wdata[S_IPC*32 +: 32];
+    wire [ 3:0] ipc_ws     = s_wstrb[S_IPC*4  +: 4];
+    wire        ipc_m      = s_master[S_IPC];
+
+    wire        mbox_v     = s_valid[S_MBOX];
+    wire [31:0] mbox_a     = {MBOX_BASE[31:MBOX_BITS], s_addr[S_MBOX*SAW +: MBOX_BITS]};
+    wire [31:0] mbox_wd    = s_wdata[S_MBOX*32 +: 32];
+    wire [ 3:0] mbox_ws    = s_wstrb[S_MBOX*4  +: 4];
+
+    /* Register selects inside the multi-register slaves. The slave's bit
+     * in slave_hit() was already exact, so these only tell its registers
+     * apart. UART_BASE + 0x8 and SPI/SPI1/I2C_BASE + 0xC never get this
+     * far (see slave_hit()). */
+    wire uart_div_sel  = uart_v && in_region(uart_a, UART_BASE + 32'h0, UART_BITS);
+    wire uart_dat_sel  = uart_v && in_region(uart_a, UART_BASE + 32'h4, UART_BITS);
+    wire spi_div_sel   = spi_v  && in_region(spi_a,  SPI_DIV_BASE,  SPI_DIV_BITS);
+    wire spi_ctrl_sel  = spi_v  && in_region(spi_a,  SPI_CTRL_BASE, SPI_CTRL_BITS);
+    wire spi_data_sel  = spi_v  && in_region(spi_a,  SPI_DATA_BASE, SPI_DATA_BITS);
+    wire spi1_div_sel  = spi1_v && in_region(spi1_a, SPI1_DIV_BASE,  SPI1_DIV_BITS);
+    wire spi1_ctrl_sel = spi1_v && in_region(spi1_a, SPI1_CTRL_BASE, SPI1_CTRL_BITS);
+    wire spi1_data_sel = spi1_v && in_region(spi1_a, SPI1_DATA_BASE, SPI1_DATA_BITS);
+    wire i2c_div_sel   = i2c_v  && in_region(i2c_a,  I2C_DIV_BASE,  I2C_DIV_BITS);
+    wire i2c_ctrl_sel  = i2c_v  && in_region(i2c_a,  I2C_CTRL_BASE, I2C_CTRL_BITS);
+    wire i2c_data_sel  = i2c_v  && in_region(i2c_a,  I2C_DATA_BASE, I2C_DATA_BITS);
 
     /* ---------------- boot ROM ---------------- */
 
-    /* Read-only: writes into the boot ROM window are dropped but still
-     * acknowledged immediately in the read mux below, mirroring the flash
-     * window. Only reads use the registered ready. */
-    wire [31:0] bootrom_rdata;
-    reg         bootrom_ready;
+    /* Read-only and dual-ported (rtl/bootrom.v): tile 0 reads through port 0,
+     * tile 1 through port 1, each straight from its own ext_* port with no
+     * arbiter, so neither core ever waits for the other's fetch. Writes into
+     * the window are dropped but still acknowledged immediately, mirroring
+     * the flash window; only reads use the registered ready, one cycle after
+     * the access is presented (the ROM's registered read data).
+     *
+     * Tile 1's port is live only while core 1 runs, like its shared-slave
+     * requests (see "Core 1's run control"): its stub is the one thing that
+     * ever reads the ROM through port 1. */
+    wire        t0_rom_sel = t0_ext_valid && t0_rom_dec;
+    wire        t1_rom_sel = t1_ext_valid && t1_rom_dec && core1_run;
+    wire        t0_rom_wr  = |t0_ext_wstrb;
+    wire        t1_rom_wr  = |t1_ext_wstrb;
+    wire [31:0] rom_rdata0, rom_rdata1;
+    reg         rom_ready0, rom_ready1;
 
     bootrom #(.BOOTROM_INIT(BOOTROM_INIT)) brom (
-        .clk   (clk),
-        .sel   (bootrom_sel),
-        .addr  (mem_addr),
-        .rdata (bootrom_rdata)
+        .clk    (clk),
+        .sel0   (t0_rom_sel),
+        .addr0  (t0_ext_addr),
+        .rdata0 (rom_rdata0),
+        .sel1   (t1_rom_sel),
+        .addr1  (t1_ext_addr),
+        .rdata1 (rom_rdata1)
     );
 
     always @(posedge clk) begin
-        if (!resetn) bootrom_ready <= 1'b0;
-        else         bootrom_ready <= bootrom_sel && !is_write && !bootrom_ready;
+        if (!resetn) begin
+            rom_ready0 <= 1'b0;
+            rom_ready1 <= 1'b0;
+        end else begin
+            rom_ready0 <= t0_rom_sel && !t0_rom_wr && !rom_ready0;
+            rom_ready1 <= t1_rom_sel && !t1_rom_wr && !rom_ready1;
+        end
     end
 
-    /* ---------------- QSPI flash (read-only, cached) ---------------- */
+    wire t0_rom_ready = t0_rom_sel && (t0_rom_wr ? 1'b1 : rom_ready0);
+    wire t1_rom_ready = t1_rom_sel && (t1_rom_wr ? 1'b1 : rom_ready1);
 
-    /* Reads go to the cache, which fetches from the controller on a miss;
-     * writes into the flash window are dropped but still acknowledged, so a
-     * stray store cannot hang the core. The cache never sees writes. */
-    wire        flash_rd = flash_sel && !is_write;
-    wire        flash_ready;
-    wire [31:0] flash_rdata;
+    /* ---------------- mailbox RAM ---------------- */
+
+    /* 8 KB shared by both cores (two RAMB36, the same rtl/bram.v as the
+     * tiles' private memories, byte write enables): the firmware's .shared
+     * and .shared_bss sections (fw/sdk/picorv_soc/linker/picorv_soc.ld).
+     * Behind its own arbiter like every shared slave, so one access is
+     * served at a time and an aligned 32-bit access is atomic; each takes
+     * two cycles (the registered read), and the arbiter's `locked` keeps the
+     * grant on the same master until mbox_ready completes it -- the same
+     * argument as the tiles' own BRAM ready, one wait state, which also
+     * makes the ready that answers a presented access safe to be a register:
+     * it is low again in the cycle after the handshake, before the other
+     * master can be granted. A write lands in the first cycle and again in
+     * the second (the address and data are held until the handshake),
+     * harmlessly, since nobody else is served in between.
+     *
+     * The array is never cleared by a reset (it is a block RAM); the
+     * firmware's core 0 start-up initialises it. */
+    wire [31:0] mbox_rdata;
+    reg         mbox_ready;
+
+    bram #(.WORDS(1 << (MBOX_BITS - 2))) mbox (
+        .clk   (clk),
+        .sel   (mbox_v),
+        .addr  (mbox_a),
+        .wdata (mbox_wd),
+        .wstrb (mbox_ws),
+        .rdata (mbox_rdata)
+    );
+
+    always @(posedge clk) begin
+        if (!resetn) mbox_ready <= 1'b0;
+        else         mbox_ready <= mbox_v && !mbox_ready;
+    end
+
+    /* ---------------- QSPI flash controller ---------------- */
+
+    /* The flash window's read-only caches are in the tiles; only their
+     * misses (fc0_sp_*, fc1_sp_*) arrive here, already as offsets inside the
+     * 2 MB window. Writes into the window are dropped and acknowledged by
+     * the tile and never get this far. */
     wire [31:0] spicfg_do;
 
-    wire        fc_sp_valid;
-    wire        fc_sp_ready;
-    wire [20:0] fc_sp_addr;
-    wire [31:0] fc_sp_rdata;
+    /* One flash controller, two caches: rtl/arb_flash.v grants spimemio to
+     * one miss port at a time, round robin, holding the grant for a whole
+     * line fill (see its header). With tile1 held in reset fc1_sp_valid
+     * never rises, and an uncontested request passes the arbiter in the
+     * same cycle, so tile0's misses see exactly the timing they had with
+     * its cache wired straight to spimemio. */
+    wire                  flash_valid;
+    wire                  flash_ready;
+    wire [FLASH_BITS-1:0] flash_addr;
+    wire [31:0]           flash_rdata;
 
-    flash_cache fcache (
-        .clk     (clk),
-        .resetn  (resetn),
+    arb_flash #(.AW(FLASH_BITS)) flash_arb (
+        .clk      (clk),
+        .resetn   (resetn),
 
-        .valid   (flash_rd),
-        .ready   (flash_ready),
-        .addr    (mem_addr[20:0]),
-        .rdata   (flash_rdata),
+        .m0_valid (fc0_sp_valid),
+        .m0_ready (fc0_sp_ready),
+        .m0_addr  (fc0_sp_addr),
 
-        .sp_valid (fc_sp_valid),
-        .sp_ready (fc_sp_ready),
-        .sp_addr  (fc_sp_addr),
-        .sp_rdata (fc_sp_rdata)
+        .m1_valid (fc1_sp_valid),
+        .m1_ready (fc1_sp_ready),
+        .m1_addr  (fc1_sp_addr),
+
+        .m_rdata  (fc_sp_rdata),
+
+        .s_valid  (flash_valid),
+        .s_ready  (flash_ready),
+        .s_addr   (flash_addr),
+        .s_rdata  (flash_rdata)
     );
 
     /* 4 MB QSPI flash device on the Basys 3 -- the "-size 4" of the
@@ -473,40 +898,38 @@ module soc #(
                    FLASH_PHYS_BASE, (32'h1 << FLASH_BITS));
     end
 
-    /* The three picorv32 parameters above are addresses INTO the regions in
-     * the decode table, so an edit to one that is not mirrored in the other
-     * is the failure this design cannot survive: the core would reset, vector
-     * or stack into the unmapped catch-all and read zeros forever.
-     * picorv_soc.ld asserts its own layout, but nothing on the firmware side
-     * ties PROGADDR_RESET/PROGADDR_IRQ to the bootloader/app ELFs any more
-     * (that used to be a mechanical check-irq target); this elaboration-time
-     * guard is what still ties them to the regions here. Elaborated once,
-     * alongside the flash guards above. */
+    /* Each core's reset address (passed into its tile above) is an address
+     * INTO the boot ROM region in the decode table, so an edit to one that is
+     * not mirrored in the other is the failure this design cannot survive:
+     * the core would reset into the unmapped catch-all and read zeros
+     * forever. picorv_soc.ld asserts its own layout, but nothing on the
+     * firmware side ties PROGADDR_RESET to the bootloader ELF any more (that
+     * used to be a mechanical check-irq target); this elaboration-time guard
+     * is what still ties it to the region here. Elaborated once, alongside
+     * the flash guards above. PROGADDR_IRQ and STACKADDR are guarded the
+     * same way in rtl/tile.v, against the tile's BRAM. */
     initial begin
         if (!in_region(PROGADDR_RESET_L, BOOTROM_BASE, BOOTROM_BITS))
             $error("soc: PROGADDR_RESET (0x%08h) is outside the boot ROM region (0x%08h, %0d bits)",
                    PROGADDR_RESET_L, BOOTROM_BASE, BOOTROM_BITS);
-        if (!in_region(PROGADDR_IRQ_L, BRAM_BASE, BRAM_BITS))
-            $error("soc: PROGADDR_IRQ (0x%08h) is outside the BRAM region (0x%08h, %0d bits)",
-                   PROGADDR_IRQ_L, BRAM_BASE, BRAM_BITS);
-        if (STACKADDR_L != BRAM_BASE + (32'h1 << BRAM_BITS))
-            $error("soc: STACKADDR (0x%08h) is not the top of the BRAM region (0x%08h)",
-                   STACKADDR_L, BRAM_BASE + (32'h1 << BRAM_BITS));
+        if (!in_region(PROGADDR_RESET_C1, BOOTROM_BASE, BOOTROM_BITS))
+            $error("soc: core 1 PROGADDR_RESET (0x%08h) is outside the boot ROM region (0x%08h, %0d bits)",
+                   PROGADDR_RESET_C1, BOOTROM_BASE, BOOTROM_BITS);
     end
 
     spimemio flash (
         .clk    (clk),
         .resetn (resetn),
-        .valid  (fc_sp_valid),
-        .ready  (fc_sp_ready),
+        .valid  (flash_valid),
+        .ready  (flash_ready),
         /* Physical flash address = FLASH_PHYS_BASE + the CPU-relative
          * flash-window offset. FLASH_PHYS_BASE is 2MB-aligned (guarded
-         * above) and fc_sp_addr is always < 2MB, so a bitwise OR would give
+         * above) and flash_addr is always < 2MB, so a bitwise OR would give
          * the identical result here -- "+" is used because it reads as
          * "base plus offset" without asking the reader to first confirm the
          * two operands' bit ranges never overlap. */
-        .addr   (FLASH_PHYS_BASE[23:0] + {3'b000, fc_sp_addr}),
-        .rdata  (fc_sp_rdata),
+        .addr   (FLASH_PHYS_BASE[23:0] + {3'b000, flash_addr}),
+        .rdata  (flash_rdata),
 
         .flash_csb    (flash_csb),
         .flash_clk    (flash_clk),
@@ -517,8 +940,8 @@ module soc #(
         .flash_io0_di (flash_io0_di), .flash_io1_di (flash_io1_di),
         .flash_io2_di (flash_io2_di), .flash_io3_di (flash_io3_di),
 
-        .cfgreg_we (spicfg_sel && is_write ? mem_wstrb : 4'b0000),
-        .cfgreg_di (mem_wdata),
+        .cfgreg_we (spicfg_v ? spicfg_ws : 4'b0000),
+        .cfgreg_di (spicfg_wd),
         .cfgreg_do (spicfg_do)
     );
 
@@ -534,9 +957,10 @@ module soc #(
     gpio_out #(.WIDTH(16)) led (
         .clk    (clk),
         .resetn (resetn),
-        .sel    (led_sel),
-        .wstrb  (mem_wstrb),
-        .wdata  (mem_wdata),
+        .sel    (led_v),
+        .addr   (led_a),
+        .wstrb  (led_ws),
+        .wdata  (led_wd),
         .rdata  (led_rdata),
         .pins   (leds)
     );
@@ -552,10 +976,10 @@ module soc #(
         .clk    (clk),
         .resetn (resetn),
         .pins   (sw),
-        .sel    (sw_sel),
-        .addr   (mem_addr[3:0]),
-        .wstrb  (mem_wstrb),
-        .wdata  (mem_wdata),
+        .sel    (sw_v),
+        .addr   (sw_a),
+        .wstrb  (sw_ws),
+        .wdata  (sw_wd),
         .rdata  (sw_rdata),
         .irq    (sw_irq)
     );
@@ -567,10 +991,10 @@ module soc #(
         .clk    (clk),
         .resetn (resetn),
         .pins   (btn),
-        .sel    (btn_sel),
-        .addr   (mem_addr[3:0]),
-        .wstrb  (mem_wstrb),
-        .wdata  (mem_wdata),
+        .sel    (btn_v),
+        .addr   (btn_a),
+        .wstrb  (btn_ws),
+        .wdata  (btn_wd),
         .rdata  (btn_rdata),
         .irq    (btn_irq)
     );
@@ -585,9 +1009,9 @@ module soc #(
     seg7 seg7_i (
         .clk    (clk),
         .resetn (resetn),
-        .sel    (seg7_sel),
-        .wstrb  (mem_wstrb),
-        .wdata  (mem_wdata),
+        .sel    (seg7_v),
+        .wstrb  (seg7_ws),
+        .wdata  (seg7_wd),
         .rdata  (seg7_rdata),
 
         .seg_n (seg_n),
@@ -611,16 +1035,16 @@ module soc #(
         .clk    (clk),
         .resetn (resetn),
 
-        .reg_div_we (spi_div_sel && is_write ? mem_wstrb : 4'b0000),
-        .reg_div_di (mem_wdata),
+        .reg_div_we (spi_div_sel && spi_wr ? spi_ws : 4'b0000),
+        .reg_div_di (spi_wd),
         .reg_div_do (spi_div_do),
 
-        .reg_ctrl_we (spi_ctrl_sel && is_write ? mem_wstrb : 4'b0000),
-        .reg_ctrl_di (mem_wdata),
+        .reg_ctrl_we (spi_ctrl_sel && spi_wr ? spi_ws : 4'b0000),
+        .reg_ctrl_di (spi_wd),
         .reg_ctrl_do (spi_ctrl_do),
 
-        .reg_data_we   (spi_data_sel && is_write),
-        .reg_data_di   (mem_wdata),
+        .reg_data_we   (spi_data_sel && spi_wr),
+        .reg_data_di   (spi_wd),
         .reg_data_do   (spi_data_do),
         .reg_data_wait (spi_data_wait),
 
@@ -644,16 +1068,16 @@ module soc #(
         .clk    (clk),
         .resetn (resetn),
 
-        .reg_div_we (spi1_div_sel && is_write ? mem_wstrb : 4'b0000),
-        .reg_div_di (mem_wdata),
+        .reg_div_we (spi1_div_sel && spi1_wr ? spi1_ws : 4'b0000),
+        .reg_div_di (spi1_wd),
         .reg_div_do (spi1_div_do),
 
-        .reg_ctrl_we (spi1_ctrl_sel && is_write ? mem_wstrb : 4'b0000),
-        .reg_ctrl_di (mem_wdata),
+        .reg_ctrl_we (spi1_ctrl_sel && spi1_wr ? spi1_ws : 4'b0000),
+        .reg_ctrl_di (spi1_wd),
         .reg_ctrl_do (spi1_ctrl_do),
 
-        .reg_data_we   (spi1_data_sel && is_write),
-        .reg_data_di   (mem_wdata),
+        .reg_data_we   (spi1_data_sel && spi1_wr),
+        .reg_data_di   (spi1_wd),
         .reg_data_do   (spi1_data_do),
         .reg_data_wait (spi1_data_wait),
 
@@ -674,9 +1098,10 @@ module soc #(
     gpio_out #(.WIDTH(2)) ja_gpio (
         .clk    (clk),
         .resetn (resetn),
-        .sel    (ja_gpio_sel),
-        .wstrb  (mem_wstrb),
-        .wdata  (mem_wdata),
+        .sel    (ja_gpio_v),
+        .addr   (ja_gpio_a),
+        .wstrb  (ja_gpio_ws),
+        .wdata  (ja_gpio_wd),
         .rdata  (ja_gpio_rdata),
         .pins   ({ja_gpio_rst, ja_gpio_dc})
     );
@@ -697,73 +1122,24 @@ module soc #(
         .clk    (clk),
         .resetn (resetn),
 
-        .reg_div_we (i2c_div_sel && is_write ? mem_wstrb : 4'b0000),
-        .reg_div_di (mem_wdata),
+        .reg_div_we (i2c_div_sel && i2c_wr ? i2c_ws : 4'b0000),
+        .reg_div_di (i2c_wd),
         .reg_div_do (i2c_div_do),
 
-        .reg_ctrl_we   (i2c_ctrl_sel && is_write ? mem_wstrb : 4'b0000),
-        .reg_ctrl_di   (mem_wdata),
+        .reg_ctrl_we   (i2c_ctrl_sel && i2c_wr ? i2c_ws : 4'b0000),
+        .reg_ctrl_di   (i2c_wd),
         .reg_ctrl_do   (i2c_ctrl_do),
         .reg_ctrl_wait (i2c_ctrl_wait),
 
-        .reg_data_we   (i2c_data_sel && is_write),
-        .reg_data_re   (i2c_data_sel && !is_write),
-        .reg_data_di   (mem_wdata),
+        .reg_data_we   (i2c_data_sel && i2c_wr),
+        .reg_data_re   (i2c_data_sel && !i2c_wr),
+        .reg_data_di   (i2c_wd),
         .reg_data_do   (i2c_data_do),
         .reg_data_wait (i2c_data_wait),
 
         .i2c_scl_oe (i2c_scl_oe),
         .i2c_sda_oe (i2c_sda_oe),
         .i2c_sda_i  (i2c_sda_i)
-    );
-
-    /* ---------------- bus fault recorder ---------------- */
-
-    /* The strobe busfault.v latches on. Qualified with the SoC's own
-     * mem_ready -- combinational, from the case statement below, despite
-     * being declared `reg` -- rather than the raw unmapped_sel decode, so it
-     * fires on the cycle the faulting transfer actually retires: the general
-     * condition for "this transaction is done" on this bus is mem_valid &&
-     * mem_ready, and that is exactly what this is (unmapped_sel already
-     * implies mem_valid).
-     *
-     * On the unmapped path mem_ready is a constant 1, so today this reduces
-     * to unmapped_sel itself; the qualification is kept because it is the
-     * condition that stays correct if that path ever gains a wait state.
-     *
-     * Why that is exactly one cycle, not "probably" one cycle: picorv32's
-     * mem_valid is a registered output (rtl/vendor/picorv32.v, `output reg
-     * mem_valid`), set going into a transfer and cleared synchronously the
-     * cycle mem_xfer = mem_valid && mem_ready is observed true
-     * (picorv32.v:570,607,625) -- never combinationally, never held an
-     * extra cycle "just in case". mem_addr is likewise only updated at the
-     * start of a transfer (mem_la_read/mem_la_write), so it cannot change
-     * out from under an outstanding one. Since unmapped_sel's mem_ready is
-     * itself pure combinational function of mem_valid and the (stable-for-
-     * the-transfer) address decode, mem_valid && mem_ready for THIS
-     * transaction can be true for one cycle at most: the very cycle it
-     * first goes true, mem_valid is scheduled to drop on the next posedge.
-     * There is no wait state here for the core to sit in a second time.
-     * sim/tb_busfault.v proves the consequence directly: a single faulting
-     * access leaves PEND[1] (overflow) clear. */
-    wire fault_strobe = unmapped_sel && mem_ready;
-    wire [31:0] busfault_rdata;
-
-    busfault faultrec (
-        .clk            (clk),
-        .resetn         (resetn),
-
-        .fault          (fault_strobe),
-        .fault_addr     (mem_addr),
-        .fault_is_write (is_write),
-        .fault_is_instr (mem_instr),
-
-        .sel    (busfault_sel),
-        .addr   (mem_addr[3:0]),
-        .wstrb  (mem_wstrb),
-        .wdata  (mem_wdata),
-        .rdata  (busfault_rdata),
-        .irq    (busfault_irq)
     );
 
     /* ---------------- UART ---------------- */
@@ -784,120 +1160,126 @@ module soc #(
         .ser_tx (ser_tx),
         .ser_rx (ser_rx),
 
-        .reg_div_we (uart_div_sel && is_write ? mem_wstrb : 4'b0000),
-        .reg_div_di (mem_wdata),
+        .reg_div_we (uart_div_sel && uart_wr ? uart_ws : 4'b0000),
+        .reg_div_di (uart_wd),
         .reg_div_do (uart_div_do),
 
-        .reg_dat_we   (uart_dat_sel && is_write),
-        .reg_dat_re   (uart_dat_sel && !is_write),
-        .reg_dat_di   (mem_wdata),
+        .reg_dat_we   (uart_dat_sel && uart_wr),
+        .reg_dat_re   (uart_dat_sel && !uart_wr),
+        .reg_dat_di   (uart_wd),
         .reg_dat_do   (uart_dat_do),
         .reg_dat_wait (uart_dat_wait)
     );
 
-    /* ---------------- read mux / handshake ---------------- */
+    /* ---------------- IPC block ---------------- */
+
+    /* rtl/ipc.v: CORE_ID, the 16 hardware locks, the two FIFOs, the
+     * doorbell, core 1's run control and the ownership registers (ACCESS and
+     * IRQ_ROUTE, enforced in "Peripheral ownership" and in tile0_irq/
+     * tile1_irq above). Always ready in
+     * the cycle it is granted; ipc_err refuses an access, and goes back on
+     * the requesting tile's ext_unmapped below. */
+    wire [31:0] ipc_rdata;
+    wire        ipc_ready;
+    wire        ipc_err;
+    wire [31:0] core1_entry;          /* read by core 1's boot-ROM stub over the bus, not through this wire */
+
+    ipc #(.N_DEV(10)) ipc_i (
+        .clk         (clk),
+        .resetn      (resetn),
+
+        .valid       (ipc_v),
+        .master      (ipc_m),
+        .addr        (ipc_a),
+        .wdata       (ipc_wd),
+        .wstrb       (ipc_ws),
+        .ready       (ipc_ready),
+        .rdata       (ipc_rdata),
+        .err         (ipc_err),
+
+        .core1_run   (core1_run),
+        .core1_stopping (core1_stopping),
+        .c1_idle     (!(|t1_busy)),
+        .core1_entry (core1_entry),
+
+        .irq_fifo    (ipc_irq_fifo),
+        .irq_db      (ipc_irq_db),
+
+        .irq_route   (ipc_irq_route),
+        .access      (ipc_access),
+        .access_lock (ipc_access_lock)
+    );
+
+    /* ---------------- slave replies ---------------- */
+
+    /* Each slave's ready (to its arbiter, which passes it to the master it
+     * is serving) and read data, by slave index. Every wait state a slave
+     * has today (UART/SPI/I2C data) is here unchanged; the arbiter adds none
+     * of its own. */
+    assign s_ready[S_UART]    = uart_dat_sel ? !uart_dat_wait : 1'b1;
+    assign s_ready[S_LED]     = 1'b1;
+    assign s_ready[S_SW]      = 1'b1;
+    assign s_ready[S_BTN]     = 1'b1;
+    assign s_ready[S_SEG7]    = 1'b1;
+    assign s_ready[S_SPI]     = spi_data_sel  ? !spi_data_wait  : 1'b1;
+    assign s_ready[S_SPI1]    = spi1_data_sel ? !spi1_data_wait : 1'b1;
+    assign s_ready[S_JA_GPIO] = 1'b1;
+    assign s_ready[S_I2C]     = i2c_ctrl_sel ? !i2c_ctrl_wait :
+                                i2c_data_sel ? !i2c_data_wait : 1'b1;
+    assign s_ready[S_SPICFG]  = 1'b1;
+    assign s_ready[S_IPC]     = ipc_ready;
+    assign s_ready[S_MBOX]    = mbox_ready;
+
+    assign s_rdata[S_UART*32    +: 32] = uart_dat_sel ? uart_dat_do : uart_div_do;
+    assign s_rdata[S_LED*32     +: 32] = led_rdata;
+    assign s_rdata[S_SW*32      +: 32] = sw_rdata;
+    assign s_rdata[S_BTN*32     +: 32] = btn_rdata;
+    assign s_rdata[S_SEG7*32    +: 32] = seg7_rdata;
+    assign s_rdata[S_SPI*32     +: 32] = spi_data_sel  ? spi_data_do  : spi_ctrl_sel  ? spi_ctrl_do  : spi_div_do;
+    assign s_rdata[S_SPI1*32    +: 32] = spi1_data_sel ? spi1_data_do : spi1_ctrl_sel ? spi1_ctrl_do : spi1_div_do;
+    assign s_rdata[S_JA_GPIO*32 +: 32] = ja_gpio_rdata;
+    assign s_rdata[S_I2C*32     +: 32] = i2c_data_sel  ? i2c_data_do  : i2c_ctrl_sel  ? i2c_ctrl_do  : i2c_div_do;
+    assign s_rdata[S_SPICFG*32  +: 32] = spicfg_do;
+    assign s_rdata[S_IPC*32     +: 32] = ipc_rdata;
+    assign s_rdata[S_MBOX*32    +: 32] = mbox_rdata;
+
+    /* ---------------- read mux / handshake, per tile ---------------- */
+
+    /* The uncore half of each tile's bus mux: tN_ext_ready/tN_ext_rdata go
+     * straight back into the tile's own mux and from there to the core's
+     * mem_ready/mem_rdata, combinationally, so every wait state -- a
+     * slave's own, or a turn waited at its arbiter -- reaches the core
+     * unchanged.
+     *
+     * ready: the tile's slave answered it (tN_ready is already gated by the
+     * arbiter's grant, so a tile waiting its turn sees 0), or the address
+     * was unmapped. rdata: the hit slave's read data -- all slaves' rdata
+     * are broadcast to both tiles, and a tile only samples it on its ready.
+     *
+     * ext_unmapped must be valid in the cycle ext_ready is, since the tile
+     * records a fault on ext_unmapped && mem_ready. Both of its sources
+     * are: tN_unmapped is answered at once with ready = 1, and the IPC
+     * block's refusal is taken only together with the IPC ready that goes
+     * to this tile (tN_ready[S_IPC]), i.e. when its arbiter is serving this
+     * tile -- while a tile waits for its turn, ipc_err belongs to the other
+     * tile's access and must not leak across. A refused access reads 0 like
+     * an unmapped one (rtl/ipc.v drives rdata = 0 when it refuses). */
+    integer ri;
 
     always @* begin
-        mem_ready = 1'b0;
-        mem_rdata = 32'h0000_0000;
-
-        case (1'b1)
-            bram_ready: begin
-                mem_ready = 1'b1;
-                mem_rdata = bram_rdata;
-            end
-            heap_ready: begin
-                mem_ready = 1'b1;
-                mem_rdata = heap_rdata;
-            end
-            bootrom_sel: begin
-                /* writes are acked immediately, reads wait on the registered port */
-                mem_ready = is_write ? 1'b1 : bootrom_ready;
-                mem_rdata = bootrom_rdata;
-            end
-            flash_sel: begin
-                /* writes are acked immediately, reads wait on the controller */
-                mem_ready = is_write ? 1'b1 : flash_ready;
-                mem_rdata = flash_rdata;
-            end
-            led_sel: begin
-                mem_ready = 1'b1;
-                mem_rdata = led_rdata;
-            end
-            sw_sel: begin
-                mem_ready = 1'b1;
-                mem_rdata = sw_rdata;
-            end
-            btn_sel: begin
-                mem_ready = 1'b1;
-                mem_rdata = btn_rdata;
-            end
-            seg7_sel: begin
-                mem_ready = 1'b1;
-                mem_rdata = seg7_rdata;
-            end
-            busfault_sel: begin
-                mem_ready = 1'b1;
-                mem_rdata = busfault_rdata;
-            end
-            uart_div_sel: begin
-                mem_ready = 1'b1;
-                mem_rdata = uart_div_do;
-            end
-            uart_dat_sel: begin
-                mem_ready = !uart_dat_wait;
-                mem_rdata = uart_dat_do;
-            end
-            spicfg_sel: begin
-                mem_ready = 1'b1;
-                mem_rdata = spicfg_do;
-            end
-            spi_div_sel: begin
-                mem_ready = 1'b1;
-                mem_rdata = spi_div_do;
-            end
-            spi_ctrl_sel: begin
-                mem_ready = 1'b1;
-                mem_rdata = spi_ctrl_do;
-            end
-            spi_data_sel: begin
-                mem_ready = !spi_data_wait;
-                mem_rdata = spi_data_do;
-            end
-            spi1_div_sel: begin
-                mem_ready = 1'b1;
-                mem_rdata = spi1_div_do;
-            end
-            spi1_ctrl_sel: begin
-                mem_ready = 1'b1;
-                mem_rdata = spi1_ctrl_do;
-            end
-            spi1_data_sel: begin
-                mem_ready = !spi1_data_wait;
-                mem_rdata = spi1_data_do;
-            end
-            ja_gpio_sel: begin
-                mem_ready = 1'b1;
-                mem_rdata = ja_gpio_rdata;
-            end
-            i2c_div_sel: begin
-                mem_ready = 1'b1;
-                mem_rdata = i2c_div_do;
-            end
-            i2c_ctrl_sel: begin
-                mem_ready = !i2c_ctrl_wait;
-                mem_rdata = i2c_ctrl_do;
-            end
-            i2c_data_sel: begin
-                mem_ready = !i2c_data_wait;
-                mem_rdata = i2c_data_do;
-            end
-            unmapped_sel: begin
-                mem_ready = 1'b1;
-                mem_rdata = 32'h0000_0000;
-            end
-            default: ;
-        endcase
+        t0_ext_rdata = 32'h0000_0000;
+        t1_ext_rdata = 32'h0000_0000;
+        if (t0_rom_dec) t0_ext_rdata = rom_rdata0;
+        if (t1_rom_dec) t1_ext_rdata = rom_rdata1;
+        for (ri = 0; ri < NS; ri = ri + 1) begin
+            if (t0_pass[ri]) t0_ext_rdata = t0_ext_rdata | s_rdata[ri*32 +: 32];
+            if (t1_pass[ri]) t1_ext_rdata = t1_ext_rdata | s_rdata[ri*32 +: 32];
+        end
     end
+
+    assign t0_ext_ready    = (|t0_ready) || t0_unmapped || t0_rom_ready;
+    assign t1_ext_ready    = (|t1_ready) || t1_unmapped || t1_rom_ready;
+    assign t0_ext_unmapped = t0_unmapped || (t0_ready[S_IPC] && ipc_err);
+    assign t1_ext_unmapped = t1_unmapped || (t1_ready[S_IPC] && ipc_err);
 
 endmodule

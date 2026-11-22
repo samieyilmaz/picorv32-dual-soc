@@ -1,9 +1,14 @@
-# Dual-core design (proposal)
+# Dual-core design
 
-**Status: design proposal, nothing here is implemented.** It records the
-decisions reached so far for turning the single-core SoC into two cores that
-can communicate, so they can be reviewed before any RTL is written. Offsets
-and bit numbers are a draft.
+**Status: implemented** ([plan](dual-core-plan.md)). This page records what was
+actually built: two identical CPU tiles, the flash miss arbiter, the
+shared-slave arbiters, the IPC block, the mailbox RAM, the dual-ported boot ROM
+with core1's start-up stub, `.shared`/`.shared_bss`, `core1_entry`, both API
+layers in `fw/sdk/hal/ipc.h` (the lower one in steps 3-4, the upper one -- mutex,
+semaphore, queue, message pool, log ring -- in step 5), the peripheral access
+mask with IRQ routing and the `gpio_out` aliases, and the two-core programs of
+`fw/examples/dualcore/` under `make simdual`. The IPC register map below is the
+one in `rtl/ipc.v`, and the section numbers that follow are the as-built ones.
 
 ## Goals
 
@@ -28,7 +33,7 @@ cores.
  │ picorv32 rv32im                                 │   │ picorv32 rv32im                                 │
  │   │                                             │   │   │                                             │
  │ local decode ─┬─► private RAM   32 KB           │   │ local decode ─┬─► private RAM   32 KB           │
- │               ├─► private heap  16 KB           │   │               ├─► private heap  16 KB           │
+ │               ├─► private heap  32 KB           │   │               ├─► private heap  32 KB           │
  │               ├─► flash cache    8 KB  (RO)     │   │               ├─► flash cache    8 KB  (RO)     │
  │               ├─► BUSFAULT, IRQ timer (own)     │   │               ├─► BUSFAULT, IRQ timer (own)     │
  │               └─► to uncore ──────────┐         │   │               └─► to uncore ──────────┐         │
@@ -78,11 +83,10 @@ parameters, the reset vector and the reset default (below).
 | `0x08000000` | 2 MB | flash window, through the tile's own cache | private cache, shared flash |
 | `0x1FFF0000` | 8 KB | boot ROM | shared, read-only |
 | `0x20000000` | 32 KB | RAM: IRQ header, `.data`, `.bss`, stack | **private** |
-| `0x30000000` | 16 KB | heap | **private** |
+| `0x30000000` | 32 KB | heap | **private** |
 | `0x40000000`–`0x40023FFF` | | peripherals, as today | shared, access mask |
 | `0x40030000` | 4 KB | IPC block | shared |
-| `0x50000000` | 32 KB | peer RAM window (optional, debug/load only) | other tile's RAM |
-| `0x60000000` | 8 KB | mailbox RAM | shared |
+| `0x60000000` | 8 KB | mailbox RAM: `0x60000000`–`0x60000FFF` the app's `.shared`/`.shared_bss` (4 KB), `0x60001000` up the IPC layer's own region ([below](#shared-data)) | shared |
 | `0xE000ED00` | 16 B | BUSFAULT | **private** |
 
 The same address meaning a different physical memory per core is deliberate:
@@ -115,10 +119,22 @@ power-on / btnC
 ```
 
 - core0's reset vector is `0x1FFF0000` (the bootloader, as today); core1's is a
-  small stub elsewhere in the same boot ROM. Both are fixed parameters.
+  20-byte stub in the last 256 bytes of the same boot ROM, `0x1FFF1F00`
+  (`fw/boot/startup_boot.S`, pinned and asserted by `fw/boot/bootloader.ld`; the
+  bootloader keeps the first 7.75 KB). Both are fixed parameters of `rtl/soc.v`. The
+  stub uses registers only: no stack, no RAM, nothing core0's bootloader owns.
+- Which C function core1 runs is not an argument. `core1_start(fn)` stores `fn` in
+  `ipc_core1_fn`, one word of `.shared_bss`, before releasing core1, and points
+  `CORE1_ENTRY` at `core1_entry`, which reads the word back after its start-up. A
+  shared word rather than a FIFO word, so the user's own FIFO protocol is not
+  disturbed and a restart needs no special handling. `core1_entry` does not call
+  `SystemInit()`, which is core0's one-time system set-up.
 - If `ipc_setup` is never called, core1 stays in reset forever and the system is
   today's single-core SoC.
-- core0 can put core1 back into reset by writing `CORE1_RUN ← 0`.
+- core0 can put core1 back into reset by writing `CORE1_RUN ← 0`. If core1 is
+  stalled inside a peripheral transfer, the stop waits until that one access has
+  finished (see [IPC block](#ipc-block)); `core1_start` on a running core1 stops it
+  first.
 
 ## Interconnect
 
@@ -151,11 +167,18 @@ power-on / btnC
 ## Heap and shared data
 
 - `malloc` uses each core's private heap; `__malloc_lock` stays empty.
-- The mailbox RAM holds two kinds of things:
-  1. **lock-free single-producer/single-consumer rings** (for example core1's log
-     ring that core0 drains to the UART);
-  2. a **message pool** of fixed 64-byte blocks (about 112 blocks after a 1 KB
-     control area), whose free list is protected by an SDK-reserved lock.
+- The mailbox RAM's **upper half** (`0x60001000`–`0x60001FFF`, the same for both
+  cores, laid out in `fw/sdk/hal/ipc.h`) holds the IPC layer's own structures:
+  1. the **log ring** (`ipc_ring_t` at `+0x010`): a lock-free
+     single-producer/single-consumer ring, 1 KB of buffer, which core1 logs
+     through and core0 drains to the UART (`ipc_log()` / `ipc_log_drain()`);
+  2. the **message pool** (`ipc_pool_t` at `+0x000`, blocks from `+0x440`):
+     47 fixed 64-byte blocks (`msg_t`, 8-byte header + 14 payload words),
+     whose free list is the blocks themselves -- a free block's first word is
+     the next free block's index -- guarded by the reserved `IPC_LOCK_MSG`.
+     The lower half (`0x60000000`–`0x60000FFF`) stays the application's
+     `.shared`/`.shared_bss`, and the linker script asserts they do not
+     overflow into the SDK half.
 
 ```
 sender                                   receiver (IRQ 6 handler)
@@ -167,7 +190,9 @@ sender                                   receiver (IRQ 6 handler)
 
 A block belongs to exactly one core at a time: the sender gives it up at
 `msg_send`, the receiver owns it until `msg_free`. Its contents therefore need
-no lock; only the free list does.
+no lock; only the free list does. `msg_send` puts the block's index down the
+FIFO as one word, tagged in the top byte (`IPC_MSG_MARK`), so the receiver can
+distinguish it from any other word a program puts on the same FIFO.
 
 ### Shared data
 
@@ -204,8 +229,15 @@ Rules:
   core1, the shared state would be reset under core0's feet.
 - The mailbox RAM is a block RAM that a `btnC` reset does not clear, so without
   this step it would hold the previous run's contents.
+- The two sections must stop at the SDK's half (`picorv_soc.ld` asserts
+  `_eshared_bss <= 0x60001000`): the upper half is the IPC layer's fixed
+  region, which the linker does not place and so cannot otherwise see.
 - Structures that need more than zero or a constant (the message pool's free
-  list, ring indices) are built by `ipc_setup`, still before core1 starts.
+  list, the ring's indices) are built by the layer's own setup calls
+  (`msg_pool_setup()`, `ring_init()`), which core0 calls before it starts
+  core1 -- explicitly, not from `ipc_setup`: a program that uses neither
+  never touches the region, and a later restart cannot silently free blocks
+  still in flight.
 
 ## Synchronisation
 
@@ -245,48 +277,93 @@ same way from a lock and a doorbell bit.
 
 ## User API
 
-Two layers. Everything is in the new `fw/sdk/hal/ipc.h`.
+Two layers, both in `fw/sdk/hal/ipc.h` (header-only, static inline).
 
-**Upper layer, recommended:** objects live in shared memory; their internal
-state is protected by one SDK-reserved lock, so their number is not limited by
-the 16 hardware locks.
+**Upper layer, recommended:** the objects live in shared memory the caller
+provides (`__SHARED_BSS`); their internal state is guarded by four SDK-reserved
+hardware locks, so their number is limited by shared memory, not by the 16
+hardware locks.
 
 | Object | Calls | Waiting |
 |---|---|---|
-| `mutex_t` | `mutex_lock(m, timeout)`, `mutex_try_lock(m)`, `mutex_unlock(m)` | sleeps (`__WFI`), woken by the SDK doorbell bit |
-| `semaphore_t` (counting) | `sem_wait(s, timeout)`, `sem_try_wait(s)`, `sem_post(s)` | same |
-| `queue_t` (fixed-size items) | `queue_push/pop(q, item, timeout)`, `queue_try_push/try_pop` | same |
-| message pool | `msg_alloc()`, `msg_send(m)`, `msg_recv()`, `msg_free(m)` | non-blocking |
+| `mutex_t` | `mutex_init(m)`, `mutex_lock(m, timeout)`, `mutex_try_lock(m)`, `mutex_unlock(m)`, `mutex_owner(m)` | sleeps (`__WFI`), woken by the SDK doorbell bit or the timeout alarm |
+| `semaphore_t` (counting) | `sem_init(s, n)`, `sem_wait(s, timeout)`, `sem_try_wait(s)`, `sem_post(s)` | same |
+| `queue_t` (fixed-size items) | `queue_init(q, slots, depth, item_words)`, `queue_push/pop(q, item, timeout)`, `queue_try_push/try_pop` | same; `depth` must be a power of two |
+| message pool | `msg_pool_setup()`, `msg_alloc()`, `msg_send(m)`, `msg_recv()`, `msg_free(m)` | non-blocking |
+| log ring | `ring_init(r)`, `ring_put(r, c)`, `ring_get(r, c)`, `ipc_log(c)`, `ipc_log_drain()` | lock-free, non-blocking |
 
-- While an SDK call holds its internal lock it masks its own core's interrupts,
-  so an interrupt handler on the same core can never wait for a lock that the
-  code it interrupted is holding.
-- Usable inside an interrupt handler: only calls that never wait (`sem_post`,
-  `mutex_try_lock`, `queue_try_push/pop`, `msg_*`). `mutex_lock`, `sem_wait` and
-  the waiting queue calls are not, since a handler cannot sleep.
-- `mutex_t` has an owner: unlocking from the other core is an error, and locking
-  it twice from the same core is an error (not recursive).
-- Every waiting call has a timeout and reports when it expires; `mutex_owner()`
-  and contention counters help diagnose.
-- These objects coordinate the **two cores**. There are no threads within a core,
-  so protecting data between a core's main loop and its own interrupt handler is
-  done by masking that interrupt.
+- Every call that can wait takes its timeout in **clock cycles** (`IPC_MS(ms)`
+  converts; `IPC_TIMEOUT_TRY`, 0, is one attempt and no sleeping) and returns
+  one of the `IPC_*` status codes (`IPC_OK`, `IPC_ERR_TIMEOUT`, `IPC_ERR_BUSY`,
+  `IPC_ERR_EMPTY`, `IPC_ERR_FULL`, `IPC_ERR_RECURSE`, `IPC_ERR_NOT_OWNER`).
+- While an SDK call holds its reserved lock it masks its own core's interrupts
+  and restores them after, so an interrupt handler on the same core can never
+  wait for a lock that the code it interrupted is holding. (Inside a handler
+  the two maskirq calls are effectively no-ops: picorv32 blocks nested
+  interrupts while a handler runs, so the restore cannot re-enable anything
+  there.)
+- A sleeping call wakes on three things: the other core ringing the reserved
+  doorbell bit (every successful unlock, post and push rings it), any
+  interrupt line of its own core -- which is what makes the same-core cases
+  work, since a producer that is an interrupt handler wakes the `waitirq` by
+  being one -- and the **timeout alarm**: `waitirq` would sleep straight past
+  a deadline nobody rings, so a sleeping call re-arms the core's own one-shot
+  timer with the cycles the deadline has left. That makes the timer the SDK's
+  for the duration of a waiting call (a countdown armed before the call is
+  held across it and re-armed after, late by the sleep and never lost); the
+  alarm's pending bit is latched and cannot be cleared from software, so
+  after a timeout the layer's later waits still work and stay deadline-bounded
+  but poll instead of sleeping, until the program next takes an interrupt of
+  its own.
+- Usable inside an interrupt handler: only the calls that never sleep
+  (`sem_post`, `mutex_try_lock`, `queue_try_push/try_pop`, `msg_*`,
+  `ring_put`, `ipc_log`). They can spin for a reserved lock, bounded
+  (`IPC_SDK_LOCK_SPIN`), and report `IPC_ERR_BUSY` if that ever expires. A
+  `sem_post` whose `IPC_ERR_BUSY` is ignored is lost.
+- `mutex_t` has an owner: locking it twice from the same core reports
+  `IPC_ERR_RECURSE` (not recursive), and unlocking from the other core -- or a
+  free mutex -- reports `IPC_ERR_NOT_OWNER` and changes nothing.
+- Diagnostics: `mutex_owner()` reads the holder under the reserved lock, each
+  object counts what it saw (`contended` for a mutex, `posts` for a
+  semaphore, `lost` for a queue, `free_count` for the pool), and the
+  hardware's `LOCK_STATUS`/`LOCK_OWNER`/`LOCK_ERR` cover the raw locks.
+- These objects coordinate the **two cores**. There are no threads within a
+  core, so protecting data between a core's main loop and its own interrupt
+  handler is done by masking that interrupt.
 
 **Lower layer, advanced:** thin wrappers over the IPC registers, for users who
 want deterministic timing and no overhead: `core_id()`, `lock_try(n)`,
 `lock_release(n)`, `lock_claim_unused()`, `fifo_send(w)`, `fifo_recv()`,
-`fifo_can_send()`, `db_ring(mask)`, `db_pending()`, `db_clear(mask)`. The register
-structure is also in `picorv_soc.h`, like every other peripheral.
+`fifo_can_send()`, `fifo_has_data()`, `db_ring(mask)`, `db_pending()`,
+`db_clear(mask)`, `ipc_barrier()`, `ipc_setup(owners, n, fn)`,
+`core1_start(fn)`, `core1_stop()`. The register structure (`IPC_TypeDef`) is
+also in `picorv_soc.h`, like every other peripheral. All of it is implemented
+(steps 3-5): `lock_claim_unused()` takes the first free lock from 4 up and
+returns its number, which is also the claim -- the acquire is the reservation,
+and the caller holds the lock until it releases it.
+
+`ipc_setup` (core0, once) writes the ownership table and the interrupt routes,
+sets the lock bit and starts core1; it returns an error for an unknown device
+or owner (nothing written), for a table that is already locked, and on a start
+timeout. `core1_start(fn)` remains, without the table: it starts core1 on
+`fn`, restarting it if it is running, with the ownership as locked, which is
+the restart after `ipc_setup` (the lock cannot be set twice) and the way to
+run core1 with no peripheral at all. Both share one start-up routine.
 
 Numbers reserved so the two layers cannot collide:
 
 | Resource | Reserved for the SDK | Free for the user |
 |---|---|---|
-| hardware locks | `LOCK[0..3]` (sync objects, message pool) | `LOCK[4..15]`, via `lock_claim_unused()` |
-| doorbell bits | bit 0 (`EV_SYNC`, wakes waiters) | bits 1..31 |
+| hardware locks | `IPC_LOCK_MUTEX` 0, `IPC_LOCK_SEM` 1, `IPC_LOCK_QUEUE` 2, `IPC_LOCK_MSG` 3 | `LOCK[4..15]`, via `lock_claim_unused()` |
+| doorbell bits | bit 0 (`IPC_EV_SYNC`, wakes waiters) | bits 1..31 |
+| mailbox RAM | `0x60001000`–`0x60001FFF` (pool, ring -- below) | `0x60000000`–`0x60000FFF` (`.shared`/`.shared_bss`) |
 
 The FIFO is not reserved: it carries any 32-bit word, from a single value or a
-command (for example `type << 24 | value`) to the number of a message-pool block.
+command (for example `type << 24 | value`) to the number of a message-pool
+block. A pool block's word is tagged in its top byte (`IPC_MSG_MARK`,
+`0xC1`), so `msg_recv()` can tell it from the program's own words; a program
+that mixes the two leaves that byte to the pool and decodes its own words
+itself, with `msg_from_word()` turning a word back into a block pointer.
 Messages of several words need a header and must be sent from one context (or
 with interrupts masked) so a handler's words cannot land in the middle; the
 receiver waits until the whole message is there.
@@ -298,7 +375,7 @@ Start-up (core0):
 ```c
 static const io_owner_t owners[] = {
     { DEV_UART, CORE0 }, { DEV_SPI1, CORE0 }, { DEV_I2C, CORE0 },
-    { DEV_SPI0, CORE1 }, { DEV_JA_GPIO, CORE1 },
+    { DEV_SPI, CORE1 }, { DEV_JA_GPIO, CORE1 }, { DEV_LED, SHARED },
 };
 
 int main(void)
@@ -364,14 +441,15 @@ if (m) { st7789_draw_line(m->y, m->data); msg_free(m); }
 
 ## IPC block
 
-Base `0x40030000`. Every register is reached through the IPC arbiter.
+Base `0x40030000`. Every register is reached through the IPC arbiter
+(implemented in step 2: `rtl/ipc.v` behind `rtl/arb2.v`).
 
 | Offset | Register | Access | Function |
 |---|---|---|---|
 | `0x000` | `CORE_ID` | RO | 0 or 1, the reading core |
-| `0x100 + 4n` | `LOCK[n]`, n = 0..15 | read / write | read: 1 = acquired now, 0 = held by another; write: release |
+| `0x100 + 4n` | `LOCK[n]`, n = 0..15 | read / write | read: 1 = acquired by this read, 0 = already held (by either core, so not recursive); write: release |
 | `0x140` | `LOCK_STATUS` | RO | bit n = lock n held |
-| `0x144` | `LOCK_OWNER` | RO | bit n = owner of lock n (0/1), valid when held |
+| `0x144` | `LOCK_OWNER` | RO | bit n = owner of lock n (0/1); 0 while free |
 | `0x148` | `LOCK_ERR` | W1C | bit n = released by a core that did not hold it |
 | `0x200` | `FIFO_ST` | RO, W1C | see below |
 | `0x204` | `FIFO_WR` | WO | push one word to the **other** core's RX FIFO |
@@ -381,20 +459,63 @@ Base `0x40030000`. Every register is reached through the IPC arbiter.
 | `0x304` | `DB_PEND` | RO, W1C | my pending doorbell bits |
 | `0x308` | `DB_IE` | RW | doorbell IRQ mask; IRQ 7 = `|(DB_PEND & DB_IE)` |
 | `0x400` | `CORE1_ENTRY` | RW, core0 only | core1's start address |
-| `0x404` | `CORE1_RUN` | RW, core0 only | bit 0: 1 = core1 released |
-| `0x408` | `C1_STATUS` | RO | bit 0 `started`, set by the core1 stub |
-| `0x500` | `IRQ_ROUTE` | RW | per routed IRQ, 2 bits {core1, core0}: bits 1:0 switch, 3:2 button |
-| `0x600` | `ACCESS[d]` | RW until locked | per peripheral d, 2 bits {core1, core0}: who may access it |
-| `0x680` | `ACCESS_LOCK` | write 1, sticky | freezes `ACCESS` and `IRQ_ROUTE` until reset |
+| `0x404` | `CORE1_RUN` | RW, core0 only | bit 0: 1 = core1 released; read bit 1 `STOPPING`: a stop is pending (below) |
+| `0x408` | `C1_STATUS` | RW, core1 only | bit 0 `started`, written by the core1 stub; reads 0 while core1 is held |
+| `0x500` | `IRQ_ROUTE` | RW, core0 only, until locked | per routed IRQ, 2 bits {core1, core0}: bits 1:0 switch, 3:2 button; reset `0x5` (both to core0) |
+| `0x600 + 4d` | `ACCESS[d]`, d = 0..9 | RW, core0 only, until locked | bits 1:0 {core1, core0}: who may access peripheral d; reset `01` (core0 only) |
+| `0x680` | `ACCESS_LOCK` | write 1, sticky, core0 only | freezes `ACCESS` and `IRQ_ROUTE` until reset |
 
 `FIFO_ST` bits: 0 `RX_VLD` (my RX holds data), 1 `TX_RDY` (the other RX is not
 full), 2 `TX_OVF` (pushed while full, sticky), 3 `RX_UDF` (popped while empty,
-sticky), 13:8 `RX_LVL` (0..32). The FIFOs are 2 × 32 × 32 bits of LUT RAM: the
-natural depth of 7-series distributed RAM, so 32 entries cost about the same
-logic as 8 (an estimate, to be confirmed in synthesis).
+sticky), 13:8 `RX_LVL` (0..32). The FIFOs are 2 × 32 × 32 bits of LUT RAM:
+the natural depth of 7-series distributed RAM, so 32 entries cost about the
+same logic as 8 (confirmed in synthesis: the IPC block costs about 610 LUTs
+in all, and the flow's FIFOs are `ram_style = "distributed"`).
+
+Peripheral numbers d for `ACCESS[d]`: 0 UART, 1 LED, 2 SW, 3 BTN, 4 SEG7, 5 SPI
+(JA), 6 SPI1 (JB), 7 JA-GPIO, 8 I2C, 9 SPICFG. Step 4 enforces them in
+`rtl/soc.v`; a refused access never reaches the peripheral's arbiter.
 
 Writes by core1 to the core0-only registers are ignored and recorded in core1's
-BUSFAULT.
+BUSFAULT. The IPC block refuses such an access, and the uncore acknowledges it
+exactly like an unmapped one (read 0, write dropped, `ext_unmapped` to the
+requesting tile), so the record carries the register's address and the access
+kind. The same refusal covers core0 writing `C1_STATUS` and any offset in the
+4 KB window that is no register (as an undecoded offset in a peripheral slot
+does). Writes to read-only registers, reads of `FIFO_WR`/`DB_SET` (0), and
+writes to `ACCESS`/`IRQ_ROUTE` after `ACCESS_LOCK` are ignored without a fault.
+
+Departures from the first draft, made in step 2: a `LOCK[n]` read by the core
+that already holds it returns 0, so a recursive acquire is visible rather than
+silently "succeeding" twice and then being undone by the first release;
+`IRQ_ROUTE`, `ACCESS` and `ACCESS_LOCK` are core0-only, since a mask the
+restricted core can rewrite (before the lock) catches none of that core's bugs,
+and core0 is the boot owner that sets them in `ipc_setup`; `C1_STATUS` gets a
+core1-only write path for the stub.
+
+**core1's side follows its reset.** While `CORE1_RUN` is 0, core1 holds no lock
+(its locks are released, otherwise a lock held when core0 stopped it would stay
+stuck: core0 may not release it), `started` reads 0, and an access from core1
+has no effect (picorv32 can still present one in the first cycle of its reset).
+The stop (core1 actually going into reset) also clears core1's RX FIFO,
+`DB_PEND`, `FIFO_IE`, `DB_IE` and sticky FIFO flags, once: words and doorbell bits
+core0 sends while core1 is held survive until it runs. core0's own RX FIFO is left
+for core0 to drain.
+
+**Stopping core1 is a handshake, not an instant.** If core1 is stalled inside a
+shared slave's multi-cycle access (a UART/SPI/I2C data write waiting for its byte),
+putting it into reset would abandon an access the peripheral has already latched:
+the byte still goes out, and a core0 access to the same peripheral arriving
+meanwhile could be acknowledged by the orphaned transfer's completion without its
+own byte ever being sent. So `CORE1_RUN ← 0` takes effect only when no shared
+arbiter is serving core1 an unfinished transaction. Until then `CORE1_RUN` reads
+bit 0 = 0, bit 1 = 1 (`STOPPING`); core1 may finish the transaction it has in
+flight but its requests to any other shared slave are held back, so the wait is
+bounded by one transaction (a byte time at the slowest divider). The clearing
+above happens at the real stop. Writing `CORE1_RUN ← 1` while `STOPPING` withdraws
+the request. Core1's requests to the shared slaves are also masked outright while
+it is in reset (picorv32's `mem_valid` can still be high in the first cycle of its
+reset). `core1_stop()` writes 0 and waits for `STOPPING` to clear, with a timeout.
 
 ## Peripherals
 
@@ -402,7 +523,18 @@ BUSFAULT.
 application that uses core1 hands peripherals to it in `ipc_setup`, before core1
 starts, then locks the assignment. An access by a core the mask does not allow
 is acknowledged like an unmapped access (reads return 0, writes are dropped)
-and recorded in that core's BUSFAULT.
+and recorded in that core's BUSFAULT. The refusal is made in the uncore before
+the peripheral's arbiter, so a refused access never touches the peripheral and
+never waits for the other core. The IPC block and the mailbox RAM are always open
+to both cores. Following the stop rule (see [IPC block](#ipc-block)), a core 0
+write that revokes core 1's bit takes effect for core 1's next access to that
+peripheral: one already in flight is let finish.
+
+Device numbers are the `ACCESS` indices: UART 0, LED 1, switches 2, buttons 3,
+7-segment 4, SPI (JA) 5, SPI1 (JB) 6, JA GPIO 7, I2C 8, SPICFG 9 (`DEV_*` in
+`ipc.h`). Owner values are the stored bits, `{core1, core0}`: `CORE0` 1, `CORE1` 2,
+`SHARED` 3. `ipc_setup` takes the interrupt routes in the same table, as
+`DEV_IRQ_SWITCH` and `DEV_IRQ_BUTTON` (with `NO_CORE` = 0 for no core at all).
 
 Suggested assignment for a two-core application:
 
@@ -425,12 +557,17 @@ overwrite each other's bits in a read-modify-write.
 |---|---|
 | 0 | the core's own timer |
 | 1, 2 | the core's own ebreak/illegal instruction, misaligned/bus error |
-| 3 | switch, if routed to this core |
-| 4 | button, if routed to this core |
+| 3 | switch, if routed to this core (`IRQ_ROUTE` bits 1:0, `{core1, core0}`) |
+| 4 | button, if routed to this core (`IRQ_ROUTE` bits 3:2) |
 | 5 | the core's own BUSFAULT |
 | 6 | IPC: my RX FIFO not empty |
 | 7 | IPC: doorbell |
 | 8..31 | free |
+
+A route selects the cores that see the source's level: one core, both, or none (the
+reset default is core 0 for both). With both selected each sees the same level, and
+whichever clears the source's `PEND` ends it for both, so sharing an interrupt is by
+agreement in software. The routes freeze with the ownership table.
 
 ## What core1 can and cannot do to core0
 
@@ -448,70 +585,153 @@ overwrite each other's bits in a read-modify-write.
 
 - New `fw/sdk/hal/ipc.h`: the two API layers above and
   `ipc_setup(owners, n, core1_main)`.
-- Linker script: RAM 32 KB and heap 16 KB per core, the `.shared` and
+- Linker script: RAM 32 KB and heap 32 KB per core, the `.shared` and
   `.shared_bss` sections at `0x60000000`; core0's `Reset_Handler` gains their copy
   and zero loops.
-- A core1 startup (`core1_entry`): stack and `gp`, copy the IRQ header and
-  `.data` from flash into core1's own RAM, zero `.bss`, call `core1_main`. It is
-  the existing `Reset_Handler` with a different last call.
-- Rules: no waiting call or `malloc` inside an interrupt handler; stdio on core0
-  only; check `fifo_can_send()` before `fifo_send`; never touch a pool block after
-  sending it; take several locks always in the same order.
+- A core1 startup (`core1_entry`, in `startup_picorv_soc.S`): stack and `gp`, copy
+  the IRQ header and `.data` from flash into core1's own RAM, zero `.bss`, call the
+  function `ipc_core1_fn` holds. It is the existing `Reset_Handler` with a
+  different last call, and without the `.shared`/`.shared_bss` loops or
+  `SystemInit()`; it is linked only by a program that calls `core1_start`.
+- Rules: no waiting call, `malloc` or sleeping (`__WFI`) inside an interrupt
+  handler -- only the non-blocking ones (`sem_post`, `mutex_try_lock`,
+  `queue_try_push/try_pop`, `msg_*`, `ring_put`, `ipc_log`); stdio on core0
+  only, core1 logs through `ipc_log()`; check `fifo_can_send()` before
+  `fifo_send`; never touch a pool block after sending it; take several locks
+  always in the same order; do not arm or unmask the timer across a waiting
+  call (the layer's timeout alarm owns it for the duration, see
+  [User API](#user-api)).
 
 ## BRAM budget
 
 | Memory | Blocks |
 |---|---|
 | 2 × private RAM 32 KB | 16 |
-| 2 × private heap 16 KB | 8 |
+| 2 × private heap 32 KB | 16 |
 | 2 × flash cache 8 KB | 4 |
 | boot ROM 8 KB | 2 |
 | mailbox RAM 8 KB | 2 |
-| **total** | **32 / 50** |
+| **total** | **40 / 50** (10 spare) |
 
-Today's single core uses 36 blocks (RAM 64 KB, heap 64 KB). The sizes are tile
-parameters: 18 spare blocks allow, for example, 48 KB of RAM per core (40 / 50).
+The single core used 36 blocks (RAM 64 KB, heap 64 KB). The sizes are tile
+parameters (`CORE0_*`/`CORE1_*_BITS` in `rtl/soc.v`). Measured on every
+example: at most ~10.5 KB of RAM (slideshow) and ~1.2 KB of heap (the `heap`
+example; no other example calls `malloc`). Step 1 shrank the heap to 16 KB and
+kept the RAM at 64 KB (48 blocks, which is what steps 1 to 5 built). The sizes
+are now 32 KB + 32 KB per tile (40 blocks, `RAMB36E1` 40 in
+`build/oss/synth.log`): the RAM is still about three times the largest need,
+the heap keeps being its own region so that a runaway allocator hits its own
+fault and never `.data`/`.bss`/the stack, and the eight freed blocks are
+headroom. `STACKADDR` is `0x20008000` and the bootloader borrows
+`0x20007000`–`0x20007FFF`. Both tiles get the same sizes: one firmware image
+and one linker script serve both cores, so anything that fits core0's RAM must
+fit core1's.
 
-## Verification plan
+## Verification
 
-- **Step 0 regression:** after splitting `soc.v` into tile + uncore with one
-  core, all eight existing `make sim*` targets must still pass, and `make
-  ossbit` must still build.
-- **`tb_ipc`:** both cores increment one lock-protected counter 10,000
-  times each; the result must be exactly 20,000. FIFO empty/full/overflow flags
-  and IRQ levels; doorbell set/clear; core1 start handshake; message-pool
-  alloc/free races with no lost blocks.
+- **Regression:** every `make sim*` target prints `RESULT: PASS` (the twelve
+  unit and SoC testbenches), `python3 tools/isp.py --selftest` passes, `make
+  firmware` builds, and `make ossbit` builds with `RAMB36E1` 40 and Fmax above
+  the 55 MHz floor (69.9 MHz after step 5).
+- **`tb_ipc`:** the IPC block and the shared-slave arbiters against two
+  bus-functional masters: lock mutual exclusion under contention, FIFO
+  empty/full/overflow flags and levels, IRQ levels, doorbell set/clear, the
+  core0-only rule, the GPIO aliases.
+- **`simdual` (the real SoC, four images):** `dualcore` (the start-up rules,
+  the mailbox RAM, the boot ROM's two ports), `dualcore_stop` (stopping core1
+  mid-transfer), `dualcore_own` (peripheral ownership, interrupt routing, the
+  aliases) and, since step 5, `dualcore_sync` (the upper API layer): both
+  cores increment one mutex-protected counter 10,000 times each from their
+  main loops and the testbench reads exactly 20,000 out of the mailbox RAM --
+  the increment is a read-modify-write, so any run where both cores held the
+  mutex at once comes up short. The same image covers the semaphore and queue
+  fed from core1's timer interrupt, the message pool (exhaustion, the
+  empty-FIFO `msg_recv() == NULL`, a three-block transfer both ways checked)
+  and the log ring (512 known characters through it while core0 drains,
+  then `ipc_log_drain()`). The counter check was mutation-checked: with the
+  mutex's internal lock skipped, it comes out at 77 instead of 20,000.
 - **Access mask:** a forbidden access must return 0, drop the write and record
   the address and kind in the right core's BUSFAULT; writes after the lock bit
   must have no effect.
-- **On the board:** a two-core slideshow (core0 reads the SD card, core1 draws),
-  with per-core cache hit/miss counters to see what the private caches cost.
+- **On the board:** `dualcore` and `dualcore_sync` pass (see "Open items and
+  risks"); a two-core slideshow (core0 reads the SD card, core1 draws), with
+  per-core cache hit/miss counters to see what the private caches cost, is
+  still open.
 
 ## Implementation order
 
+The detailed, authoritative order is the [implementation plan](dual-core-plan.md);
+in short:
+
 0. Split `soc.v` into a tile module and an uncore, still one core. No behaviour
    change; full regression.
-1. Second tile with private memories only; core1 held in reset.
-2. IPC block: `CORE_ID`, hardware locks, FIFOs, doorbell, run/entry, IRQ routing.
+1. Second tile with private memories only, core1 held in reset; the flash miss
+   arbiter.
+2. Shared-slave arbiters and the IPC block: `CORE_ID`, hardware locks, FIFOs,
+   doorbell, run/entry, the `IRQ_ROUTE`/`ACCESS` registers.
 3. Mailbox RAM, dual-port boot ROM with the core1 stub, `ipc.h`, the `.shared`
    section, core1 startup.
-4. Shared-slave arbiters, the flash miss arbiter, the access mask, the
-   `gpio_out` SET/CLR/XOR aliases.
-5. Board measurements.
+4. The access mask and IRQ routing enforced, the `gpio_out` SET/CLR/XOR aliases.
+5. Upper API layer and documentation; then board measurements.
 
 ## Open items and risks
 
-- **Memory sizes.** Shrinking today's 64 KB RAM and 64 KB heap to 32 KB and 16 KB
-  must be checked against the existing examples (`heap`, `slideshow`,
-  `audio_dac` use the heap). If they do not fit, core0 can be given larger
-  memories by parameter; capability stays symmetric.
-- **Logic and timing:** LUT use is estimated to rise from about 20 % to 35–40 %;
-  not measured. The arbiters lengthen the address path; 50 MHz is expected to be
-  comfortable (90 MHz today) but this must be confirmed.
-- **The `soc.v` split** is the riskiest step and is done first, on its own.
-- **Dual-port boot ROM** inference in the open-source flow (yosys + nextpnr) is
-  untested; if it does not infer, the ROM gets a 2:1 arbiter like the other
-  shared slaves.
+Steps 0-5 ran in simulation and in the open-source bitstream flow; step 6, the
+board, has been started and is **partly done**.
+
+- **Verified on a Basys 3** (the 40-RAMB36 bitstream, written to the flash with
+  `make ossflash` and configured from it after a power cycle; each program
+  uploaded with `tools/isp.py` through the unchanged bootloader on core 0):
+  `blink`, `seg7`, `switches`, `muldiv` (all 28 result words equal the host's
+  expected values), `heap` (the 32 KB heap: list, `malloc`, the oversized
+  `malloc` returning NULL) and `st7789` (a 240x240 display on Pmod JA, SPI at
+  25 MHz plus the DC/RST pins of the rewritten `gpio_out` block: the frame
+  counter climbs) and `slideshow` (an SD card on Pmod JB through `SPI1` and
+  FatFs, ten `imgN.raw` frames streamed with multi-block reads to the display
+  on Pmod JA, shown with the right colours), and the two-core images `dualcore` and
+  `dualcore_sync`, which both reported `0x600D` on the LEDs -- every check
+  passed, including core 1's start-up through the boot ROM stub, private versus
+  shared memories, the access mask refusing core 1's LED accesses, both ROM
+  ports read at once, a restart of core 1, and the mutex-protected counter
+  reaching exactly 20,000 from both cores, plus the semaphore, queue, message
+  pool and log ring.
+- **Not verified on the board:** a two-core program that drives a display or an
+  SD card (every board run so far used core 0 only for those); `audio_dac` (the
+  I2C DAC was not attached); per-core cache hit/miss counters (not
+  implemented); behaviour over a long run or across temperature; the UART
+  output of `dualcore_sync`'s final log drain and of `slideshow`'s start-up
+  lines (only the LED verdicts and what the display showed were observed).
+- **Quad SPI reads:** the flash caps the plain `0x03` opcode at 40 MHz and the
+  50 MHz system clock keeps SCK at 25 MHz; enabling `spimemio`'s quad mode
+  needs firmware that sets the flash's own Quad-Enable bit first (out of
+  scope, see the README). The miss arbiter in front of `spimemio` is
+  mode-agnostic.
+- **Timing:** Fmax went from 87 MHz (step 1) to 66 MHz (step 2), 63.2 MHz
+  (step 3: the mailbox RAM, the second ROM port and the stop handshake),
+  65.5 MHz (step 4: the access-mask enforcement) and 69.9 MHz after step 5
+  (no RTL change; placement variance). Still above the 55 MHz floor the plan
+  sets; the critical path is a tile's address through the IPC arbiter's
+  combinational grant into the IPC block's state. If a later step eats the
+  margin, the IPC block can register its request (one wait state per IPC
+  access) to cut that path.
+- **The upper layer's timeout alarm** is built on the core's own one-shot
+  timer: its pending bit is latched and software cannot clear it, so after a
+  timeout the layer's waits poll instead of sleeping until the program takes
+  an interrupt of its own (see [User API](#user-api)). A future picorv32
+  change with a clearable pending register would remove that trade.
+
+Resolved along the way: memory sizes (step 1: RAM 64 KB and heap 16 KB per
+core; now RAM 32 KB and heap 32 KB, [BRAM budget](#bram-budget)); the `soc.v` split (step 0, done first and
+on its own); the dual-port boot ROM (step 3: yosys maps the two read ports
+onto the same two RAMB36E1 in true dual-port mode, the same 2 blocks as the
+single-port ROM, and `make simdual` checks every read through both ports
+against the array, including cycles where both cores read at once); LUT use
+(7,489, 36 %, after step 1; 8,747 after step 2; 8,773 after step 3 -- the IPC
+block about 610 LUTs, the twelve shared-slave arbiters about 650; one arbiter
+for the whole uncore would save about 250 LUTs but measured 57 MHz instead of
+66, since its grant then steers a full 32-bit address into every slave's
+decode). A peer RAM window at `0x50000000` was in the first draft and was
+never built: nothing needed it.
 
 ## Where these ideas come from
 
@@ -520,13 +740,13 @@ production microcontrollers (from memory, not checked against datasheets):
 
 | Here | Similar to |
 |---|---|
-| hardware locks, read = acquire | RP2040 SIO spinlocks (a core without atomics, like picorv32), STM32H7 HSEM |
+| hardware locks, read = acquire | RP2040 SIO spinlocks (a core without atomics, like picorv32) |
 | `mutex`/`semaphore`/`queue` on top of the locks, numbers reserved for the SDK | RP2040 SDK (`mutex_t`, `semaphore_t`, `queue_t`, reserved spinlock IDs) |
-| two FIFOs with IRQ | RP2040 SIO FIFOs (8 deep there), NXP Messaging Unit, STM32 IPCC |
+| two FIFOs with IRQ | RP2040 SIO FIFOs (8 deep there), NXP Messaging Unit |
 | doorbell as the wake-up | the inter-processor interrupt an OS uses inside its semaphores |
-| core1 held, started by core0 with an entry address | RP2040, STM32H7, nRF5340 |
-| private fast memory per core | STM32H7 TCM, AURIX scratchpads |
+| core1 held, started by core0 with an entry address | RP2040, nRF5340 |
+| private fast memory per core | AURIX scratchpads |
 | per-peripheral access mask | NXP XRDC/RDC, AURIX ACCEN, nRF5340 SPU |
-| IRQ routing | ESP32 interrupt matrix, RP2040 per-core NVIC |
-| GPIO SET/CLR/XOR | RP2040 SIO GPIO, STM32 BSRR |
+| IRQ routing | ESP32 interrupt matrix, RP2040 per-core interrupt enables |
+| GPIO SET/CLR/XOR | RP2040 SIO GPIO |
 | core1 prints through core0 | OpenAMP / RPMsg virtual UART |

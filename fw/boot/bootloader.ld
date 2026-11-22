@@ -6,13 +6,20 @@
  * flash access is bitbanged through SPIMEM->CFG, never the memory-mapped
  * window), and everything fits in two small, fixed regions:
  *
- *   ROM 0x1FFF0000 .. 0x1FFF1FFF (8 KB): .text/.rodata, execute in place,
- *     read-only -- rtl/soc.v drops writes to this window (acked, never
- *     applied). PROGADDR_RESET = 0x1FFF0000 == _start (see bootrom_sel in
- *     rtl/soc.v).
+ *   ROM 0x1FFF0000 .. 0x1FFF1EFF (the first 7.75 KB of the 8 KB boot ROM):
+ *     .text/.rodata, execute in place, read-only -- rtl/soc.v drops writes to
+ *     this window (acked, never applied). PROGADDR_RESET = 0x1FFF0000 ==
+ *     _start (core 0's PROGADDR_RESET_L in rtl/soc.v).
  *
- *   RAM 0x2000F000 .. 0x2000FFFF (4 KB): .data (copied from ROM by
- *     startup_boot.S)/.bss/stack, borrowed from the TOP of the 64 KB app
+ *   STUB 0x1FFF1F00 .. 0x1FFF1FFF (the last 256 bytes of the boot ROM): core
+ *     1's start-up stub, its reset vector (PROGADDR_RESET_C1 in rtl/soc.v).
+ *     It shares the ROM image but nothing else with the bootloader: no RAM,
+ *     no UART, no flash bit-bang -- see startup_boot.S. Core 1 is held in
+ *     reset until core 0 starts it, so the bootloader never runs alongside
+ *     it, and the stub never runs at all in a single-core system.
+ *
+ *   RAM 0x20007000 .. 0x20007FFF (4 KB): .data (copied from ROM by
+ *     startup_boot.S)/.bss/stack, borrowed from the TOP of the 32 KB app
  *     BRAM -- the app reinitialises the whole of BRAM itself once it
  *     starts, so nothing here needs to survive the jump to it.
  */
@@ -22,11 +29,12 @@ ENTRY(_start)
 
 MEMORY
 {
-  ROM (rx) : ORIGIN = 0x1FFF0000, LENGTH = 8K
-  RAM (rw) : ORIGIN = 0x2000F000, LENGTH = 4K
+  ROM  (rx) : ORIGIN = 0x1FFF0000, LENGTH = 0x1F00
+  STUB (rx) : ORIGIN = 0x1FFF1F00, LENGTH = 0x100
+  RAM (rw) : ORIGIN = 0x20007000, LENGTH = 4K
 }
 
-_stack_top = ORIGIN(RAM) + LENGTH(RAM);   /* 0x20010000, == STACKADDR in rtl/soc.v */
+_stack_top = ORIGIN(RAM) + LENGTH(RAM);   /* 0x20008000, == STACKADDR in rtl/soc.v */
 
 SECTIONS
 {
@@ -69,6 +77,14 @@ SECTIONS
 
   _end = .;
 
+  /* Core 1's reset vector. KEEP: nothing in the bootloader references it, so
+   * --gc-sections would drop it. objcopy pads the gap before it with zeros,
+   * so the image is one flat 8 KB with the stub at its end. */
+  .core1_stub : ALIGN(4)
+  {
+    KEEP(*(.core1_stub))
+  } > STUB
+
   /DISCARD/ : { *(.comment) *(.note) *(.note.*) *(.eh_frame) *(.eh_frame_hdr) }
 }
 
@@ -76,7 +92,9 @@ SECTIONS
  * overflowing ROM would already fail as a native "region overflowed"
  * error; _erom's explicit check just gives that failure a clearer message. */
 ASSERT(_start == 0x1FFF0000,                  "ERROR: bootloader entry != PROGADDR_RESET (rtl/soc.v)")
-ASSERT(_erom <= ORIGIN(ROM) + LENGTH(ROM),     "ERROR: bootloader image overflows the 8K boot ROM")
+ASSERT(_erom <= ORIGIN(ROM) + LENGTH(ROM),     "ERROR: bootloader image overflows the boot ROM below core 1's stub (7.75K)")
+ASSERT(core1_stub == 0x1FFF1F00,               "ERROR: core 1 stub != PROGADDR_RESET_C1 (rtl/soc.v, CORE1_STUB_ADDR in picorv_soc.h)")
+ASSERT(SIZEOF(.core1_stub) <= 0x100,           "ERROR: core 1 stub overflows its 256 bytes")
 ASSERT(_ebss <= ORIGIN(RAM) + LENGTH(RAM),     "ERROR: bootloader .bss overflows its 4K RAM")
 ASSERT((_edata - _sdata) % 4 == 0,             "ERROR: bootloader .data is not word-sized")
 

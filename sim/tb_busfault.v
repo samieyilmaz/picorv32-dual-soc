@@ -4,7 +4,7 @@
  * dump.
  *
  * `fault` is driven here as a single-clock pulse for every legitimate test
- * case, mirroring the contract rtl/soc.v's `fault_strobe = unmapped_sel &&
+ * case, mirroring the contract rtl/tile.v's `fault_strobe = unmapped_sel &&
  * mem_ready` provides in the real SoC (see the long comment there for why
  * that is exactly one cycle, never two, for a single transaction).
  *
@@ -14,10 +14,10 @@
  *      spuriously double-count a properly-qualified single access -- the
  *      whole point of the once-per-transaction strobe requirement.
  *   1b. Documents the failure mode the above guards against: a fault held
- *       for TWO cycles (i.e. soc.v's contract violated) is correctly seen
+ *       for TWO cycles (i.e. tile.v's contract violated) is correctly seen
  *       by this module as two separate faults and DOES set overflow. Not a
  *       defect -- proof that busfault.v's correctness depends on the
- *       contract, which is exactly why soc.v goes to the trouble of
+ *       contract, which is exactly why tile.v goes to the trouble of
  *       deriving the strobe from mem_ready instead of the raw decode.
  *   2. ADDR/INFO hold the faulting address and the correct write/fetch
  *      flags, for a read fault, a write fault, and an instruction-fetch
@@ -163,7 +163,7 @@ module tb_busfault;
         end
     endtask
 
-    /* A single-clock fault strobe -- the contract rtl/soc.v guarantees for
+    /* A single-clock fault strobe -- the contract rtl/tile.v guarantees for
      * a real transaction (see the file header comment). */
     task pulse_fault;
         input [31:0] a;

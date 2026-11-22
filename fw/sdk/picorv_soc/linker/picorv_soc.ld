@@ -34,11 +34,41 @@
  *     boot ROM landed, PROGADDR_RESET points at 0x1FFF0000 (fw/boot/
  *     bootloader.ld) and the bootloader jumps here.
  *
- *   HEAP 0x30000000 .. 0x3000FFFF: a second, independent rtl/bram.v
- *     instance (64 KB), dedicated to the heap and nothing else -- no code,
+ *   HEAP 0x30000000 .. 0x30007FFF: a second, independent rtl/bram.v
+ *     instance (32 KB), dedicated to the heap and nothing else -- no code,
  *     .data, .bss or stack is ever placed here. _heap_start/_heap_end
  *     bound the whole region; fw/sdk/picorv_soc/source/syscalls.c's _sbrk()
  *     bump-allocates between them for newlib-nano's malloc().
+ *
+ *   SHARED 0x60000000 .. 0x60001FFF: the 8 KB mailbox RAM, the one memory
+ *     both cores see (rtl/soc.v MBOX_BASE; every other address means each
+ *     core's OWN BRAM). Two sections live there, the shared counterparts of
+ *     .data and .bss:
+ *       .shared      initialised variables (__SHARED, core_picorv32.h): VMA in
+ *                    the mailbox RAM, LMA in flash (AT > FLASH, right behind
+ *                    .data's image); core 0's Reset_Handler copies it
+ *       .shared_bss  NOLOAD, zeroed by core 0's Reset_Handler (__SHARED_BSS)
+ *     Both exist on purpose: an initialiser in a NOLOAD-only section would be
+ *     silently discarded by the linker, while a variable that needs no
+ *     initial value in .shared would cost its bytes in flash. ONLY core 0
+ *     initialises them, before main() and so before core 1 can run; core 1's
+ *     start-up (core1_entry in startup_picorv_soc.S) never touches them, or
+ *     each restart of core 1 would reset the shared state under core 0's
+ *     feet. Both are empty in a program that uses neither, and the loops
+ *     then do nothing.
+ *
+ *   Both sizes are core0's tile parameters in rtl/soc.v (CORE0_BRAM_BITS,
+ *     CORE0_HEAP_BITS, and the STACKADDR derived from the first) and must
+ *     be kept in sync with them by hand; the ASSERTs at the end catch a
+ *     LENGTH edited here alone, not an RTL edit. The sizes have changed
+ *     twice. The single core had a 64 KB BRAM and a 64 KB heap. With two CPU
+ *     tiles on the device's 50 RAMB36 the heap was cut to 16 KB, the memory
+ *     nothing used, and the BRAM stayed 64 KB. Then both were set to 32 KB:
+ *     measured use is at most ~10.5 KB of BRAM and ~1.2 KB of heap, so the
+ *     BRAM halves and the heap doubles (the heap stays its own region so a
+ *     runaway allocator faults there, never in .data/.bss/stack); the freed
+ *     blocks are headroom (see rtl/soc.v's "CPU tiles" for the budget).
+ *     core1's tile has the same sizes, so this one script describes both.
  *
 
  * KEEP() is load-bearing for .isr_vector/.itcm/.boot: the firmware links
@@ -50,7 +80,7 @@
  * The FLASH origin below is a CPU address. rtl/soc.v biases the flash window
  * by +2MB (its FLASH_PHYS_BASE parameter), so CPU 0x08000000 reads physical
  * flash offset 0x00200000, above the FPGA bitstream. This FLASH origin must
- * be kept in sync by hand against rtl/soc.v's FLASH_BASE localparam and the
+ * be kept in sync by hand against rtl/tile.v's FLASH_BASE localparam and the
  * rest of the +2MB bias's copies -- there is no mechanical check for it any
  * more.
  */
@@ -60,8 +90,9 @@ ENTRY(Reset_Handler)
 
 MEMORY
 {
-  BRAM  (rw) : ORIGIN = 0x20000000, LENGTH = 64K
-  HEAP  (rw) : ORIGIN = 0x30000000, LENGTH = 64K
+  BRAM  (rw) : ORIGIN = 0x20000000, LENGTH = 32K
+  HEAP  (rw) : ORIGIN = 0x30000000, LENGTH = 32K
+  SHARED (rw) : ORIGIN = 0x60000000, LENGTH = 8K
   FLASH (rx) : ORIGIN = 0x08000000, LENGTH = 2M
 }
 
@@ -158,6 +189,27 @@ SECTIONS
 
   _end = .;
 
+  /* The mailbox RAM's two sections (see the header). .shared is initialised
+   * from flash like .data, with its image placed right behind .data's in the
+   * flash region; ALIGN(4) so core 0's word-copy loop is exact. */
+  .shared 0x60000000 : ALIGN(4)
+  {
+    _sshared = .;
+    *(.shared .shared.*)
+    . = ALIGN(4);
+    _eshared = .;
+  } > SHARED AT > FLASH
+
+  _shared_load_start = LOADADDR(.shared);
+
+  .shared_bss (NOLOAD) : ALIGN(4)
+  {
+    _sshared_bss = .;
+    *(.shared_bss .shared_bss.*)
+    . = ALIGN(4);
+    _eshared_bss = .;
+  } > SHARED
+
   /DISCARD/ : { *(.comment) *(.note) *(.note.*) *(.eh_frame) *(.eh_frame_hdr) }
 }
 
@@ -168,16 +220,31 @@ ASSERT(_edata <= ORIGIN(BRAM) + LENGTH(BRAM), "ERROR: .data overflows BRAM")
 ASSERT(_ebss  <= ORIGIN(BRAM) + LENGTH(BRAM), "ERROR: .bss overflows BRAM")
 ASSERT((_edata - _sdata) % 4 == 0, "ERROR: .data is not word-sized")
 
-/* Interrupt hard guards: the layout must match rtl/soc.v exactly. */
+/* Interrupt hard guards: the layout must match rtl/tile.v exactly. */
 ASSERT(_sivt == 0x20000000,           "ERROR: vector table must start at the BRAM base")
 ASSERT(_eivt - _sivt == 128,          "ERROR: vector table must be exactly 32 words")
-ASSERT(ADDR(.itcm) == 0x20000080,     "ERROR: .itcm VMA != PROGADDR_IRQ in rtl/soc.v")
+ASSERT(ADDR(.itcm) == 0x20000080,     "ERROR: .itcm VMA != PROGADDR_IRQ in rtl/tile.v")
 ASSERT(_irq_stub == 0x20000080,       "ERROR: _irq_stub is not first in .itcm (PROGADDR_IRQ)")
 ASSERT(LOADADDR(.boot) == 0x08001000, "ERROR: .boot LMA != APP_ENTRY_ADDR in picorv_soc.h")
 ASSERT(_eitcm - _sivt <= 0x1000,      "ERROR: .isr_vector + .itcm overflow the 4K header")
 ASSERT(LOADADDR(.itcm) == _ivt_load_start + 128, "ERROR: table+.itcm not contiguous in flash -- Reset_Handler copies both with one loop")
 ASSERT(_irq_stack_top <= _stack_top,  "ERROR: .bss + IRQ stack collide with the main stack")
 
-/* Heap hard guard: the layout must match rtl/soc.v's HEAP_BASE/HEAP_BITS exactly. */
-ASSERT(_heap_start == 0x30000000,     "ERROR: _heap_start != HEAP_BASE in rtl/soc.v")
-ASSERT(_heap_end - _heap_start == 64K, "ERROR: heap size != HEAP_BITS in rtl/soc.v")
+/* BRAM/heap hard guards: the layout must match rtl/tile.v's BRAM_BASE/HEAP_BASE
+ * and rtl/soc.v's CORE0_BRAM_BITS/CORE0_HEAP_BITS exactly. */
+ASSERT(_stack_top == 0x20008000,      "ERROR: _stack_top != STACKADDR (top of BRAM, CORE0_BRAM_BITS in rtl/soc.v)")
+ASSERT(_heap_start == 0x30000000,     "ERROR: _heap_start != HEAP_BASE in rtl/tile.v")
+ASSERT(_heap_end - _heap_start == 32K, "ERROR: heap size != CORE0_HEAP_BITS in rtl/soc.v")
+
+/* Mailbox RAM guards: the layout must match rtl/soc.v's MBOX_BASE/MBOX_BITS.
+ * The two sections start at the region's base and must fit the LOWER half of
+ * it together; the UPPER half (0x60001000 up) is the IPC header's fixed
+ * SDK region (message pool, log ring -- IPC_SDK_MBOX in fw/sdk/hal/ipc.h),
+ * which the linker does not place and so cannot otherwise see. The native
+ * region-overflow check would also catch an overflow of the whole region,
+ * but .shared_bss is NOLOAD and these give the failure a clear message. */
+ASSERT(_sshared == 0x60000000,        "ERROR: .shared must start at the mailbox RAM base (MBOX_BASE in rtl/soc.v)")
+ASSERT(_eshared_bss <= 0x60001000,    "ERROR: .shared + .shared_bss overflow the mailbox RAM's lower half (the upper half is the IPC SDK region, ipc.h)")
+ASSERT(LENGTH(SHARED) == 8K,          "ERROR: mailbox RAM size != MBOX_BITS in rtl/soc.v")
+ASSERT((_eshared - _sshared) % 4 == 0, "ERROR: .shared is not word-sized")
+ASSERT(_sshared_bss == _eshared,      "ERROR: .shared_bss must follow .shared directly")

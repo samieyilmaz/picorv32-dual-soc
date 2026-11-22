@@ -4,8 +4,8 @@ Everything below the CPU address decode: each block's registers, pins and quirks
 
 ## Heap BRAM
 
-`0x30000000`–`0x3000FFFF` is a second, independent `rtl/bram.v` instance
-(same 64 KB module as the main BRAM in the [Memory map](memory-map.md), just instantiated again with its
+`0x30000000`–`0x30007FFF` is a second, independent `rtl/bram.v` instance
+(32 KB, the same module as the main BRAM in the [Memory map](memory-map.md), just instantiated again with its
 own `sel`/`ready`), dedicated to the heap and nothing else — no code,
 `.data`, `.bss` or stack is ever placed here. It is a separate block rather
 than space carved out of the existing BRAM specifically so a runaway
@@ -73,7 +73,7 @@ picolibc was evaluated too (a from-scratch `.text`/`.data`/`.bss`
 `ilp32` target): it beats the vendor toolchain's full newlib by a wide
 margin, but only modestly beats a *properly built* newlib-nano overall,
 and newlib-nano actually wins on `.bss` — the number that matters most
-here, since that's what comes out of the 64 KB BRAM budget (`.text` is
+here, since that's what comes out of the 32 KB BRAM budget (`.text` is
 free either way; it executes in place from the 2 MB flash window). Given
 that and picolibc's added build-time cost (a vendored submodule, a
 meson/ninja dependency), newlib-nano was kept as the simpler choice.
@@ -253,7 +253,7 @@ bottom row, same FatFs stack as [SD card](#sd-card-pmod-jb-and-fatfs)
 below) out through the DAC — the two buses share Pmod JB (top row for
 I2C, bottom row for SPI1) but are otherwise unrelated. The file is
 streamed `K_CHUNK` (512 B, one FAT sector) at a time, since a couple of
-minutes of audio at this format is well past either 64 KB BRAM region;
+minutes of audio at this format is well past either BRAM region;
 each sample write is paced against the CPU cycle counter rather than a
 timer IRQ, since `mcp4725_write()`'s own I2C transfer already takes most
 of one 11025 Hz sample period. Turn an ordinary audio file into the
@@ -283,6 +283,18 @@ peripherals through software separately.
 | Offset | Name | Access | Meaning |
 |---|---|---|---|
 | `+0x0` | `OUT` | RW | bit0 `DC`, bit1 `RST` — direct levels, no inversion; bits `[31:2]` read 0 |
+| `+0x4` | `OUT_SET` | WO | `OUT \|= value` in one bus write; reads return `OUT` |
+| `+0x8` | `OUT_CLR` | WO | `OUT &= ~value`; reads return `OUT` |
+| `+0xC` | `OUT_XOR` | WO | `OUT ^= value`; reads return `OUT` |
+
+The same four registers exist on the LED block (`GPIO`, `0x40020000`), which
+is the same `gpio_out` with 16 bits. The three aliases change only the bits
+written (and only in the byte lanes `wstrb` enables) in a single bus write, so
+changing one bit no longer takes a read-modify-write — the sequence that loses
+a bit when the other core changes a different bit of the same block in
+between. Two cores writing different bits of one block in the same cycle lose
+neither change, because the block's arbiter serves them one after the other.
+`gpio_pin_set()`/`gpio_pin_clear()` in `gpio_out.h` use `OUT_SET`/`OUT_CLR`.
 
 Pins: `JA_GPIO`'s `OUT` drives JA's top row, `ja_gpio_dc` → H1 (JA7),
 `ja_gpio_rst` → K2 (JA8) — JA9/JA10 are left free.
@@ -417,8 +429,8 @@ The reason this needs `st7789_image_begin()`/`st7789_image_write()`
 instead of the simpler `st7789_draw_image()` (see the ST7789 section
 above) is a memory constraint specific to this SoC: a full frame is
 115200 bytes, but neither BRAM region — the main one (`.data`/`.bss`/
-stack) or the dedicated heap one — is even as large as *one* frame (64 KB
-each; see [Memory map](memory-map.md#memory-map) and [Heap BRAM](#heap-bram)). There is
+stack) or the dedicated heap one — is even as large as *one* frame (32 KB
+and 32 KB; see [Memory map](memory-map.md#memory-map) and [Heap BRAM](#heap-bram)). There is
 nowhere on this board to hold a whole decoded frame at once, so each one
 is read off the card and pushed to the display 512 bytes (one FAT sector)
 at a time, with only that one small chunk ever in memory.
@@ -487,3 +499,75 @@ deliberately **not** cleared by `SystemInit()` — see the comment there
 caused is real information an app should see, not something to paper over.
 `make simisp` confirms the bootloader itself causes zero unmapped accesses,
 so this never fires in practice.
+
+## IPC block
+
+The inter-core block (`0x40030000`, `rtl/ipc.v`, IRQ 6 and 7, shared by both
+cores behind its own `rtl/arb2.v`) is what the two tiles talk through; the
+design rationale, the two API layers built on it and the ownership model are
+in [Dual-core design](dual-core-design.md), and the drivers in
+`fw/sdk/hal/ipc.h`. Its registers, as built:
+
+| Offset | Register | Access | Function |
+|---|---|---|---|
+| `+0x000` | `CORE_ID` | RO | `0` or `1`: the core reading it |
+| `+0x100 + 4n` | `LOCK[n]`, n = 0..15 | RW | read: 1 = **acquired by this read**, 0 = already held (by either core, so not recursive); write: release |
+| `+0x140` | `LOCK_STATUS` | RO | bit n = lock n held |
+| `+0x144` | `LOCK_OWNER` | RO | bit n = owner of lock n (`0`/`1`), 0 while free |
+| `+0x148` | `LOCK_ERR` | RW1C | bit n = released by a core that did not hold it |
+| `+0x200` | `FIFO_ST` | RO / W1C | bit 0 `RX_VLD` (my RX holds data), 1 `TX_RDY` (the other RX is not full), 2 `TX_OVF` (sticky), 3 `RX_UDF` (sticky), 13:8 `RX_LVL` (0..32) |
+| `+0x204` | `FIFO_WR` | WO | push one word into the **other** core's RX FIFO |
+| `+0x208` | `FIFO_RD` | RO | pop one word from **my** RX FIFO (0 if empty) |
+| `+0x20C` | `FIFO_IE` | RW | bit 0: IRQ 6 (my RX not empty) enable |
+| `+0x300` | `DB_SET` | WO | OR the written mask into the **other** core's `DB_PEND` |
+| `+0x304` | `DB_PEND` | RO / W1C | my pending doorbell bits |
+| `+0x308` | `DB_IE` | RW | my doorbell IRQ mask: IRQ 7 = `\|(DB_PEND & DB_IE)` |
+| `+0x400` | `CORE1_ENTRY` | RW, core0 only | where core1 jumps after its boot-ROM stub |
+| `+0x404` | `CORE1_RUN` | RW, core0 only | bit 0: 1 = core1 released; read bit 1 `STOPPING`: a stop is pending |
+| `+0x408` | `C1_STATUS` | RW, core1 only | bit 0 `started`, written by the core1 stub; reads 0 while core1 is held |
+| `+0x500` | `IRQ_ROUTE` | RW, core0 only, until locked | bits 1:0 switch (IRQ 3), 3:2 button (IRQ 4), each `{core1, core0}`; reset `0x5` (both to core0) |
+| `+0x600 + 4d` | `ACCESS[d]`, d = 0..9 | RW, core0 only, until locked | bits 1:0 `{core1, core0}`: who may use peripheral d; reset `01` (core0 only) |
+| `+0x680` | `ACCESS_LOCK` | W, sticky, core0 only | write 1: freezes `ACCESS` and `IRQ_ROUTE` until reset |
+
+**Ownership model.** Every peripheral the CPU can reach (all of the table
+above except the IPC block itself) is owned by the access mask: `ipc_setup()`
+writes `ACCESS[d]` for each peripheral (UART 0, LED 1, switches 2, buttons 3,
+7-segment 4, SPI/JA 5, SPI1/JB 6, JA-GPIO 7, I2C 8, `SPICFG` 9 — the `DEV_*`
+values in `ipc.h`), locks the assignment, and starts core1. After reset every
+peripheral is core0's, so a program that never calls `ipc_setup()` behaves
+exactly like the single-core SoC. The mask is **enforced in the uncore,
+before the peripheral's arbiter** (`rtl/soc.v`, "Peripheral ownership"): an
+access by a core the mask does not allow never touches the peripheral and
+never waits for the other core — it is acknowledged like an unmapped access
+(reads return 0, writes are dropped) and recorded in that core's own
+`BUSFAULT`. The IPC block and the mailbox RAM are always open to both cores.
+Because the decision is made from the registers on every access, revoking
+core1's bit takes effect for its next access to that peripheral — one already
+in flight is let finish, the same rule as the stop handshake below.
+
+**Refusals inside the block.** The IPC block refuses with `err` (which
+`rtl/soc.v` ORs into that tile's `ext_unmapped`, so the access is acknowledged
+and the requesting core's BUSFAULT records it): a write by core1 to any of the
+core0-only registers, a write by core0 to `C1_STATUS`, and any offset in the
+4 KB window that is no register (an unimplemented IPC offset faults like an
+undecoded offset in any other peripheral slot, not a silent zero). Writes to
+read-only registers, reads of `FIFO_WR`/`DB_SET` (0), and writes to
+`ACCESS`/`IRQ_ROUTE` after `ACCESS_LOCK` are ignored without a fault.
+
+**One access at a time, and that is the whole synchronisation story.** The
+block serves exactly one bus transaction per cycle and every transaction
+completes in the cycle it is granted, so a `LOCK[n]` read tests and sets in
+one indivisible step — the one atomic operation a CPU without atomic
+instructions has. Core1's side follows its reset: while `CORE1_RUN` is 0 it
+holds no lock (its locks are released, so a lock held when core0 stopped it
+cannot stay stuck), `started` reads 0, and an access from it has no effect.
+
+**Stopping core1 is a handshake.** `CORE1_RUN <- 0` takes effect only once no
+shared arbiter is serving core1 an unfinished transaction (a UART/SPI/I2C
+data write waiting for its byte): until then `CORE1_RUN` reads bit 0 = 0,
+bit 1 = 1 (`STOPPING`), core1 finishes the transaction in flight and starts
+no new one, and core0's `core1_stop()` waits for it with a timeout. Writing
+`CORE1_RUN <- 1` while `STOPPING` withdraws the request. The stop itself
+releases core1's locks and clears its RX FIFO, `DB_PEND`, `FIFO_IE`, `DB_IE`
+and sticky FIFO flags, once — words and doorbell bits core0 sends while core1
+is held survive until it runs.

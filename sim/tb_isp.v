@@ -1,5 +1,5 @@
-/* End-to-end UART in-system-programmer test: the real RTL (soc.v, bootrom.v)
- * against sim/spiflash_rw.v, a writable flash model, with the flash left
+/* End-to-end UART in-system-programmer test: the real RTL (soc.v, tile.v,
+ * bootrom.v) against sim/spiflash_rw.v, a writable flash model, with the flash left
  * fully erased except one sentinel byte at physical 0x100000 (well below the
  * app region) that must never be touched.
  *
@@ -17,7 +17,7 @@
  * behaviour, not about a real app executing afterward. This proves:
  *   - with an erased app region and no sync burst, the bootloader waits out
  *     BOOT_WAIT_CYCLES and stays in its command loop without ever touching
- *     the memory-mapped flash window (rtl/soc.v's flash_sel) -- see the
+ *     the memory-mapped flash window (rtl/tile.v's flash_sel) -- see the
  *     plan's invariant
  *   - sync also works from inside the command loop (not just
  *     wait_for_sync()), matching a host that (re)connects after the board
@@ -35,6 +35,10 @@
  *     (what the CPU does with the synthetic bytes after that first fetch is
  *     not this test's concern -- a real compiled app is covered by hardware
  *     verification instead, see docs/verification.md)
+ *   - tile 1, held in reset, makes no bus access at all over the whole run
+ *     -- no mem_valid, no ext_valid, never served by a shared-slave
+ *     arbiter, no cache miss request, never granted by the flash arbiter --
+ *     while tile 0's first line fill goes through that arbiter (check 12)
  *
  * Wire protocol reference: the plan's "Wire protocol" section, mirrored
  * here, in fw/boot/boot.c and in tools/isp.py -- all three must agree.
@@ -173,7 +177,7 @@ module tb_isp #(
     integer errors = 0;
 
     /* Latches the very first instruction fetch that ever lands in the flash
-     * window (rtl/soc.v's flash_sel decode -- watched directly, so this
+     * window (rtl/tile.v's flash_sel decode -- watched directly, so this
      * monitor carries no copy of the window's address bits). Before
      * 'G' this must never fire (the invariant); after 'G' it must fire
      * exactly once, at 0x08001000, with the cache still perfectly cold. */
@@ -183,14 +187,42 @@ module tb_isp #(
     reg [31:0] flash_first_misses;
 
     always @(posedge clk) begin
-        if (resetn && !flash_first_seen && dut.mem_valid && dut.mem_instr &&
-            dut.flash_sel) begin
+        if (resetn && !flash_first_seen && dut.tile0.mem_valid && dut.tile0.mem_instr &&
+            dut.tile0.flash_sel) begin
             flash_first_seen   <= 1'b1;
-            flash_first_addr   <= dut.mem_addr;
-            flash_first_hits   <= dut.fcache.hits;
-            flash_first_misses <= dut.fcache.misses;
-            $display("[%8t ns] first flash-window instruction fetch @ 0x%08x", $time, dut.mem_addr);
+            flash_first_addr   <= dut.tile0.mem_addr;
+            flash_first_hits   <= dut.tile0.fcache.hits;
+            flash_first_misses <= dut.tile0.fcache.misses;
+            $display("[%8t ns] first flash-window instruction fetch @ 0x%08x", $time, dut.tile0.mem_addr);
         end
+    end
+
+    /* Tile 1 is held in reset (rtl/soc.v: core1_resetn = resetn &&
+     * CORE1_RUN, the IPC block's register, which nothing in the bootloader
+     * writes). Held means silent: these count every cycle in which any of
+     * its bus ports is active -- the core's own mem_valid, the ext_* port to
+     * the uncore, any shared-slave arbiter (rtl/arb2.v) serving tile 1, the
+     * cache's miss port into the flash arbiter, and that arbiter ever
+     * granting the port -- over the
+     * whole run: boot ROM, the SPICFG bit-banged programming, and tile 0's
+     * first execute-in-place fetches through the shared spimemio. Checked in
+     * check 12; fc0_beats is the other half of that check, proof that the
+     * flash path through the arbiter was actually exercised by tile 0 while
+     * tile 1 stayed quiet. */
+    integer tile1_mem_cycles = 0;
+    integer tile1_ext_cycles = 0;
+    integer tile1_sp_cycles  = 0;
+    integer tile1_grant_cycles = 0;
+    integer tile1_shared_cycles = 0;
+    integer fc0_beats        = 0;
+
+    always @(posedge clk) begin
+        if (dut.tile1.mem_valid) tile1_mem_cycles   = tile1_mem_cycles + 1;
+        if (dut.tile1.ext_valid) tile1_ext_cycles   = tile1_ext_cycles + 1;
+        if (dut.fc1_sp_valid)    tile1_sp_cycles    = tile1_sp_cycles + 1;
+        if (dut.flash_arb.grant) tile1_grant_cycles = tile1_grant_cycles + 1;
+        if (|(dut.s_valid & dut.s_master)) tile1_shared_cycles = tile1_shared_cycles + 1;
+        if (dut.fc0_sp_ready)    fc0_beats          = fc0_beats + 1;
     end
 
     /* ---------------- host UART: driver + receiver ---------------- */
@@ -637,6 +669,34 @@ module tb_isp #(
         end
     endtask
 
+    /* Tile 1 made no bus access at all while held in reset -- see the
+     * counters above. Waits first for tile 0's first line fill to complete
+     * after 'G', so the run includes real traffic through the flash
+     * arbiter, not just the bootloader's boot ROM/BRAM/SPICFG accesses. */
+    task check12_tile1_held;
+        integer waited;
+        begin
+            $display("");
+            $display("-- check 12: tile 1 silent while held in reset --");
+            waited = 0;
+            while (dut.tile0.fcache.misses == 0 && waited < GO_FETCH_TIMEOUT) begin
+                @(posedge clk);
+                waited = waited + 1;
+            end
+            chk(dut.tile0.fcache.misses != 0,
+                "tile 0 completed a line fill through the flash arbiter");
+            chk(fc0_beats >= 4, "tile 0's cache saw at least one full line of sp_ready beats");
+            chk(!dut.tile1.resetn, "tile 1's resetn is low");
+            chk(tile1_mem_cycles == 0, "tile 1's core never raised mem_valid");
+            chk(tile1_ext_cycles == 0, "tile 1 never raised ext_valid toward the uncore");
+            chk(tile1_sp_cycles == 0, "tile 1's cache never raised sp_valid toward the flash arbiter");
+            chk(tile1_grant_cycles == 0, "the flash arbiter never granted tile 1");
+            chk(tile1_shared_cycles == 0, "no shared-slave arbiter ever served tile 1");
+            $display("  tile 0 sp_ready beats: %0d; tile 1 active cycles: mem %0d, ext %0d, sp %0d, grant %0d",
+                     fc0_beats, tile1_mem_cycles, tile1_ext_cycles, tile1_sp_cycles, tile1_grant_cycles);
+        end
+    endtask
+
     task finish_up;
         begin
             $display("");
@@ -687,6 +747,7 @@ module tb_isp #(
         check9_crc_and_verify;
         check10_canary;
         check11_go;
+        check12_tile1_held;
 
         finish_up;
     end

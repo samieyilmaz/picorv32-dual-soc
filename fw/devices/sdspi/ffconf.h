@@ -259,7 +259,7 @@
 /---------------------------------------------------------------------------*/
 
 #define FF_FS_TINY		1
-/* picorv change: 1 instead of the stock 0 -- BRAM_BASE's 64 KB (see
+/* picorv change: 1 instead of the stock 0 -- BRAM_BASE's 32 KB (see
  * picorv_soc.h) holds .data/.bss/the stack for the whole program, and the
  * FATFS object already carries one FF_MAX_SS-byte window; sharing it
  * instead of also giving every open FIL its own copy is a straightforward
