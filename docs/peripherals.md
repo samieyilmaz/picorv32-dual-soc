@@ -138,6 +138,10 @@ font is firmware's business (`fw/devices/seg7/`).
 |---|---|---|---|
 | `+0x0` | `DATA` | RW | one byte per digit, byte *n* = digit *n*, digit 0 = rightmost: bits `[8n+6:8n]` = segments A…G (bit 0 = A), bit `8n+7` = decimal point, 1 = lit. Reset value 0 = every digit dark |
 
+<div class="diagram" markdown="0">
+--8<-- "docs/assets/diagrams/seg7.en.svg"
+</div>
+
 Outputs are registered and reload only on a scan-strobe edge, so the
 anode/cathode pair hits the pins cleanly and a `DATA` store shows up at the
 next digit boundary (at most 1 ms later). The pads are active low, the

@@ -21,17 +21,10 @@ How much is free is measured, see [Measured](#measured).
 
 ## Where it sits
 
-```
-   core 0 tile            core 1 tile             DMA engine (rtl/dma.v)
-   RAM heap cache         RAM heap cache          4 channels, one bus port
-   (private)              (private)               registers: S_DMA 0x40040000
-        |                      |                       |
-        +------ uncore --------+-----------------------+
-                |
-   arb2 in front of every shared slave, EXCEPT these three, which have arb3
-   (core 0, core 1, DMA round robin):
-        SPI (display) -- SPI1 (SD card) -- mailbox RAM 8 KB
-```
+<div class="diagram" markdown="0">
+--8<-- "docs/assets/diagrams/dma.en.svg"
+</div>
+
 
 * **One bus port, three slaves reachable.** The engine reads and writes the two
   SPI blocks' `TXW`/`RXW` and the mailbox RAM (`0x60000000`, 8 KB), nothing else.

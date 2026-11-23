@@ -28,6 +28,9 @@
 #   make isp        upload the app over UART (PORT=/dev/ttyUSB1)
 #   make ispclear   erase the app region only over UART (board stays bootable)
 #   make ispwipe    erase the WHOLE flash chip over UART (bitstream included; JTAG after)
+#   make docs       build the documentation site (docs/ + mkdocs.yml) into build/site/
+#   make docs-serve serve the documentation with live reload on http://127.0.0.1:8000
+#   make docs-offline  the same site as build/picorv-docs.zip, to open from files (a phone)
 #
 # This file holds the configuration surface -- tool paths, tunables (APP,
 # PORT, FLASH_OFFSET), output directories and the FW_CONFIGURE/FW_BUILD cmake
@@ -117,6 +120,36 @@ include sim/sim.mk
 include flow/vivado/vivado.mk
 include flow/oss/oss.mk
 include tools/isp.mk
+
+# ---- documentation site -------------------------------------------------------
+# docs/*.md (English) and docs/*.tr.md (Turkish) built by MkDocs Material into
+# build/site/. The block diagrams are generated from tools/docs/diagrams.py.
+# The tools live in a venv under build/, created on first use.
+DOCS_VENV := $(BUILD)/docs-venv
+MKDOCS    := NO_MKDOCS_2_WARNING=1 $(DOCS_VENV)/bin/mkdocs
+
+$(DOCS_VENV)/bin/mkdocs: tools/docs/requirements.txt | $(BUILD)
+	python3 -m venv $(DOCS_VENV)
+	$(DOCS_VENV)/bin/pip install -q -r tools/docs/requirements.txt
+	touch $@
+
+docs-diagrams:
+	python3 tools/docs/diagrams.py
+
+docs: $(DOCS_VENV)/bin/mkdocs docs-diagrams
+	$(MKDOCS) build --strict
+
+docs-serve: $(DOCS_VENV)/bin/mkdocs docs-diagrams
+	$(MKDOCS) serve
+
+# The site as files that open without a server: .html links, embedded search,
+# no web font, no CDN. Unzip build/picorv-docs.zip and open picorv-docs/index.html.
+docs-offline: $(DOCS_VENV)/bin/mkdocs docs-diagrams
+	python3 tools/docs/offline_config.py
+	$(MKDOCS) build -f $(BUILD)/mkdocs-offline.yml --strict
+	python3 tools/docs/offline_pack.py
+
+.PHONY: docs docs-diagrams docs-serve docs-offline
 
 # ---- utility ----------------------------------------------------------------
 

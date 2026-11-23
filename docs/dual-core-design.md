@@ -28,32 +28,10 @@ cores.
 
 ## Overview
 
-```
- ┌──────────────────── tile 0 ─────────────────────┐   ┌──────────────────── tile 1 ─────────────────────┐
- │ picorv32 rv32im                                 │   │ picorv32 rv32im                                 │
- │   │                                             │   │   │                                             │
- │ local decode ─┬─► private RAM   32 KB           │   │ local decode ─┬─► private RAM   32 KB           │
- │               ├─► private heap  32 KB           │   │               ├─► private heap  32 KB           │
- │               ├─► flash cache    8 KB  (RO)     │   │               ├─► flash cache    8 KB  (RO)     │
- │               ├─► BUSFAULT, IRQ timer (own)     │   │               ├─► BUSFAULT, IRQ timer (own)     │
- │               └─► to uncore ──────────┐         │   │               └─► to uncore ──────────┐         │
- └───────────────────────────────────────┼─────────┘   └───────────────────────────────────────┼─────────┘
-                    cache misses ───┐    │                         cache misses ───┐           │
-                                    │    ▼                                         │           ▼
- ┌──────────────────────────────────┼──────────────────── uncore (shared) ─────────┼───────────────────────┐
- │                                  │                                              │                       │
- │   boot ROM 8 KB, read-only, dual-port (one port per tile, no arbiter)                                   │
- │   IPC block: CORE_ID, 16 hardware locks, 2 FIFOs, doorbell, core1 run/entry, IRQ routing, access mask  │
- │   mailbox RAM 8 KB (one 2:1 arbiter)                                                                    │
- │   peripherals: UART, LED, SW, BTN, 7SEG, SPI(JA), JA-GPIO, SPI1(JB), I2C (one 2:1 arbiter each)         │
- │                                  │                                              │                       │
- │                                  └──────► miss arbiter (round robin) ◄──────────┘                       │
- │                                                  │                                                      │
- │                                              spimemio  ◄── SPICFG bit-bang (bootloader only)            │
- └──────────────────────────────────────────────────┼──────────────────────────────────────────────────────┘
-                                                    ▼
-                                        QSPI flash 4 MB (read-only at run time)
-```
+<div class="diagram" markdown="0">
+--8<-- "docs/assets/diagrams/system.en.svg"
+</div>
+
 
 The two tiles are two instances of one module; the only differences are two
 parameters, the reset vector and the reset default (below).
@@ -99,25 +77,10 @@ both cores run one firmware image with one linker script. Its consequence:
 
 ## Boot sequence
 
-```
-power-on / btnC
-  │
-  ├─ rtl/bootfsm.v: both tiles held in reset, 2 s ISP window, boot decision
-  │     └─ releases core0 → boot ROM 0x1FFF0000, the trampoline
-  │           └─ app Reset_Handler → main()
-  │                 └─ ipc_setup(owners, n, core1_main)
-  │                       1. write the peripheral access mask
-  │                       2. set the lock bit (mask fixed until reset)
-  │                       3. CORE1_ENTRY ← &core1_entry ;  CORE1_RUN ← 1
-  │                       4. wait for C1_STATUS.started
-  │
-  └─ core1: held in reset ............................ released at step 3
-              └─ boot ROM stub (core1's reset vector)
-                    ├─ C1_STATUS.started ← 1
-                    └─ jump CORE1_ENTRY → core1 startup
-                          (sp/gp, copy IRQ header + .data from flash into its
-                           own RAM, zero .bss, then core1_main())
-```
+<div class="diagram" markdown="0">
+--8<-- "docs/assets/diagrams/corestart.en.svg"
+</div>
+
 
 - core0's reset vector is `0x1FFF0000` (the trampoline: the hardware bootloader,
   `rtl/bootfsm.v`, holds both tiles in reset and releases core0 into it once it

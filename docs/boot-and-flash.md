@@ -3,6 +3,12 @@
 What happens between power-on and `main()`, and where everything sits in the
 4 MB flash (Macronix MX25L3233F on the Basys 3, JEDEC ID `0xC22016`).
 
+## At a glance
+
+<div class="diagram" markdown="0">
+--8<-- "docs/assets/diagrams/boot.en.svg"
+</div>
+
 ## Power-on sequence
 
 1. **The FPGA configures itself from the flash** on power-on or a **PROG**

@@ -65,7 +65,13 @@ and the way to change the RTL or the bootloader. `0x200000` here is the same
 +2 MB bias described in the [Memory map](memory-map.md), not a separate number for the wire protocol to
 drift out of sync with.
 
-**Wire protocol.** Integers are little-endian, ACK is `0x06`, NAK is `0x15`,
+**Wire protocol.** One upload, as the host and the board see it:
+
+<div class="diagram" markdown="0">
+--8<-- "docs/assets/diagrams/isp.en.svg"
+</div>
+
+The details: Integers are little-endian, ACK is `0x06`, NAK is `0x15`,
 CRCs are zlib CRC32, and offsets are relative to the app region
 (physical = `0x200000 + off`):
 

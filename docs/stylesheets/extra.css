@@ -1,0 +1,38 @@
+/* Block diagrams: tools/docs/diagrams.py emits inline SVG with its own light
+   palette; these rules re-colour the same classes for the dark theme. */
+
+.diagram {
+  margin: 1.4em 0;
+  overflow-x: auto;
+  text-align: center;
+}
+
+.diagram svg.dg {
+  width: 100%;
+  max-width: 1120px;
+  height: auto;
+}
+
+[data-md-color-scheme="slate"] .dg text            { fill: #e5e7eb; }
+[data-md-color-scheme="slate"] .dg .s              { fill: #9ca3af; }
+[data-md-color-scheme="slate"] .dg .l              { fill: #cbd5e1; }
+[data-md-color-scheme="slate"] .dg .n              { fill: #94a3b8; }
+[data-md-color-scheme="slate"] .dg .grp            { fill: rgba(148, 163, 184, 0.06); stroke: #64748b; }
+[data-md-color-scheme="slate"] .dg .arr            { stroke: #94a3b8; }
+[data-md-color-scheme="slate"] .dg .mk             { fill: #94a3b8; }
+[data-md-color-scheme="slate"] .dg .axis           { stroke: #475569; }
+[data-md-color-scheme="slate"] .dg .wave           { stroke: #60a5fa; }
+[data-md-color-scheme="slate"] .dg .c-cpu          { fill: #1e3a5f; stroke: #60a5fa; }
+[data-md-color-scheme="slate"] .dg .c-mem          { fill: #14391f; stroke: #4ade80; }
+[data-md-color-scheme="slate"] .dg .c-flash        { fill: #4c1d2b; stroke: #fb7185; }
+[data-md-color-scheme="slate"] .dg .c-boot         { fill: #2e1f5e; stroke: #a78bfa; }
+[data-md-color-scheme="slate"] .dg .c-io           { fill: #4a2a10; stroke: #fb923c; }
+[data-md-color-scheme="slate"] .dg .c-bus          { fill: #2b3340; stroke: #94a3b8; }
+[data-md-color-scheme="slate"] .dg .c-clk          { fill: #0f3d3a; stroke: #2dd4bf; }
+[data-md-color-scheme="slate"] .dg .c-dma          { fill: #4a3d0c; stroke: #facc15; }
+[data-md-color-scheme="slate"] .dg .c-ipc          { fill: #272a63; stroke: #818cf8; }
+[data-md-color-scheme="slate"] .dg .c-ext          { fill: #232a35; stroke: #94a3b8; }
+
+/* Wide tables (register maps, memory maps) scroll instead of squeezing. */
+.md-typeset__table { display: block; }
+.md-typeset table:not([class]) { font-size: 0.78rem; }

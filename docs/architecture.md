@@ -8,35 +8,9 @@ flash layout are in [Boot and flash layout](boot-and-flash.md).
 
 ## Block diagram
 
-```
- 100 MHz osc (W5)                                       board/basys3/top.v
-        |
-   MMCME2_BASE  100 -> 50 MHz  --BUFG-->  clk          (clock + reset + pads)
-        |                                   |
-   btnC, MMCM lock --sync--> resetn (held 1024 clks after lock)
-                                            |
- +------------------------------------------v-----------------------------+
- | rtl/soc.v                                                              |
- |                                                                        |
- |   picorv32 (rv32im, IRQ, 50 MHz)                                       |
- |        |  mem_valid / mem_ready / mem_addr / mem_wdata / mem_wstrb     |
- |        v                                                               |
- |   address decode (exact-size regions) --- unmapped_sel (acked) ---+    |
- |        |                                                          |    |
- |        +--> BRAM 32 KB  0x20000000   (.data/.bss/stack/IRQ header)|    |
- |        +--> heap BRAM 32 KB 0x30000000                            |    |
- |        +--> boot ROM 8 KB 0x1FFF0000 (trampoline + core 1 stub)     |    |
- |        +--> flash window 2 MB 0x08000000                          |    |
- |        |        flash_cache (8 KB, 4-way) --> spimemio --+        |    |
- |        |                                                 |        |    |
- |        +--> UART, LED, switches, buttons, 7-segment,     |        |    |
- |        |    SPI x2, JA GPIO, I2C, SPICFG (0x40023C00)    |        |    |
- |        +--> BUSFAULT (0xE000ED00) <------ records -------+--------+    |
- |                                                          |             |
- +----------------------------------------------------------|-------------+
-                                                            v
-                       4 x IOBUF (QSPI data) + STARTUPE2 (CCLK) + CS  --> 4 MB flash
-```
+<div class="diagram" markdown="0">
+--8<-- "docs/assets/diagrams/system.en.svg"
+</div>
 
 Everything the CPU can reach is on one 32-bit bus; what is arbitrated and what
 is not changed with the dual-core work (see
@@ -51,12 +25,11 @@ one, one waits (`mem_ready` low). The flash is reached two ways: memory-mapped
 bit-banging the SPI pins through the `SPICFG` register (used only by the
 hardware bootloader, `rtl/bootfsm.v`, see [In-system programming](in-system-programming.md)).
 
-The diagram above is the single-core picture it grew from. Since the dual-core
-extension the SoC is two instances of the tile around this uncore, each with
-its own RAM, heap, cache, BUSFAULT and timer; the uncore's shared slaves, the
-boot ROM (dual-ported, one port per tile) and the IPC block are the parts the
-two cores meet at. [Dual-core design](dual-core-design.md) has the two-tile
-diagram and the rationale.
+Inside a tile the CPU decodes its own RAM, heap, flash cache and BUSFAULT locally
+(exact-size regions, `unmapped_sel` for the rest) and forwards every other address
+to the uncore. The shared slaves, the boot ROM (dual-ported, one port per tile) and
+the IPC block are the parts the two cores meet at. [Dual-core design](dual-core-design.md)
+has the rationale and the access rules.
 
 ## Modules
 

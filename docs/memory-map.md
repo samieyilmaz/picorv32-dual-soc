@@ -1,5 +1,15 @@
 # Memory map
 
+## Who sees what
+
+<div class="diagram" markdown="0">
+--8<-- "docs/assets/diagrams/memmap.en.svg"
+</div>
+
+The table below has every address, size and register block in detail.
+
+## Address table
+
 | CPU address | Size | Target |
 |---|---|---|
 | `0x00000000`–`0x07FFFFFF` | 128 MB | **Unmapped** — the NULL guard band (see below) |
