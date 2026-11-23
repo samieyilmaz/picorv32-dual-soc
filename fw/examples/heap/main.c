@@ -1,14 +1,14 @@
 /* heap: malloc()/free() against the dedicated HEAP BRAM (rtl/tile.v
  * HEAP_BASE, 0x30000000, 32 KB) and printf() over the UART console -- both
- * wired up by picorv_executable()'s LIBC flag (fw/sdk/picorv-sdk.cmake) and
- * fw/sdk/picorv_soc/source/syscalls.c's _sbrk()/_write().
+ * wired up by picorv_executable()'s LIBC flag (fw/sdk/cmake/picorv-sdk.cmake) and
+ * fw/sdk/picorv_soc/syscalls/syscalls.c's _sbrk()/_write().
  */
 
 #include <stdio.h>
 #include <stdlib.h>
 
-#include "picorv_soc.h"
-#include "uart.h"
+#include "picorv_soc/picorv_soc.h"
+#include "hal/uart/uart.h"
 
 struct node {
     int value;
@@ -52,6 +52,11 @@ int main(void)
            huge ? "unexpectedly succeeded" : "NULL (out of memory), as expected");
 
     printf("heap: done\n");
+
+    /* stdout is fully buffered here (libnosys' _isatty says the UART is not
+     * a terminal, so newlib does not line-buffer it), and main() never
+     * exits to flush it: without this nothing reaches the UART. */
+    fflush(stdout);
 
     for (;;) {
         __asm__ volatile ("");

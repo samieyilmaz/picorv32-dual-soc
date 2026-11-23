@@ -1,4 +1,4 @@
-# Firmware build for the PicoRV32 boot-to-BRAM SoC. Sources are split so any
+# Firmware build for the PicoRV32 execute-in-place SoC. Sources are split so any
 # number of programs share one platform, each directory owning its own CMake
 # target(s):
 #
@@ -8,9 +8,10 @@
 #              picorv-sdk target), picorv-sdk-toolchain.cmake, and
 #              picorv-sdk.cmake -- everything an external project needs
 #              sits together in this one directory (see
-#              sdk/picorv-sdk.cmake's header comment)
+#              sdk/cmake/picorv-sdk.cmake's header comment)
 #   devices/   drivers for external chips wired to a Pmod (an SPI display,
-#              an I2C DAC, an SD card over SPI) -- board-level peripherals
+#              an I2C DAC, an SD card over SPI) and the font for the board's
+#              own 7-segment display -- board-level peripherals
 #              riding on top of sdk/, not part of the CPU/SoC platform
 #              itself, so sdk/ stays usable with nothing plugged in at all.
 #              Linked only by the examples that use one (picorv-devices).
@@ -20,7 +21,7 @@
 #              building app_<name>, picked up without a line here
 #
 # The actual build-a-program-and-turn-it-into-images recipe
-# (picorv_executable()/picorv_image()) lives in sdk/picorv-sdk.cmake, not
+# (picorv_executable()/picorv_image()) lives in sdk/cmake/picorv-sdk.cmake, not
 # here. boot/ and examples/ include() it themselves, same as an external
 # consumer would -- this file only holds what's genuinely specific to *our*
 # build: the four subdirectories and the convenience target the outer
@@ -31,7 +32,7 @@
 # simulation tests and tools/isp.py -- find them at exactly the
 # paths they already expect:
 #
-#   cmake -S fw -B build/fw -DCMAKE_TOOLCHAIN_FILE=fw/sdk/picorv-sdk-toolchain.cmake
+#   cmake -S fw -B build/fw -DCMAKE_TOOLCHAIN_FILE=fw/sdk/cmake/picorv-sdk-toolchain.cmake
 #   cmake --build build/fw --target firmware   # payload + apps + ROM image
 #
 # The top-level Makefile runs exactly these commands, passing APP and

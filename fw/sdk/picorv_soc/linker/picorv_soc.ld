@@ -32,12 +32,13 @@
  *
  *     Note this is the APP's entry, not the CPU's reset vector: since the
  *     boot ROM landed, PROGADDR_RESET points at 0x1FFF0000 (fw/boot/
- *     bootloader.ld) and the bootloader jumps here.
+ *     trampoline.ld), and the trampoline the hardware bootloader releases
+ *     core 0 into jumps here.
  *
  *   HEAP 0x30000000 .. 0x30007FFF: a second, independent rtl/bram.v
  *     instance (32 KB), dedicated to the heap and nothing else -- no code,
  *     .data, .bss or stack is ever placed here. _heap_start/_heap_end
- *     bound the whole region; fw/sdk/picorv_soc/source/syscalls.c's _sbrk()
+ *     bound the whole region; fw/sdk/picorv_soc/syscalls/syscalls.c's _sbrk()
  *     bump-allocates between them for newlib-nano's malloc().
  *
  *   SHARED 0x60000000 .. 0x60001FFF: the 8 KB mailbox RAM, the one memory
@@ -52,7 +53,7 @@
  *     silently discarded by the linker, while a variable that needs no
  *     initial value in .shared would cost its bytes in flash. ONLY core 0
  *     initialises them, before main() and so before core 1 can run; core 1's
- *     start-up (core1_entry in startup_picorv_soc.S) never touches them, or
+ *     start-up (core1_entry in startup.S) never touches them, or
  *     each restart of core 1 would reset the shared state under core 0's
  *     feet. Both are empty in a program that uses neither, and the loops
  *     then do nothing.
@@ -99,7 +100,7 @@ MEMORY
 _stack_top = ORIGIN(BRAM) + LENGTH(BRAM);
 
 /* The entire HEAP region, untouched by any SECTIONS output -- newlib-nano's
- * _sbrk() (fw/sdk/picorv_soc/source/syscalls.c) bump-allocates raw space
+ * _sbrk() (fw/sdk/picorv_soc/syscalls/syscalls.c) bump-allocates raw space
  * between these two symbols. No output section is defined for HEAP: there
  * is nothing to place there at link time, only runtime allocations. */
 _heap_start = ORIGIN(HEAP);
@@ -239,7 +240,7 @@ ASSERT(_heap_end - _heap_start == 32K, "ERROR: heap size != CORE0_HEAP_BITS in r
 /* Mailbox RAM guards: the layout must match rtl/soc.v's MBOX_BASE/MBOX_BITS.
  * The two sections start at the region's base and must fit the LOWER half of
  * it together; the UPPER half (0x60001000 up) is the IPC header's fixed
- * SDK region (message pool, log ring -- IPC_SDK_MBOX in fw/sdk/hal/ipc.h),
+ * SDK region (message pool, log ring -- IPC_SDK_MBOX in fw/sdk/hal/ipc/ipc.h),
  * which the linker does not place and so cannot otherwise see. The native
  * region-overflow check would also catch an overflow of the whole region,
  * but .shared_bss is NOLOAD and these give the failure a clear message. */

@@ -1,4 +1,4 @@
-## Digilent Basys 3 constraints for the PicoRV32 boot-to-BRAM SoC.
+## Digilent Basys 3 constraints for the PicoRV32 execute-in-place SoC.
 ## Pin assignments taken from Digilent's Basys-3-Master.xdc.
 
 ## ---------------- clock ----------------

@@ -99,7 +99,7 @@ one; that is harmless.
   MHz in, 1000 MHz VCO, 50 MHz out) and reports its own Fmax.
 - **fasm2frames + xc7frames2bit** turn the FASM into configuration frames and a
   `.bit` that writes every frame, a fixed 2,191,964 bytes for this device.
-- **`xc7compress.py`** shrinks that to 1,405,968 bytes in the current two-core
+- **`xc7compress.py`** shrinks that to 1,344,082 bytes in the current two-core
   build, see below.
 
 ## Bitstream compression
@@ -166,8 +166,8 @@ an app executing in place from flash after a further power cycle.
 
 ## Limits
 
-- **No timing sign-off.** nextpnr prints its own Fmax estimate (71.03 MHz in
-  the current two-core build, against the 50 MHz target, in `build/oss/pnr.log`)
+- **No timing sign-off.** nextpnr prints its own Fmax estimate (56.79 MHz in
+  the current two-core build, a few MHz either way from run to run, against the 50 MHz target, in `build/oss/pnr.log`)
   instead of Vivado's WNS/WHS gate in
   `flow/vivado/build.tcl`, and ignores the xdc `set_false_path` lines.
 - **No `CONFIG_*` properties.** `CFGBVS`, `CONFIG_MODE`, `CONFIGRATE` and

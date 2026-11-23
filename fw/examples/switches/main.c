@@ -2,8 +2,8 @@
  * switches and three of the four buttons are edge-interrupt sources;
  * btnR is left polled (CFG = GPIOIN_EDGE_NONE) to show that path too. */
 
-#include "picorv_soc.h"
-#include "gpio_in.h"
+#include "picorv_soc/picorv_soc.h"
+#include "hal/gpio_in/gpio_in.h"
 
 /* State shared between main and both handlers. The core never nests
  * interrupts -- irq_active blocks dispatch of a new one until retirq

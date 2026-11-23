@@ -4,7 +4,7 @@
 actually built: two identical CPU tiles, the flash miss arbiter, the
 shared-slave arbiters, the IPC block, the mailbox RAM, the dual-ported boot ROM
 with core1's start-up stub, `.shared`/`.shared_bss`, `core1_entry`, both API
-layers in `fw/sdk/hal/ipc.h` (the lower one in steps 3-4, the upper one -- mutex,
+layers in `fw/sdk/hal/ipc/ipc.h` (the lower one in steps 3-4, the upper one -- mutex,
 semaphore, queue, message pool, log ring -- in step 5), the peripheral access
 mask with IRQ routing and the `gpio_out` aliases, and the two-core programs of
 `fw/examples/dualcore/` under `make simdual`. The IPC register map below is the
@@ -66,7 +66,7 @@ parameters, the reset vector and the reset default (below).
 | Boot owner | **always core0**; core1 starts held in reset and is released by core0 |
 | Private per tile | RAM, heap, read-only flash cache, BUSFAULT, timer, IRQ inputs |
 | Shared | IPC block, mailbox RAM, boot ROM (dual-port), flash controller, peripherals |
-| Flash | **read-only at run time**; only the bootloader writes it, on core0, while core1 is held |
+| Flash | **read-only at run time**; only the hardware bootloader writes it, while both tiles are held in reset |
 | Cache coherence | not needed: flash never changes while caches are warm |
 | Heap | private per core, no lock; objects cross cores through a message pool in the mailbox |
 | Synchronisation | 16 hardware locks `LOCK[n]` (read = acquire, write = release); user-level `mutex`, `semaphore`, `queue` built on them |
@@ -102,7 +102,8 @@ both cores run one firmware image with one linker script. Its consequence:
 ```
 power-on / btnC
   │
-  ├─ core0: boot ROM 0x1FFF0000 → bootloader (unchanged, 2 s ISP window)
+  ├─ rtl/bootfsm.v: both tiles held in reset, 2 s ISP window, boot decision
+  │     └─ releases core0 → boot ROM 0x1FFF0000, the trampoline
   │           └─ app Reset_Handler → main()
   │                 └─ ipc_setup(owners, n, core1_main)
   │                       1. write the peripheral access mask
@@ -118,11 +119,12 @@ power-on / btnC
                            own RAM, zero .bss, then core1_main())
 ```
 
-- core0's reset vector is `0x1FFF0000` (the bootloader, as today); core1's is a
-  20-byte stub in the last 256 bytes of the same boot ROM, `0x1FFF1F00`
-  (`fw/boot/trampoline.S`, pinned and asserted by `fw/boot/trampoline.ld`; the
-  bootloader keeps the first 7.75 KB). Both are fixed parameters of `rtl/soc.v`. The
-  stub uses registers only: no stack, no RAM, nothing core0's bootloader owns.
+- core0's reset vector is `0x1FFF0000` (the trampoline: the hardware bootloader,
+  `rtl/bootfsm.v`, holds both tiles in reset and releases core0 into it once it
+  has decided to boot the app); core1's is a 20-byte stub in the last 256 bytes
+  of the same boot ROM, `0x1FFF1F00` (both in `fw/boot/trampoline.S`, pinned and
+  asserted by `fw/boot/trampoline.ld`). Both are fixed parameters of `rtl/soc.v`.
+  The stub uses registers only: no stack, no RAM, nothing core0 owns.
 - Which C function core1 runs is not an argument. `core1_start(fn)` stores `fn` in
   `ipc_core1_fn`, one word of `.shared_bss`, before releasing core1, and points
   `CORE1_ENTRY` at `core1_entry`, which reads the word back after its start-up. A
@@ -157,9 +159,8 @@ power-on / btnC
 - Each tile has its own 8 KB, 4-way, read-only `flash_cache`. Their misses meet
   at a round-robin arbiter in front of the single `spimemio`.
 - The caches never go stale: flash is not written while they hold data.
-- **Only writer:** the bootloader, bit-banging through `SPICFG`, on core0, while
-  core1 is held in reset and its cache is empty. An optional interlock rejects
-  `SPICFG` writes unless core1 is in reset.
+- **Only writer:** the hardware bootloader (`rtl/bootfsm.v`), bit-banging through
+  `SPICFG`, while both tiles are held in reset and the caches are empty.
 - Cost of private caches: hot lines of shared code sit in both caches, and both
   cores fetch at start-up. Enabling quad SPI later would shorten every miss for
   both.
@@ -168,7 +169,7 @@ power-on / btnC
 
 - `malloc` uses each core's private heap; `__malloc_lock` stays empty.
 - The mailbox RAM's **upper half** (`0x60001000`–`0x60001FFF`, the same for both
-  cores, laid out in `fw/sdk/hal/ipc.h`) holds the IPC layer's own structures:
+  cores, laid out in `fw/sdk/hal/ipc/ipc.h`) holds the IPC layer's own structures:
   1. the **log ring** (`ipc_ring_t` at `+0x010`): a lock-free
      single-producer/single-consumer ring, 1 KB of buffer, which core1 logs
      through and core0 drains to the UART (`ipc_log()` / `ipc_log_drain()`);
@@ -277,7 +278,7 @@ same way from a lock and a doorbell bit.
 
 ## User API
 
-Two layers, both in `fw/sdk/hal/ipc.h` (header-only, static inline).
+Two layers, both in `fw/sdk/hal/ipc/ipc.h` (declared in the header, implemented in `ipc.c` beside it).
 
 **Upper layer, recommended:** the objects live in shared memory the caller
 provides (`__SHARED_BSS`); their internal state is guarded by four SDK-reserved
@@ -544,7 +545,7 @@ Suggested assignment for a two-core application:
 | SPI1 (JB) + I2C (JB): SD card, DAC | core0 | used together, same Pmod |
 | SPI (JA) + JA-GPIO: ST7789 display | core1 | drawing is a natural core1 job |
 | LED | shared | through new SET/CLR/XOR registers |
-| 7-segment | one owner | a single value register |
+| 7-segment | one owner | a single register of raw segment bytes |
 | switches, buttons | read by both, IRQ routed to one | inputs have no side effects on read |
 
 `gpio_out` (LEDs and the JA display pins) gains `OUT_SET`, `OUT_CLR` and
@@ -583,12 +584,12 @@ agreement in software. The routes freeze with the ownership table.
 
 ## Software
 
-- New `fw/sdk/hal/ipc.h`: the two API layers above and
+- New `fw/sdk/hal/ipc/ipc.h`: the two API layers above and
   `ipc_setup(owners, n, core1_main)`.
 - Linker script: RAM 32 KB and heap 32 KB per core, the `.shared` and
   `.shared_bss` sections at `0x60000000`; core0's `Reset_Handler` gains their copy
   and zero loops.
-- A core1 startup (`core1_entry`, in `startup_picorv_soc.S`): stack and `gp`, copy
+- A core1 startup (`core1_entry`, in `startup.S`): stack and `gp`, copy
   the IRQ header and `.data` from flash into core1's own RAM, zero `.bss`, call the
   function `ipc_core1_fn` holds. It is the existing `Reset_Handler` with a
   different last call, and without the `.shared`/`.shared_bss` loops or
@@ -609,21 +610,22 @@ agreement in software. The routes freeze with the ownership table.
 | 2 × private RAM 32 KB | 16 |
 | 2 × private heap 32 KB | 16 |
 | 2 × flash cache 8 KB | 4 |
-| boot ROM 8 KB | 2 |
 | mailbox RAM 8 KB | 2 |
-| **total** | **40 / 50** (10 spare) |
+| **total** | **38 / 50** (12 spare) |
+
+(The 8 KB boot ROM would add 2 blocks if inferred as block RAM; it holds a
+~40-word image now, and yosys keeps it in distributed logic.)
 
 The single core used 36 blocks (RAM 64 KB, heap 64 KB). The sizes are tile
 parameters (`CORE0_*`/`CORE1_*_BITS` in `rtl/soc.v`). Measured on every
 example: at most ~10.5 KB of RAM (slideshow) and ~1.2 KB of heap (the `heap`
 example; no other example calls `malloc`). Step 1 shrank the heap to 16 KB and
 kept the RAM at 64 KB (48 blocks, which is what steps 1 to 5 built). The sizes
-are now 32 KB + 32 KB per tile (40 blocks, `RAMB36E1` 40 in
-`build/oss/synth.log`): the RAM is still about three times the largest need,
+are now 32 KB + 32 KB per tile (38 blocks, `RAMB36E1` 38 in
+`build/oss/pnr.log`): the RAM is still about three times the largest need,
 the heap keeps being its own region so that a runaway allocator hits its own
 fault and never `.data`/`.bss`/the stack, and the eight freed blocks are
-headroom. `STACKADDR` is `0x20008000` and the bootloader borrows
-`0x20007000`–`0x20007FFF`. Both tiles get the same sizes: one firmware image
+headroom. `STACKADDR` is `0x20008000`. Both tiles get the same sizes: one firmware image
 and one linker script serve both cores, so anything that fits core0's RAM must
 fit core1's.
 

@@ -20,11 +20,11 @@
 
 #include <stdint.h>
 
-#include "picorv_soc.h"
-#include "spi.h"
-#include "gpio_out.h"
-#include "delay.h"
-#include "dma.h"
+#include "picorv_soc/picorv_soc.h"
+#include "hal/spi/spi.h"
+#include "hal/gpio_out/gpio_out.h"
+#include "hal/delay/delay.h"
+#include "hal/dma/dma.h"
 #include "st7789.h"
 #include "st7789_font8x8.h"
 
@@ -184,15 +184,10 @@ static uint32_t st7789_send_dma(const uint8_t *data, uint32_t bytes)
     /* the core sleeps in waitirq until the channel's finish interrupt (or the
      * timeout); an abort is a finish too, so its interrupt is acknowledged as well */
     uint32_t t0 = __picorv32_rdcycle();
-    uint32_t st = dma_wait_sleep(ST7789_DMA_CH, K_DMA_TIMEOUT_MS);
-    if (st & DMA_STATUS_BUSY) {
-        dma_abort(ST7789_DMA_CH);
-        (void)dma_wait(ST7789_DMA_CH);
-        dma_intr_clear(1u << ST7789_DMA_CH);
-    }
+    uint32_t st = dma_wait_sleep_or_abort(ST7789_DMA_CH, K_DMA_TIMEOUT_MS);
     s_dma_wait_cycles += __picorv32_rdcycle() - t0;
 
-    if (dma_succeeded(dma_status(ST7789_DMA_CH)))
+    if (dma_succeeded(st))
         return bytes;
     return (words - DMA->CH[ST7789_DMA_CH].CNT) << 2;
 }

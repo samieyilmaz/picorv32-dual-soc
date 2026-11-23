@@ -1,6 +1,6 @@
 /* Driver for an ST7789 240x240 SPI display on Pmod JA (spi.h + gpio_out.h),
  * ported from ST7789DisplayDevice.{h,cpp} --
- * a function-per-method port, singleton style like seg7.h/uart.h: there is
+ * a function-per-method port, singleton style like seg7_display.h/uart.h: there is
  * exactly one display, hardwired to JA.spi/JA.gpio (picorv_soc.h's bundle
  * for Pmod JA), so no handle is threaded through every call -- unlike
  * spi.h itself, which still threads an SPI_TypeDef* per call since it also

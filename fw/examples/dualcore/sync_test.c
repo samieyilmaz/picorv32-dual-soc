@@ -1,4 +1,4 @@
-/* dualcore_sync: the upper API layer (fw/sdk/hal/ipc.h, step 5) on the real
+/* dualcore_sync: the upper API layer (fw/sdk/hal/ipc/ipc.h, step 5) on the real
  * SoC: mutex, semaphore, queue, message pool and log ring, with both cores
  * using them at once. A test image, not an example to learn from; sim/
  * tb_dual.v (make simdual, +MODE=3) runs it and checks the same facts from
@@ -47,9 +47,11 @@
  * (a write to the LED block would be refused and would itself be a fault).
  */
 
-#include "picorv_soc.h"
-#include "ipc.h"
-#include "uart.h"
+#include "picorv_soc/picorv_soc.h"
+#include "led_report.h"
+#include "hal/ipc/ipc.h"
+#include "hal/delay/delay.h"
+#include "hal/uart/uart.h"
 
 #define ROUNDS       10000u   /* counter increments per core */
 #define TICKS        16u      /* timer interrupt posts in phase D */
@@ -97,18 +99,6 @@ __SHARED_BSS volatile uint32_t     dc_log_done;      /* phase F: core 1 finished
 /* Core 1's own, not shared: the timer interrupt's item values. Core 0 has
  * its own copy of the variable and never touches it. */
 static uint32_t dc_tick;
-
-static void fail(unsigned n)
-{
-    GPIO->OUT = 0xE000u | n;
-    for (;;)
-        __asm__ volatile ("");
-}
-
-static void show(uint32_t v)
-{
-    GPIO->OUT = v;
-}
 
 static void park(void)
 {
@@ -339,9 +329,7 @@ static void pool_exhaust_test(void)
 
 int main(void)
 {
-    IRQ_EnableIRQ(Ebreak_IRQn);
-    IRQ_EnableIRQ(BusError_IRQn);
-    IRQ_EnableIRQ(BusFault_IRQn);
+    IRQ_EnableFaults();
     uart_init();                              /* phase G's drain has somewhere to go */
 
     mutex_init(&dc_mutex);

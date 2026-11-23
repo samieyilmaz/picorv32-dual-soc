@@ -1,7 +1,8 @@
 /* The boot ROM image's linker script: the trampoline (fw/boot/
  * trampoline.S) at core 0's reset vector, core 1's stub pinned to the last
- * 256 bytes of the ROM -- the same two fixed regions bootloader.ld carves
- * out of the 8 KB boot ROM, minus everything the C bootloader needed.
+ * 256 bytes of the ROM -- the two fixed regions of the 8 KB boot ROM
+ * (the first, a few words, is all the ROM holds now that the ISP protocol is
+ * hardware).
  * No RAM region at all: neither piece of code has any.
  */
 

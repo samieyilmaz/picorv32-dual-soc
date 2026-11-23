@@ -42,8 +42,8 @@ pass `-DTOOLCHAIN_DIR=...` directly), or just have a `riscv64-unknown-elf-gcc`
 on `PATH` — configure fails with a clear message if none of the three is
 found. **Whatever toolchain you point at must target `rv32im`/`ilp32`**
 (`-march=rv32im -mabi=ilp32`, matching `CMAKE_C_FLAGS` in
-`fw/sdk/picorv-sdk-toolchain.cmake`): 32-bit, integer multiply/divide, no
-compressed instructions, soft-float — picorv32's `ENABLE_COMPRESSED_ISA`
+`fw/sdk/cmake/picorv-sdk-toolchain.cmake`): 32-bit, integer multiply/divide, no
+compressed instructions, soft-float — picorv32's `COMPRESSED_ISA`
 and `ENABLE_FAST_MUL`/`ENABLE_DIV` are set to match this exactly (see
 `rtl/soc.v`), and there is no hardware float unit at all, so a toolchain
 built for a different arch/abi (e.g. `rv32gc`/`ilp32d`) will produce code
@@ -89,13 +89,13 @@ the board configures itself from flash after a power cycle.
 for this device -- ~94 KB past the 2 MB the flash layout reserves below the
 app region. `flow/oss/xc7compress.py` rewrites the frame transfer with
 multi-frame writes (the mechanism Vivado's `COMPRESS TRUE` uses), giving
-1,405,968 bytes in the current two-core build -- comfortably below the 2 MB
+1,344,082 bytes in the current two-core build -- comfortably below the 2 MB
 app-region boundary, so a bitstream and an app coexist. It checks its own
 output against a model of the frame pipeline, and
 the packet shapes come from a Vivado-built image of the same device.
 
 One limit to know about: **no timing gate and no `CONFIG_*` properties.**
-nextpnr prints its own Fmax estimate (`build/oss/pnr.log`; 71.03 MHz in the
+nextpnr prints its own Fmax estimate (`build/oss/pnr.log`; 56.79 MHz in the
 current two-core build, against the 50 MHz target) instead of build.tcl's
 WNS/WHS check, and ignores
 `set_false_path` and the `CONFIG_MODE`/`CONFIGRATE`/`COMPRESS` lines in

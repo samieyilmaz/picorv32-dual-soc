@@ -13,18 +13,17 @@
  * Checks:
  *   1. Reset values: DATA reads 0; pads blanked (seg_n = FF, an_n = F) --
  *      also before the first strobe after reset release.
- *   1b. The panel stays dark indefinitely if firmware never writes DATA --
- *       not just for the first millisecond: several scan periods pass
- *       with no write and the pads must still read blanked, regression
- *       for a bug where DATA's all-zero reset value decoded as "0000"
- *       the moment the free-running scan strobe first fired.
- *   2. DATA read-back: bits [31:20] read 0 and ignore writes; byte-wise
- *      wstrb on the three real bytes.
+ *   1b. The panel stays dark if firmware never writes DATA: several scan
+ *      periods pass with no write and every cathode must stay high (the
+ *      anodes scan, but with no segment lit nothing glows) -- regression
+ *      for the reset value ever decoding as a lit digit.
+ *   2. DATA read-back: all 32 bits are real, byte-wise wstrb on the four
+ *      bytes.
  *   3. Scan sequence: an_n walks the one-hot-active-low pattern, phase n
- *      showing nibble n of DATA (digit 0 = rightmost), each for
- *      SCAN_CYCLES clocks, with outputs registered only on the strobe.
- *   4. The full hex -> 7-segment table, all 16 patterns, with DP on one
- *      digit and off another in the same pass.
+ *      showing byte n of DATA (digit 0 = rightmost), each for SCAN_CYCLES
+ *      clocks, with outputs registered only on the strobe.
+ *   4. Raw segment bits reach the pads inverted and in order, all 256
+ *      byte values on one digit (bit 0 = A .. bit 6 = G, bit 7 = DP).
  *   5. Outputs hold steady within a digit period: a DATA write lands only
  *      at the next strobe, never mid-digit.
  */
@@ -106,35 +105,6 @@ module tb_seg7;
         end
     endtask
 
-    /* ---------------- expected pattern table ----------------
-     * Independent restatement of the standard active-low hex table
-     * (bit 0 = A .. bit 6 = G), in hex rather than binary so a typo in
-     * either copy cannot be the same typo in both.
-     */
-    function [6:0] seg_pattern;
-        input [3:0] n;
-        begin
-            case (n)
-                4'h0: seg_pattern = 7'h40;
-                4'h1: seg_pattern = 7'h79;
-                4'h2: seg_pattern = 7'h24;
-                4'h3: seg_pattern = 7'h30;
-                4'h4: seg_pattern = 7'h19;
-                4'h5: seg_pattern = 7'h12;
-                4'h6: seg_pattern = 7'h02;
-                4'h7: seg_pattern = 7'h78;
-                4'h8: seg_pattern = 7'h00;
-                4'h9: seg_pattern = 7'h10;
-                4'hA: seg_pattern = 7'h08;
-                4'hB: seg_pattern = 7'h03;
-                4'hC: seg_pattern = 7'h46;
-                4'hD: seg_pattern = 7'h21;
-                4'hE: seg_pattern = 7'h06;
-                4'hF: seg_pattern = 7'h0E;
-            endcase
-        end
-    endfunction
-
     /* ---------------- reset ---------------- */
 
     task do_reset;
@@ -190,8 +160,7 @@ module tb_seg7;
 
     reg [31:0] rd;
     integer n;
-    reg [3:0] nib;
-
+    
     /* ---------------- stimulus ---------------- */
 
     initial begin
@@ -218,79 +187,73 @@ module tb_seg7;
         $display("[%8t ns] test1 (reset values) done", $time);
 
         /* ---- 1b. panel stays dark with no firmware write, ever ---- */
-        /* Regression for the bug the "used" gate (rtl/seg7.v) fixes:
-         * without it, the free-running scan strobe unconditionally
-         * reloads the pad registers from DATA every SCAN_CYCLES clocks --
-         * and DATA resets to 0, which decodes as "0" on every digit, so
-         * the panel would start showing "0000" on its own the moment the
-         * first strobe fired, even though nothing ever wrote to it. Let
-         * several full scan periods pass with sel held low throughout and
-         * confirm the pads never move off their blanked reset value. */
-        repeat (4 * SCAN_CYCLES) @(posedge clk);
-        #1;
-        check_eq8("test1b: seg_n stays blank with no write ever", seg_n, 8'hFF);
-        check_eq4("test1b: an_n stays blank with no write ever",  an_n,  4'hF);
+        /* DATA resets to 0 = no segment lit, so even though the scan keeps
+         * selecting anodes, every cathode must stay high. */
+        for (n = 0; n < 4 * SCAN_CYCLES; n = n + 1) begin
+            @(posedge clk);
+            #1;
+            check_eq8("test1b: seg_n stays blank with no write ever", seg_n, 8'hFF);
+        end
 
         $display("[%8t ns] test1b (stays dark unused) done", $time);
 
-        /* ---- 2. DATA read-back / wstrb / clipping ---- */
+        /* ---- 2. DATA read-back / wstrb ---- */
         d_write(32'hFFFF_FFFF, 4'hF);
         d_read(rd);
-        check_eq32("test2: bits above [19:0] clip off", rd, 32'h000F_FFFF);
+        check_eq32("test2: all 32 bits are real", rd, 32'hFFFF_FFFF);
 
         d_write(32'h0000_1234, 4'b0011);              /* bytes 0,1 only */
         d_read(rd);
-        check_eq32("test2: byte-wise write keeps DP byte", rd, 32'h000F_1234);
+        check_eq32("test2: byte-wise write keeps bytes 2,3", rd, 32'hFFFF_1234);
 
-        d_write(32'hFFFF_FFFF, 4'b0100);              /* DP byte only */
+        d_write(32'h5678_0000, 4'b1100);              /* bytes 2,3 only */
         d_read(rd);
-        check_eq32("test2: DP byte write keeps digits", rd, 32'h000F_1234);
+        check_eq32("test2: upper-bytes write keeps bytes 0,1", rd, 32'h5678_1234);
 
-        d_write(32'hFFFF_FFFF, 4'b1000);              /* byte 3: nothing there */
+        d_write(32'h0000_00AA, 4'b0001);              /* byte 0 only */
         d_read(rd);
-        check_eq32("test2: byte 3 write ignored", rd, 32'h000F_1234);
+        check_eq32("test2: single-byte write", rd, 32'h5678_12AA);
 
         $display("[%8t ns] test2 (DATA read-back/wstrb) done", $time);
 
-        /* ---- 3. scan sequence, digit order, DP placement ---- */
-        /* Distinct nibbles 1..4, DP on digit 1 only. */
-        d_write(32'h0002_1234, 4'hF);
+        /* ---- 3. scan sequence and digit order ---- */
+        /* Distinct raw bytes per digit; the pads are their inversion. */
+        d_write(32'h4F5B_063F, 4'hF);                 /* digit3..0 = 4F 5B 06 3F */
 
         wait_phase(2'd0);
-        check_eq4("test3: digit0 anode phase",     an_n,       4'b1110);
-        check_eq8("test3: digit0 pattern (4)",     seg_n,      {1'b1, seg_pattern(4'h4)});
+        check_eq4("test3: digit0 anode phase",     an_n,  4'b1110);
+        check_eq8("test3: digit0 pattern",         seg_n, ~8'h3F);
         wait_phase(2'd1);
-        check_eq4("test3: digit1 anode phase",     an_n,       4'b1101);
-        check_eq8("test3: digit1 pattern (3)+DP",  seg_n,      {1'b0, seg_pattern(4'h3)});
+        check_eq4("test3: digit1 anode phase",     an_n,  4'b1101);
+        check_eq8("test3: digit1 pattern",         seg_n, ~8'h06);
         wait_phase(2'd2);
-        check_eq4("test3: digit2 anode phase",     an_n,       4'b1011);
-        check_eq8("test3: digit2 pattern (2)",     seg_n,      {1'b1, seg_pattern(4'h2)});
+        check_eq4("test3: digit2 anode phase",     an_n,  4'b1011);
+        check_eq8("test3: digit2 pattern",         seg_n, ~8'h5B);
         wait_phase(2'd3);
-        check_eq4("test3: digit3 anode phase",     an_n,       4'b0111);
-        check_eq8("test3: digit3 pattern (1)",     seg_n,      {1'b1, seg_pattern(4'h1)});
+        check_eq4("test3: digit3 anode phase",     an_n,  4'b0111);
+        check_eq8("test3: digit3 pattern",         seg_n, ~8'h4F);
         wait_phase(2'd0);                            /* wraps round-robin */
-        check_eq4("test3: scan wraps to digit0",   an_n,       4'b1110);
+        check_eq4("test3: scan wraps to digit0",   an_n,  4'b1110);
 
         $display("[%8t ns] test3 (scan sequence) done", $time);
 
-        /* ---- 4. the whole hex table, DP on/off in one pass ---- */
-        for (n = 0; n < 16; n = n + 1) begin
-            nib = n[3:0];
-            d_write({4'h0, 4'h1, nib, nib, nib, nib}, 4'hF); /* DP digit0 only */
+        /* ---- 4. every raw byte value reaches the pads, inverted ---- */
+        for (n = 0; n < 256; n = n + 1) begin
+            d_write({24'h0, n[7:0]}, 4'hF);           /* other digits dark */
 
             wait_phase(2'd0);
-            check_eq8("test4: pattern follows table", seg_n, {1'b0, seg_pattern(nib)});
+            check_eq8("test4: byte appears inverted on digit 0", seg_n, ~n[7:0]);
             wait_phase(2'd2);
-            check_eq8("test4: DP off on other digits", seg_n, {1'b1, seg_pattern(nib)});
+            check_eq8("test4: dark digit stays blank",           seg_n, 8'hFF);
         end
 
-        $display("[%8t ns] test4 (hex table) done", $time);
+        $display("[%8t ns] test4 (raw bytes) done", $time);
 
         /* ---- 5. a DATA write lands only at the next strobe ---- */
-        d_write(32'h0000_0000, 4'hF);                 /* all-zero digits */
+        d_write(32'h0000_0000, 4'hF);                 /* everything dark */
 
         wait_phase(2'd0);
-        check_eq8("test5: digit0 shows 0", seg_n, {1'b1, seg_pattern(4'h0)});
+        check_eq8("test5: digit0 dark", seg_n, 8'hFF);
 
         /* Rewrite mid-phase; the pads must not move until the strobe. */
         @(negedge clk);
@@ -299,10 +262,13 @@ module tb_seg7;
         @(negedge clk);
         sel = 1'b0; wstrb = 4'b0;
         #1;
-        check_eq8("test5: pads hold within digit period", seg_n, {1'b1, seg_pattern(4'h0)});
+        check_eq8("test5: pads hold within digit period", seg_n, 8'hFF);
 
         wait_phase(2'd1);                             /* strobe for digit1 */
-        check_eq8("test5: next strobe applies new DATA", seg_n, {1'b1, seg_pattern(4'hF)});
+        check_eq8("test5: digit1 still dark (byte 1 is 0)", seg_n, 8'hFF);
+
+        wait_phase(2'd0);                             /* digit0 gets the new byte */
+        check_eq8("test5: next strobe applies new DATA", seg_n, 8'h00);
 
         $display("[%8t ns] test5 (write lands at strobe) done", $time);
 

@@ -9,12 +9,12 @@
  * this lives in fw/devices/sdspi/ rather than with whatever example uses it.
  */
 
-#include "picorv_soc.h"
-#include "clock.h"
+#include "picorv_soc/picorv_soc.h"
+#include "hal/clock/clock.h"
 #include "ff.h"
 #include "diskio.h"
 #include "sdspi.h"
-#include "uart.h"
+#include "hal/uart/uart.h"
 
 /* Once negotiation is done, with the underpowered-card issue already
  * fixed (see sdspi.c's K_INIT_DIV comment) -- this is purely a question

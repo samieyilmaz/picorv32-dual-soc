@@ -4,9 +4,8 @@
  * app region) that must never be touched.
  *
  * A UART host driver (ser_rx/ser_tx, bit-banged at the bootloader's real
- * UART_DIV_VAL=48 -- a bit is DIV+1 clocks, ~1.02 Mbaud, matching the
- * bootloader-vs-isp.py note in fw/boot/CMakeLists.txt -- and its real
- * BOOT_WAIT_CYCLES/
+ * UART_DIV=48 -- a bit is DIV+2 clocks, 1 Mbaud, tools/isp.py's rate
+ * -- and its real boot window and
  * FRAME_IDLE_CYCLES windows; there is no separate sim-timing bootloader
  * build, so the receive loop's actual margin is what gets tested) plays the
  * same role as tools/isp.py and drives the exact
@@ -19,11 +18,11 @@
  * program -- this test is about the wire protocol and the bootloader's own
  * behaviour, not about a real app executing afterward. This proves:
  *   - with an erased app region and no sync burst, the bootloader waits out
- *     BOOT_WAIT_CYCLES and stays in its command loop without ever touching
+ *     BOOT_WINDOW_CYCLES and stays in its command loop without ever touching
  *     the memory-mapped flash window (rtl/tile.v's flash_sel) -- see the
  *     plan's invariant
  *   - sync also works from inside the command loop (not just
- *     wait_for_sync()), matching a host that (re)connects after the board
+ *     the boot window, S_WINDOW), matching a host that (re)connects after the board
  *     is already stuck as a programmer
  *   - every NAK path (range check, CRC mismatch, frame idle timeout) leaves
  *     flash content and state untouched, and the board resyncs cleanly
@@ -57,12 +56,12 @@ module tb_isp #(
 ) ();
 
     localparam integer CLK_PERIOD = 20;                 /* 50 MHz */
-    localparam integer UART_DIV   = 48;                 /* must match fw/boot/CMakeLists.txt's bootloader_elf */
+    localparam integer UART_DIV   = 48;                 /* must match rtl/bootfsm.v's UART_DIV */
     localparam integer BIT_NS     = (UART_DIV + 2) * CLK_PERIOD;   /* 1000 ns/bit */
 
     /* Real production values from rtl/bootfsm.v -- there is no separate
      * sim-timing build, so these must track the RTL's
-     * #ifndef defaults exactly. */
+     * parameter and localparam defaults exactly. */
     localparam integer FRAME_IDLE_CYCLES    = 1_000_000;  /* bootfsm FRAME_IDLE_CYCLES, 20 ms at 50 MHz */
     localparam integer POST_NAK_IDLE_CYCLES = 1_050_000;  /* > FRAME_IDLE_CYCLES, with margin */
 
@@ -388,7 +387,7 @@ module tb_isp #(
             $display("");
             $display("-- check 1: erased flash, no sync --");
             /* An arbitrary early sample point, nowhere near bootfsm's real
-             * BOOT_WAIT_CYCLES (100,000,000, ~2 s): wait_for_sync() polls
+             * BOOT_WINDOW_CYCLES (100,000,000, ~2 s): S_WINDOW polls
              * the UART concurrently with its own timeout (see check2), so
              * this only needs to catch the bootloader touching the flash
              * window too early -- it never has to wait out the full window
@@ -444,12 +443,12 @@ module tb_isp #(
         begin
             $display("");
             $display("-- check 3b: a second sync, from inside the command loop --");
-            /* check2's burst is consumed by wait_for_sync()'s concurrent
-             * UART poll, so the "sync also works from inside the command
+            /* check2's burst is consumed by the boot window's (S_WINDOW)
+             * concurrent UART poll, so the "sync also works from inside the command
              * loop" promise in the FSM is not yet tested by it. This one
              * lands while the bootloader is really servicing I/E/F/W/C/G,
-             * where the bytes are not a command frame at all: command_loop
-             * must fold them into its window, recognise the pattern and
+             * where the bytes are not a command frame at all: the dispatch
+             * loop (S_DISPATCH) must fold them into its window, recognise the pattern and
              * answer -- with ONE ACK, and no NAK for the 'A5' that is not
              * a command letter. */
             send_byte(8'hA5); send_byte(8'h5A); send_byte(8'hC3); send_byte(8'h3C);
@@ -721,9 +720,9 @@ module tb_isp #(
      * holds the app entry's canary word, then 'G' -- the bootloader must
      * NOT jump (the canary reads 0xFFFFFFFF); it must stay a programmer and
      * still answer. A final 'I' proves it: had the core been released into
-     * erased flash, nothing would ACK. This covers both boot owners -- the
-     * C bootloader's cmd_go canary check and bootfsm's S_CANARY -- and is
-     * the check a canary-bypassing mutation must fall over. */
+     * erased flash, nothing would ACK. This covers bootfsm's S_CANARY (shared by
+     * the window timeout and 'G') and is the check a canary-bypassing
+     * mutation must fall over. */
     task check11b_g_erased;
         integer attempts;
         reg     got;

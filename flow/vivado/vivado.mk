@@ -1,6 +1,6 @@
 # ---- Vivado flow ---------------------------------------------------------------
 
-bit: bootloader | $(BUILD)
+bit: trampoline_image | $(BUILD)
 	cd $(BUILD) && $(VIVADO) -mode batch -nojournal -log build.log \
 	    -source $(ROOT)/flow/vivado/build.tcl
 

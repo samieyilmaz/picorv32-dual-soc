@@ -99,7 +99,7 @@
  * core 1 actually goes into reset, not at the write. Writing CORE1_RUN <- 1
  * while STOPPING withdraws the request: core 1 was never stopped. Software
  * that restarts core 1 writes 0, waits for STOPPING to clear, then starts it
- * again (fw/sdk/hal/ipc.h's core1_start does).
+ * again (fw/sdk/hal/ipc/ipc.h's core1_start does).
  *
  * The two FIFOs are 32 x 32 bits each, written synchronously and read
  * asynchronously -- the shape of 7-series distributed (LUT) RAM, forced with

@@ -7,7 +7,7 @@
  * big-endian per pixel -- st7789_draw_image()'s expected format), too big for
  * either BRAM region on this SoC, so it is never held in memory at all: one
  * f_read() of the whole file into SDSPI_DISPLAY_SINK makes the SD driver move
- * every block from the card to the display's SPI FIFO by DMA (fw/sdk/hal/dma.h),
+ * every block from the card to the display's SPI FIFO by DMA (fw/sdk/hal/dma/dma.h),
  * with the panel kept selected for data around it (st7789_stream_begin/end).
  * Reading and drawing are one overlapped pass on one core, the CPU only
  * handling each block's token and CRC while a DMA channel does the data:
@@ -25,10 +25,10 @@
  * its own window through the pointer; show_image() skips a file that is not.
  */
 
-#include "picorv_soc.h"
-#include "clock.h"
-#include "spi.h"
-#include "uart.h"
+#include "picorv_soc/picorv_soc.h"
+#include "hal/clock/clock.h"
+#include "hal/spi/spi.h"
+#include "hal/uart/uart.h"
 #include "st7789.h"
 #include "ff.h"
 #include "sdspi.h"

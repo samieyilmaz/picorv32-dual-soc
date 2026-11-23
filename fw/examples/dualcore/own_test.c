@@ -29,8 +29,10 @@
  * number of the first one that failed otherwise.
  */
 
-#include "picorv_soc.h"
-#include "ipc.h"
+#include "picorv_soc/picorv_soc.h"
+#include "led_report.h"
+#include "hal/ipc/ipc.h"
+#include "hal/delay/delay.h"
 
 #define XOR_ROUNDS  1001u
 #define UART_DIV    0x55u
@@ -99,7 +101,7 @@ static void core1_main(void)
     own_c1_ja_after   = JA.gpio->OUT; /* core 0's write to it was dropped */
 
     own_c1_uart       = UART->DIV;    /* core 0's: refused, reads 0 */
-    SEG7->DATA        = 0x1234;       /* ... dropped */
+    SEG7->DATA        = 0x1234;       /* ... dropped (any value: the register is raw) */
     IPC->ACCESS[DEV_UART] = SHARED;   /* core 0 only: refused */
     IPC->IRQ_ROUTE    = 0;
     IPC->ACCESS_LOCK  = 0;
@@ -119,18 +121,6 @@ static void core1_main(void)
 
     for (;;)
         __asm__ volatile ("");
-}
-
-static void show(uint32_t v)
-{
-    GPIO->OUT = v;
-}
-
-static void fail(unsigned n)
-{
-    show(0xE000u | n);
-    for (;;)
-        ;
 }
 
 static void spin(unsigned n)

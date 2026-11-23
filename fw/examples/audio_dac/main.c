@@ -14,7 +14,7 @@
  * only -- see fw/devices/sdspi/ffconf.h).
  *
  * Pacing is a plain busy-wait against the CPU cycle counter
- * (__picorv32_rdcycle(), the same idea fw/sdk/hal/delay.h's delay_ms()
+ * (__picorv32_rdcycle(), the same idea fw/sdk/hal/delay/delay.h's delay_ms()
  * uses, just per-sample instead of per-interval) rather than a timer IRQ:
  * mcp4725_write()'s own I2C transfer (3780 cycles at DIV=62/~397 kHz --
  * address byte + 2 data bytes, 9 clocks each times 2 phases, plus
@@ -24,10 +24,10 @@
  * than an ISR racing it from a different stack.
  */
 
-#include "picorv_soc.h"
-#include "clock.h"
-#include "uart.h"
-#include "i2c.h"
+#include "picorv_soc/picorv_soc.h"
+#include "hal/clock/clock.h"
+#include "hal/uart/uart.h"
+#include "hal/i2c/i2c.h"
 #include "mcp4725.h"
 #include "ff.h"
 #include "sdspi.h"

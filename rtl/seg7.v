@@ -1,6 +1,6 @@
-/* 4-digit multiplexed 7-segment display driver for the Basys 3 onboard
- * display, decoded at 0x4002_0C00 (SEG7_BASE in rtl/soc.v). Register map
- * and rationale: docs/peripherals.md, "7-segment display".
+/* 4-digit multiplexed 7-segment scanner for the Basys 3 onboard display,
+ * decoded at 0x4002_0C00 (SEG7_BASE in rtl/soc.v). Register map and
+ * rationale: docs/peripherals.md, "7-segment display".
  *
  * The panel is the common-anode multiplexed kind: all four digits share the
  * 8 segment cathode pins (A..G + DP, a segment lights when its cathode is
@@ -13,12 +13,19 @@
  * The multiplexing lives here, in HDL, exactly so firmware never has to
  * race the scan: software writes one register, the hardware does the rest.
  *
- * DATA layout (single RW register, the only one decoded -- bits [31:20]
- * read 0 and ignore writes, like the LED register in soc.v):
+ * What this block does NOT do is decide what a digit looks like. DATA holds
+ * the raw segment pattern of every digit; the font (hex, decimal, "-",
+ * "E", ...) is firmware's business, fw/devices/seg7/.
  *
- *   [15:0]  four hex digits, hex-decoded to segment patterns in HDL;
- *           DATA[4n+3:4n] is digit n, digit 0 = rightmost = an_n[0]
- *   [19:16] decimal points, DATA[16+n] = DP of digit n, 1 = lit
+ * DATA layout (single RW register, the only one decoded):
+ *
+ *   [8n+6:8n] segments A..G of digit n, bit 8n = A .. bit 8n+6 = G,
+ *             1 = lit; digit 0 = rightmost = an_n[0]
+ *   [8n+7]    decimal point of digit n, 1 = lit
+ *
+ * Reset value 0 is "everything dark", so the panel stays blank until
+ * firmware writes it: with every segment bit clear the cathodes all sit
+ * high and no digit sinks current, whichever anode the scan has selected.
  *
  * Bus side is combinational and always ready, same contract as LED
  * (rtl/gpio_out.v) and gpio_in: no wait states, no read side effects, a
@@ -56,21 +63,22 @@ module seg7 #(
     localparam integer CNTW = (SCAN_CYCLES <= 1) ? 1 : $clog2(SCAN_CYCLES);
 
     /* ---------------- DATA register ----------------
-     * [15:0] hex value, [19:16] DP enables; see the file header. Written
+     * One byte of raw segment bits per digit; see the file header. Written
      * byte-wise off wstrb like LED (rtl/gpio_out.v), so partial stores
      * compose the way LED's do.
      */
-    reg [19:0] data;
+    reg [31:0] data;
 
     wire is_write = |wstrb;
 
     always @(posedge clk) begin
         if (!resetn) begin
-            data <= 20'b0;
+            data <= 32'b0;
         end else if (sel && is_write) begin
-            if (wstrb[0]) data[ 7:0] <= wdata[ 7:0];
-            if (wstrb[1]) data[15:8] <= wdata[15:8];
-            if (wstrb[2]) data[19:16] <= wdata[19:16];
+            if (wstrb[0]) data[ 7: 0] <= wdata[ 7: 0];
+            if (wstrb[1]) data[15: 8] <= wdata[15: 8];
+            if (wstrb[2]) data[23:16] <= wdata[23:16];
+            if (wstrb[3]) data[31:24] <= wdata[31:24];
         end
     end
 
@@ -96,55 +104,14 @@ module seg7 #(
         else if (strobe) digit <= digit + 1'b1;
     end
 
-    /* ---------------- hex -> 7-segment ----------------
-     * Active-low patterns for seg_n[6:0] (bit 0 = A .. bit 6 = G), the
-     * standard 0-F table: a cleared bit lights that segment.
-     */
-    function [6:0] hex7;
-        input [3:0] n;
-        begin
-            case (n)
-                4'h0: hex7 = 7'b1000000;  /* abcdef. */
-                4'h1: hex7 = 7'b1111001;  /* ...bc.. */
-                4'h2: hex7 = 7'b0100100;  /* a.de.g. */
-                4'h3: hex7 = 7'b0110000;  /* a..cdg. */
-                4'h4: hex7 = 7'b0011001;  /* .b.c.fg */
-                4'h5: hex7 = 7'b0010010;  /* a.cd.fg */
-                4'h6: hex7 = 7'b0000010;  /* a.cdefg */
-                4'h7: hex7 = 7'b1111000;  /* a.bc... */
-                4'h8: hex7 = 7'b0000000;  /* abcdefg */
-                4'h9: hex7 = 7'b0010000;  /* abcd.fg */
-                4'hA: hex7 = 7'b0001000;  /* abc.efg */
-                4'hB: hex7 = 7'b0000011;  /* ..cdefg */
-                4'hC: hex7 = 7'b1000110;  /* a..def. */
-                4'hD: hex7 = 7'b0100001;  /* .bcde.g */
-                4'hE: hex7 = 7'b0000110;  /* a..defg */
-                4'hF: hex7 = 7'b0001110;  /* a...efg */
-            endcase
-        end
-    endfunction
-
     /* ---------------- pad registers ----------------
      * Reloaded only on strobe, together, so the anode one-hot and the
      * cathode pattern for the newly selected digit hit the pins on the
-     * same edge. Reset blanks the panel: all anodes off is the safe state
-     * (no digit sinks current through a shared cathode pattern it did not
-     * ask for) -- but that alone only holds until the first scan strobe,
-     * 1 ms later: data resets to 20'b0, decoding as digit "0" on every
-     * digit, so without the "used" gate below the panel would start
-     * showing "0000" on its own even if firmware never touches SEG7 at
-     * all. "used" latches true on the first real DATA write and keeps
-     * the pad registers frozen at their blanked reset value until then --
-     * the panel stays dark for any program that never uses it, not just
-     * for the first millisecond.
+     * same edge. Reset blanks the panel (all anodes off, all cathodes
+     * high); after reset DATA is 0, which keeps every cathode high on every
+     * digit, so the panel stays dark until firmware writes it. The pads are
+     * active low, the register is active high: the inversion is here.
      */
-    reg used;
-
-    always @(posedge clk) begin
-        if (!resetn)              used <= 1'b0;
-        else if (sel && is_write) used <= 1'b1;
-    end
-
     reg [7:0] seg_r;
     reg [3:0] an_r;
 
@@ -152,8 +119,8 @@ module seg7 #(
         if (!resetn) begin
             seg_r <= 8'hFF;
             an_r  <= 4'hF;
-        end else if (strobe && used) begin
-            seg_r <= {~data[16 + digit], hex7(data[digit*4 +: 4])};
+        end else if (strobe) begin
+            seg_r <= ~data[digit*8 +: 8];
             an_r  <= ~(4'b0001 << digit);
         end
     end
@@ -163,7 +130,7 @@ module seg7 #(
 
     /* ---------------- read (combinational, always ready) ---------------- */
     always @* begin
-        rdata = {12'b0, data};
+        rdata = data;
     end
 
 endmodule

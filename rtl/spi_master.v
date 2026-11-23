@@ -215,8 +215,8 @@ module spi_master (
      * Only byte 0 carries real bits; the other three wstrb lanes exist on
      * the bus but there is nothing above bit 2 to write, so only we[0] is
      * consulted -- a write that touches only bytes 1-3 (e.g. wstrb=4'b1110)
-     * is legal and simply leaves CTRL unchanged, same as SEG7's unused
-     * byte 3 in rtl/seg7.v.
+     * is legal and simply leaves CTRL unchanged, as for any lane of a
+     * register that has nothing there to write.
      */
     reg [2:0] ctrl;
     localparam CPOL_BIT = 0, CPHA_BIT = 1, CS_BIT = 2;

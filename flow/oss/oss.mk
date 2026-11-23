@@ -34,7 +34,7 @@
 # region, which a flashed image would overwrite (Vivado's COMPRESS TRUE image
 # is far smaller and fit). flow/oss/xc7compress.py therefore rewrites the frame
 # transfer with multi-frame writes (all-zero frames, nearly all of them, become
-# FAR + MFWR pairs): 1,405,968 bytes in the current two-core build, well below
+# FAR + MFWR pairs): 1,344,082 bytes in the current two-core build, well below
 # the 2 MB app-region boundary at 0x200000.
 # The packet shapes were copied from a Vivado-built compressed image of this
 # device, and the tool checks its own output against a model of the frame

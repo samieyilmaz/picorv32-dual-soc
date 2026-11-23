@@ -5,7 +5,7 @@
 # glue (ffconf.h/diskio.c) live in fw/devices/sdspi/ -- see ffconf.h's file
 # header for why.
 #
-# Standalone: `cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=../../sdk/picorv-sdk-toolchain.cmake`
+# Standalone: `cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=../../sdk/cmake/picorv-sdk-toolchain.cmake`
 # builds this example alone. Nested inside fw/'s own build (the normal
 # case, via fw/examples/CMakeLists.txt's add_subdirectory()), the
 # project() and add_subdirectory(sdk) below are skipped/guarded since
@@ -20,7 +20,7 @@ set(PICORV_SDK_PATH "${CMAKE_CURRENT_LIST_DIR}/../../sdk" CACHE PATH
 if(NOT TARGET picorv-sdk)
   add_subdirectory("${PICORV_SDK_PATH}" "${CMAKE_BINARY_DIR}/sdk")
 endif()
-include("${PICORV_SDK_PATH}/picorv-sdk.cmake")
+include("${PICORV_SDK_PATH}/cmake/picorv-sdk.cmake")
 
 set(PICORV_DEVICES_PATH "${CMAKE_CURRENT_LIST_DIR}/../../devices" CACHE PATH
     "Location of the picorv device drivers (fw/devices)")

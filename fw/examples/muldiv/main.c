@@ -8,8 +8,8 @@
  * is a one-shot check, not a running demo.
  */
 
-#include "picorv_soc.h"
-#include "uart.h"
+#include "picorv_soc/picorv_soc.h"
+#include "hal/uart/uart.h"
 
 typedef struct {
     int32_t a, b;
@@ -28,9 +28,7 @@ static const case_t cases[] = {
 
 int main(void)
 {
-    IRQ_EnableIRQ(Ebreak_IRQn);
-    IRQ_EnableIRQ(BusError_IRQn);
-    IRQ_EnableIRQ(BusFault_IRQn);
+    IRQ_EnableFaults();
 
     uart_init();
     uart_puts("muldiv: RV32M check\r\n");

@@ -12,14 +12,14 @@ reserved); step 2 done (`rtl/arb2.v` in front of every shared slave, `rtl/ipc.v`
 firmware writes `CORE1_RUN` until step 3's boot stub); step 3 done (mailbox RAM at
 `0x60000000` behind its own arbiter, core 1's stub at `0x1FFF1F00` in a now
 dual-ported boot ROM, `.shared`/`.shared_bss`, `core1_entry`, the lower API layer in
-`fw/sdk/hal/ipc.h`, `fw/examples/dualcore/`, `make simdual`, and the stop-mid-transfer
+`fw/sdk/hal/ipc/ipc.h`, `fw/examples/dualcore/`, `make simdual`, and the stop-mid-transfer
 fix: `CORE1_RUN <- 0` waits until core 1 has no unfinished shared-slave access;
 48 RAMB36, Fmax 63.2 MHz); step 4 done (access mask enforced in the uncore: a refused access is acked
 unmapped-style and recorded in that core's BUSFAULT, decision from registers
 only, revocation takes effect on core 1's next access; `IRQ_ROUTE` wired;
 `gpio_out` OUT_SET/OUT_CLR/OUT_XOR; `ipc_setup(owners, n, fn)` replaces
 core1_start's path; 48 RAMB36, Fmax 65.5 MHz); **step 5 done** (the upper API
-layer in `fw/sdk/hal/ipc.h`: `mutex_t`/`semaphore_t`/`queue_t` under four
+layer in `fw/sdk/hal/ipc/ipc.h`: `mutex_t`/`semaphore_t`/`queue_t` under four
 reserved locks, the message pool and log ring in the mailbox RAM's upper half,
 timeouts in cycles with the core's own timer as the alarm, `lock_claim_unused()`;
 the 20,000 mutex counter in `dualcore_sync` under `make simdual`'s fourth mode,
@@ -112,7 +112,7 @@ counters and a re-run of `dualcore_sync` after the doorbell-wake fix remain.
   7.75 KB.)
 - **Firmware:** linker sections `.shared` / `.shared_bss`, their copy and zero
   loops in core0's `Reset_Handler`, a core1 start-up (`core1_entry`), the lower
-  API layer in `fw/sdk/hal/ipc.h`, a minimal start (`core1_start(fn)`; the
+  API layer in `fw/sdk/hal/ipc/ipc.h`, a minimal start (`core1_start(fn)`; the
   ownership-table `ipc_setup` is step 4). `core1_start` sets `CORE1_ENTRY` to
   `core1_entry` and passes `fn` in `ipc_core1_fn`, one `.shared_bss` word that
   `core1_entry` reads, so no FIFO protocol is needed.
@@ -145,7 +145,7 @@ counters and a re-run of `dualcore_sync` after the doorbell-wake fix remain.
 ## Step 5: upper API layer and documentation
 
 - (Done.) `mutex_t`, `semaphore_t`, `queue_t`, the message pool and the log
-  ring in `fw/sdk/hal/ipc.h`, header-only. Four reserved hardware locks, one
+  ring in `fw/sdk/hal/ipc/ipc.h` (+ `ipc.c`). Four reserved hardware locks, one
   per object kind (mutex 0, semaphore 1, queue 2, message pool 3), doorbell
   bit 0 (`IPC_EV_SYNC`) as the wake-up, `lock_claim_unused()` for the user's
   raw locks. Every reserved-lock hold masks the holding core's interrupts and

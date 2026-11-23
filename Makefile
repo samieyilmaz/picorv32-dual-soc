@@ -1,4 +1,4 @@
-# PicoRV32 QSPI boot-to-BRAM SoC for the Digilent Basys 3.
+# Dual-core PicoRV32 QSPI execute-in-place SoC for the Digilent Basys 3.
 #
 #   make            firmware + the open-source bitstream ("make bit" uses Vivado instead)
 #   make firmware   build every fw/examples/<name> program + the trampoline ROM image
@@ -17,6 +17,7 @@
 #   make simarb3    run the standalone 3-master arbiter unit test
 #   make simdma     run the standalone DMA engine unit test
 #   make simdual    run both cores on the real SoC (the dualcore example images)
+#   make simsd      run the real sdspi.c driver against a software SD card on the host
 #   make bit        synthesise, implement, write build/top.bit
 #   make ossbit     synthesise + implement with open-source tools, write build/top_oss.bit
 #   make ossprogram load build/top_oss.bit over JTAG (volatile -- flash untouched)
@@ -30,7 +31,7 @@
 #
 # This file holds the configuration surface -- tool paths, tunables (APP,
 # PORT, FLASH_OFFSET), output directories and the FW_CONFIGURE/FW_BUILD cmake
-# invocations shared with sim/sim.mk -- plus the firmware/bootloader targets,
+# invocations shared with sim/sim.mk -- plus the firmware targets,
 # the default goal and the utility rules (clean/distclean) below. Rule
 # bodies and source inventories for the other domains live in fragments
 # alongside the sources they orchestrate: sim/sim.mk, flow/vivado/vivado.mk,
@@ -80,20 +81,20 @@ SIMDIR  := $(BUILD)/sim
 FWOUT   := $(BUILD)/fw
 
 # The RISC-V firmware build lives in fw/ as a CMake project. The reusable
-# platform -- CMakeLists.txt, picorv-sdk-toolchain.cmake, picorv-sdk.cmake --
-# lives together in fw/sdk/; these configure the whole tree into $(FWOUT) and
+# platform -- CMakeLists.txt, cmake/picorv-sdk-toolchain.cmake,
+# cmake/picorv-sdk.cmake, tools/bin2hex.py -- lives together in fw/sdk/; these configure the whole tree into $(FWOUT) and
 # then drive it with cmake --build, so every image (elf/bin/hex/dis) lands in
 # $(FWOUT) exactly where the sim, mcs and isp flows expect it. Defined here
 # (not in a fw/ fragment) since sim/sim.mk drives the same "sim" target too.
 #
 # CMake is not safe to run twice concurrently on one build tree, and
-# "make -j" will: `all` is firmware + ossbit, whose bootloader prerequisite
+# "make -j" will: `all` is firmware + ossbit, whose trampoline_image prerequisite
 # both cmake the same $(FWOUT). Every invocation therefore takes a lock file
 # inside the tree (flock waits, so the second simply runs after the first);
 # the mkdir covers the very first run, before the directory exists.
 FW_CONFIGURE = mkdir -p $(FWOUT) && flock $(FWOUT)/.cmake.lock \
     cmake -S $(ROOT)/fw -B $(FWOUT) \
-    -DCMAKE_TOOLCHAIN_FILE=$(ROOT)/fw/sdk/picorv-sdk-toolchain.cmake \
+    -DCMAKE_TOOLCHAIN_FILE=$(ROOT)/fw/sdk/cmake/picorv-sdk-toolchain.cmake \
     -DAPP=$(APP) -DFLASH_OFFSET=$(FLASH_OFFSET)
 FW_BUILD     = flock $(FWOUT)/.cmake.lock cmake --build $(FWOUT) --target
 

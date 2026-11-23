@@ -38,7 +38,7 @@ The original specification laid out five requirements. All five are verified
    cache is still empty (see [In-system programming](docs/in-system-programming.md)).
    This is a conscious trade in exchange for a far smaller block-RAM
    footprint than the original 128 KB BRAM design (32 → 20 RAMB36E1 with the
-   boot ROM; the two-core design later built on it is at 40 of 50 — see
+   boot ROM; the two-core design later built on it is at 38 of 50 — see
    [Verification status](docs/verification.md)), not a
    regression against the original spec.
 
@@ -117,7 +117,7 @@ rtl/bootrom.v    8 KB read-only boot ROM, initialised with the trampoline + core
 rtl/flash_cache.v  8 KB, 4-way set-associative read-only cache, flash window
 rtl/gpio_in.v    debounced, edge-interruptible input block (SWITCH, BUTTON)
 rtl/busfault.v   latches the first unmapped bus access, raises IRQ 5 (BUSFAULT)
-rtl/seg7.v       4-digit 7-segment display: DATA register, hex decode + scan
+rtl/seg7.v       4-digit 7-segment scanner: raw segment byte per digit, hardware scan
 rtl/spi_master.v SPI master, Pmod JA + JB (2 instances): DIV/CTRL/DATA, IDLE->SHIFT->DONE shift engine
 rtl/gpio_out.v   GPIO output block with SET/CLR/XOR aliases (LED, JA_GPIO):
                  one write changes bits without a read-modify-write race
@@ -140,46 +140,47 @@ sim/tb_dual.v    both cores on the real SoC, five two-core firmware images (make
 sim/spiflash_rw.v  writable single-lane flash model (erase/program)
 sim/sdcard_model.v  behavioral SPI-mode SD card (reads), SPI1 of make simdual's mode 4
 sim/tb_isp.v     end-to-end UART programming testbench (make simisp)
-sim/host/        host-side stand-ins for the SDK headers (clock/delay/dma/
-                 picorv_soc/spi/uart.h): make simsd compiles the real
+sim/host/        host-side stand-ins for the SDK headers (hal/{clock,delay,dma,
+                 spi,uart}/ and picorv_soc/): make simsd compiles the real
                  fw/devices/sdspi/sdspi.c against them on the PC,
                  sim/sdspi_host_test.c being that test (see docs/dma-design.md)
 fw/sdk/core/core_picorv32.h
                  CPU layer: custom IRQ instructions, IRQ_EnableIRQ,
                  IRQ_SetVector, Timer_Config, __RAMFUNC
-fw/sdk/picorv_soc/include/picorv_soc.h
+fw/sdk/picorv_soc/picorv_soc.h
                  device header: IRQn_Type, UART/GPIO/SPI/SPI1/JA_GPIO/I2C/SPIMEM
                  registers, JA (SPI+JA_GPIO bundled as one handle)
-fw/sdk/picorv_soc/source/startup_picorv_soc.S
+fw/sdk/picorv_soc/startup/startup.S
                  Reset_Handler (header + .data copy, .bss zero, SystemInit,
                  main) and the IRQ entry stub at PROGADDR_IRQ
-fw/sdk/picorv_soc/source/irq_picorv_soc.c
-                 vector table, weak *_IRQHandler defaults, dispatcher
-fw/sdk/picorv_soc/source/system_picorv_soc.c
+fw/sdk/picorv_soc/irq/irq.[ch]
+                 vector table, weak *_IRQHandler defaults (declared in the .h), dispatcher
+fw/sdk/picorv_soc/system/system.[ch]
                  SystemInit, SystemCoreClock
-fw/sdk/picorv_soc/source/syscalls.c
+fw/sdk/picorv_soc/syscalls/syscalls.c
                  newlib _sbrk()/_write() stubs, opt-in via LIBC (see [Heap BRAM](docs/peripherals.md#heap-bram))
 fw/sdk/picorv_soc/linker/picorv_soc.ld
                  IRQ header in BRAM, .boot at APP_ENTRY_ADDR, XIP
                  .text/.rodata, .data AT> FLASH (copied), IRQ stack,
                  HEAP region (_heap_start/_heap_end)
-fw/sdk/hal/uart.[ch]     UART output helpers
-fw/sdk/hal/gpio_in.h     header-only driver for the SWITCH/BUTTON blocks
-fw/sdk/hal/seg7.[ch]     7-segment driver: hex/DP inline, decimal in seg7.c
-fw/sdk/hal/spi.h         SPI master driver: init/CS/transfer, all inline,
+fw/sdk/hal/uart/uart.[ch]     UART output helpers
+fw/sdk/hal/gpio_in/gpio_in.[ch]     driver for the SWITCH/BUTTON blocks
+fw/sdk/hal/seg7/seg7.[ch]     7-segment scanner driver: raw segment bytes
+fw/sdk/hal/spi/spi.[ch]         SPI master driver: init/CS/transfer/burst path,
                  takes an SPI_TypeDef* (JA.spi or SPI1) per call
-fw/sdk/hal/gpio_out.h    header-only driver for JA.gpio: gpio_pin_t
+fw/sdk/hal/gpio_out/gpio_out.[ch]    driver for JA.gpio: gpio_pin_t
                  handle + set/clear/write, same split as gpio_in.h
-fw/sdk/hal/i2c.h         I2C master driver: init/start/stop/write/read,
-                 all inline, takes the I2C_TypeDef* (there is only one)
-fw/sdk/hal/delay.h       cycle-counter delay_ms()/deadline_t, header-only
-fw/sdk/hal/dma.h         DMA driver: channel start/wait/abort, wait-by-sleep
-                  on the finish IRQ, header-only
-fw/sdk/hal/ipc.h         the dual-core API: ipc_setup/core1_start and the lower
+fw/sdk/hal/i2c/i2c.[ch]         I2C master driver: init/start/stop/write/read,
+                 takes the I2C_TypeDef* (there is only one)
+fw/sdk/hal/delay/delay.[ch]       cycle-counter delay_ms()/deadline_t
+fw/sdk/hal/dma/dma.[ch]         DMA driver: channel start/wait/abort, wait-by-sleep
+                  on the finish IRQ
+fw/sdk/hal/ipc/ipc.[ch]         the dual-core API: ipc_setup/core1_start and the lower
                  register wrappers; on top of them mutex_t/semaphore_t/queue_t,
-                 the message pool and the log ring, header-only
-fw/devices/mcp4725/mcp4725.h  MCP4725 12-bit I2C DAC driver: Fast Mode
-                 Write, built on i2c.h, all inline
+                 the message pool and the log ring
+fw/devices/seg7/seg7_display.[ch]  7-segment font on top of hal/seg7: hex, decimal, custom symbols
+fw/devices/mcp4725/mcp4725.[ch]  MCP4725 12-bit I2C DAC driver: Fast Mode
+                 Write, built on hal/i2c
 fw/devices/st7789/st7789.[ch]  ST7789 240x240 SPI display driver (+ st7789_font8x8.h)
 fw/devices/sdspi/sdspi.[ch]  SD/SDHC/SDXC-over-SPI block driver, hardwired to SPI1 (Pmod JB)
 fw/devices/sdspi/ffconf.h  FatFs config for this board (3 changes from stock)
@@ -207,10 +208,11 @@ docs/                  the pages indexed above
 ```
 
 **Adding a program.** Create `fw/examples/<name>/` and include `picorv_soc.h`
-(and `uart.h`/`gpio_in.h`/`seg7.h` if needed), plus a `CMakeLists.txt` that
-builds `app_<name>` -- copy one from an existing example. Every directory under
-`examples/` with a `CMakeLists.txt` is added automatically, so no
-`fw/CMakeLists.txt` line is needed; `APP=<name>` (default `blink`) then names the
+(and `hal/uart/uart.h`/`hal/gpio_in/gpio_in.h`/`seg7_display.h` if needed), plus a `CMakeLists.txt` that
+builds `app_<name>` -- copy one from an existing example. Add an
+`add_subdirectory(<name>)` and the `<name>_image` target to
+`fw/examples/CMakeLists.txt`; `fw/CMakeLists.txt` needs no change.
+`APP=<name>` (default `blink`) then names the
 one `make isp` uploads (each example keeps its own
 `<name>.elf/.bin/.hex/.dis`). Interrupts bind by name: define
 `Timer_IRQHandler` (or `Ebreak_IRQHandler`, `BusError_IRQHandler`,

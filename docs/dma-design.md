@@ -6,7 +6,7 @@ about the display or the SD card; they are two users of it. This page is the
 design, the rules a user must keep, and what was verified. The register
 reference is [Peripherals](peripherals.md#dma-engine), the addresses are in the
 [Memory map](memory-map.md), the code is `rtl/dma.v` and `rtl/arb3.v`, the
-driver is `fw/sdk/hal/dma.h`.
+driver is `fw/sdk/hal/dma/dma.h`.
 
 ## What it is for, and what it does not do
 
@@ -85,7 +85,7 @@ channel must be fully programmed (SRC, DST, CNT and CTRL) before the chaining
 channel can finish — a chain landing while the target is mid-reprogram starts
 it with the new count and the stale CTRL, or, if the stale count is 0, an
 instant spurious DONE. Program the ping-pong's other buffer first, then start
-the channel that chains into it (`fw/sdk/hal/dma.h` says the same).
+the channel that chains into it (`fw/sdk/hal/dma/dma.h` says the same).
 
 ## Authority
 
@@ -110,7 +110,7 @@ word in flight cannot have its address changed under it. Both are checked.
    nothing else uses that block's FIFOs, not the CPU and not another channel.
    The pacing relies on it.
 2. **Always pace a FIFO register.** A channel whose source or destination is
-   `TXW`/`RXW` must set the matching `TREQ`. With `TREQ_NONE` an `RXW` read on an
+   `TXW`/`RXW` must set the matching `TREQ`. With `DMA_TREQ_NONE` an `RXW` read on an
    empty FIFO waits for bytes that may never come, and because the engine has
    one bus port that **stalls every channel**, not just that one; `ABORT` cannot
    help, it acts at a word boundary and this access never ends. (Found in
@@ -242,12 +242,12 @@ explicit; it was not needed.
 
 The waits above were polls: the core spun on `STATUS.BUSY`, available time rather than
 used time. The drivers now start their channel with `DMA_CTRL_IRQ_EN` and sleep in
-`dma_wait_sleep()` (`fw/sdk/hal/dma.h`): the core halts in `waitirq`, which returns
+`dma_wait_sleep()` (`fw/sdk/hal/dma/dma.h`): the core halts in `waitirq`, which returns
 when any interrupt line is pending, masked or not. The channel's line is a *level* --
 high from its finish until `INTR` is cleared -- so a finish that comes before the
 sleep is not lost (the line is already up and the `waitirq` returns at once), and no
 handler is needed: `IRQ 8` stays masked. The timeout is the core's one-shot timer, set
-and restored the way `ipc_sleep_until()` does it (so a program that relies on its own
+and restored the way `deadline_sleep()` (`fw/sdk/hal/delay/delay.c`) does it (so a program that relies on its own
 timer tick must not expect it served while a wait like this sleeps); a timed-out
 channel is aborted and its abort-finish interrupt acknowledged. A program that wants the
 core for something else issues the transfer with `dma_start()`, does its work, then

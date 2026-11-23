@@ -5,9 +5,9 @@
  * flush() cycle actually runs at the configured SPI clock.
  */
 
-#include "picorv_soc.h"
-#include "clock.h"
-#include "spi.h"
+#include "picorv_soc/picorv_soc.h"
+#include "hal/clock/clock.h"
+#include "hal/spi/spi.h"
 #include "st7789.h"
 
 /* Only even divisors of SYS_CLK_HZ are reachable, so 20 MHz itself isn't

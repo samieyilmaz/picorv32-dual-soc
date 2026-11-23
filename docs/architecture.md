@@ -25,7 +25,7 @@ flash layout are in [Boot and flash layout](boot-and-flash.md).
  |        |                                                          |    |
  |        +--> BRAM 32 KB  0x20000000   (.data/.bss/stack/IRQ header)|    |
  |        +--> heap BRAM 32 KB 0x30000000                            |    |
- |        +--> boot ROM 8 KB 0x1FFF0000 (the UART bootloader)        |    |
+ |        +--> boot ROM 8 KB 0x1FFF0000 (trampoline + core 1 stub)     |    |
  |        +--> flash window 2 MB 0x08000000                          |    |
  |        |        flash_cache (8 KB, 4-way) --> spimemio --+        |    |
  |        |                                                 |        |    |
@@ -49,7 +49,7 @@ cores reaching different shared slaves proceed in parallel; reaching the same
 one, one waits (`mem_ready` low). The flash is reached two ways: memory-mapped
 (through `flash_cache` and `spimemio`, used for execute-in-place) and by
 bit-banging the SPI pins through the `SPICFG` register (used only by the
-bootloader, see [In-system programming](in-system-programming.md)).
+hardware bootloader, `rtl/bootfsm.v`, see [In-system programming](in-system-programming.md)).
 
 The diagram above is the single-core picture it grew from. Since the dual-core
 extension the SoC is two instances of the tile around this uncore, each with
@@ -63,7 +63,7 @@ diagram and the rationale.
 | File | Role |
 |---|---|
 | `board/basys3/top.v` | Board top level: MMCM, reset, STARTUPE2, QSPI IOBUFs, all pin ports |
-| `rtl/soc.v` | Uncore: boot ROM, peripherals, `spimemio`/`SPICFG`, decode and read-data mux for the shared slaves, the access-mask enforcement and the two arbiters below; instantiates the two tiles |
+| `rtl/soc.v` | Uncore: `bootfsm`, boot ROM, peripherals, `spimemio`/`SPICFG`, decode and read-data mux for the shared slaves, the access-mask enforcement and the two arbiters below; instantiates the two tiles |
 | `rtl/tile.v` | CPU tile: picorv32, main and heap BRAM, `flash_cache`, BUSFAULT, the tile-local decode; forwards every other address to the uncore |
 | `rtl/arb2.v` | 2:1 round-robin arbiter, one in front of every shared slave but the three below (`arb3`); serves one transaction at a time and never lets either core starve the other |
 | `rtl/arb3.v` | 3:1 round-robin arbiter, `arb2` with the DMA engine as a third master; in front of the two SPI blocks and the mailbox RAM, the only slaves the engine reaches |
@@ -75,10 +75,11 @@ diagram and the rationale.
 | `rtl/vendor/simpleuart.v` | UART (unmodified upstream) |
 | `rtl/flash_cache.v` | Read-only 8 KB 4-way cache in front of `spimemio`; see [Flash cache](flash-cache.md) |
 | `rtl/bram.v` | byte-write-enabled block RAM; instantiated twice per tile (main RAM 32 KB, heap 32 KB) |
-| `rtl/bootrom.v` | 8 KB read-only ROM, initialised from `build/fw/bootloader.hex` at synthesis; dual-ported, one read port per tile |
+| `rtl/bootfsm.v` | The hardware ISP bootloader: holds both tiles in reset, owns the UART and the flash bit-bang through `SPICFG`, releases core 0 into the trampoline once the boot decision is made; see [Hardware bootloader](boot-fsm-design.md) |
+| `rtl/bootrom.v` | 8 KB read-only ROM, initialised from `build/fw/trampoline.hex` at synthesis (the trampoline and core 1's stub, about 40 words); dual-ported, one read port per tile |
 | `rtl/gpio_out.v` | Output register; used for the LEDs (16 bits) and the Pmod JA display pins (2 bits) |
 | `rtl/gpio_in.v` | Debounced input block with edge-triggered interrupts; switches (16) and buttons (4) |
-| `rtl/seg7.v` | 4-digit multiplexed 7-segment driver |
+| `rtl/seg7.v` | 4-digit multiplexed 7-segment scanner: raw segment byte per digit, the font is firmware |
 | `rtl/spi_master.v` | SPI master; instantiated twice (Pmod JA and Pmod JB) |
 | `rtl/i2c_master.v` | I2C master, open-drain (Pmod JB top row) |
 | `rtl/busfault.v` | Latches the first access to an unmapped address and raises IRQ 5 |
@@ -121,8 +122,7 @@ The CPU's native memory interface, unchanged:
   two-flop synchroniser (`ASYNC_REG`). `resetn` is held low while the button is
   down or the MMCM is unlocked, and for 1024 clocks after both are fine, so the
   clock is stable before the CPU first fetches. `btnC` is therefore a full
-  reset: it restarts the boot ROM, which reopens the bootloader's 2 s sync
-  window.
+  reset: `bootfsm` starts over and reopens its 2 s sync window.
 - **Flash clock:** on 7-series the CCLK pin cannot be driven as ordinary I/O;
   `STARTUPE2` routes `flash_clk` to it (`USRCCLKO`, `USRCCLKTS` tied 0). This
   primitive is also why the open-source flow needs the openXC7 fork of nextpnr,
@@ -142,7 +142,7 @@ picorv32 as instantiated in `rtl/soc.v`:
 | `ENABLE_IRQ`, `ENABLE_IRQ_QREGS`, `ENABLE_IRQ_TIMER` | 1 | picorv32's own interrupt scheme with q-registers and the built-in countdown timer |
 | `ENABLE_COUNTERS` | 1 (`COUNTERS64` 0) | `rdcycle`/`rdinstret`, 32-bit; wraps in ~86 s at 50 MHz |
 | `CATCH_MISALIGN`, `CATCH_ILLINSN` | 1, 1 | misaligned access and illegal instruction raise IRQ 2 and IRQ 1 instead of trapping |
-| `PROGADDR_RESET` | `0x1FFF0000` | boot ROM; the bootloader runs first on every reset |
+| `PROGADDR_RESET` | `0x1FFF0000` | boot ROM: core 0 enters the trampoline when `bootfsm` releases it; the trampoline jumps to the app |
 | `PROGADDR_IRQ` | `0x20000080` | the IRQ entry stub in BRAM |
 | `STACKADDR` | `0x20008000` | top of the main BRAM |
 | `LATCHED_IRQ` | `0x00000007` | only the three core events stay latched; external lines are levels |

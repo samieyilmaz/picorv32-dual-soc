@@ -159,7 +159,7 @@ module tile #(
     wire [31:0] cpu_irq = {ext_irq[31:6], busfault_irq, ext_irq[4:3], 3'b0};
 
     picorv32 #(
-        .PROGADDR_RESET   (PROGADDR_RESET),  /* boot ROM; the bootloader jumps to the app's .boot at 0x0800_1000 */
+        .PROGADDR_RESET   (PROGADDR_RESET),  /* boot ROM; the trampoline jumps to the app's .boot at 0x0800_1000 */
         .PROGADDR_IRQ     (PROGADDR_IRQ),    /* .itcm in BRAM; must match fw/sdk/picorv_soc/linker/picorv_soc.ld */
         .STACKADDR        (STACKADDR),       /* top of BRAM; Reset_Handler sets sp too */
         .BARREL_SHIFTER   (1),

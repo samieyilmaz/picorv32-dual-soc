@@ -40,12 +40,13 @@
  * 1's failures arrive as 0xE080 + its code).
  */
 
-#include "picorv_soc.h"
-#include "ipc.h"
-#include "dma.h"
-#include "spi.h"
-#include "clock.h"
-#include "delay.h"
+#include "picorv_soc/picorv_soc.h"
+#include "led_report.h"
+#include "hal/ipc/ipc.h"
+#include "hal/dma/dma.h"
+#include "hal/spi/spi.h"
+#include "hal/clock/clock.h"
+#include "hal/delay/delay.h"
 #include "sdspi.h"
 
 #define K_FAST_DIV   CLOCK_HALFPERIOD_DIV(SYS_CLK_HZ, 25000000u)
@@ -148,13 +149,6 @@ static void core1_main(void)
 
 /* ---- core 0 ---------------------------------------------------------------- */
 
-static void fail(unsigned n)
-{
-    GPIO->OUT = 0xE000u | n;
-    for (;;)
-        ;
-}
-
 static uint8_t xchg(uint8_t b)
 {
     return spi_transfer(SPI1, b);
@@ -182,9 +176,7 @@ static int sd_cmd17(uint32_t lba)
 
 int main(void)
 {
-    IRQ_EnableIRQ(Ebreak_IRQn);
-    IRQ_EnableIRQ(BusError_IRQn);
-    IRQ_EnableIRQ(BusFault_IRQn);
+    IRQ_EnableFaults();
 
     static const io_owner_t owners[] = {
         { DEV_SPI,     CORE1 },

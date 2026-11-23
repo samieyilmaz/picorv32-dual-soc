@@ -25,14 +25,14 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
-#include "picorv_soc.h"
-#include "spi.h"
+#include "picorv_soc/picorv_soc.h"
+#include "hal/spi/spi.h"
 #include "sdspi.h"
 
 SPI_TypeDef host_spi1;
 uint32_t    host_cycles;
 
-/* the mock DMA engine's world (sim/host/dma.h): the "mailbox RAM" and its knobs */
+/* the mock DMA engine's world (sim/host/hal/dma/dma.h): the "mailbox RAM" and its knobs */
 uint8_t     host_mbox[MBOX_SIZE];
 int         host_dma_fail_next;
 int         host_dma_starts;

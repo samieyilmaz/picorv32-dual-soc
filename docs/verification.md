@@ -112,13 +112,15 @@ misses together over many blocks, and the display wire during a card-to-display
 frame.
 
 `make simseg7` (`sim/tb_seg7.v`) drives `rtl/seg7.v` directly, same
-standalone pattern: 53 checks, 0 errors, covering reset blanking of the
-pads (including the window before the first scan strobe), `DATA` read-back
-with `[31:20]` clipped and byte-wise `wstrb`, the round-robin anode phase
-sequence with digit 0 = rightmost nibble, all 16 entries of the hex →
-7-segment table (cross-checked against an independently written copy),
-DP placement, and that pads hold steady within a digit period — a `DATA`
-write lands only at the next strobe.
+standalone pattern: 550 checks, 0 errors, covering reset blanking of the
+pads (including the window before the first scan strobe, and that the panel
+stays dark while nothing is written), `DATA` read-back with all 32 bits real
+and byte-wise `wstrb`, the round-robin anode phase sequence with digit 0 =
+rightmost byte, all 256 raw byte values reaching the pads inverted and in
+order (bit 7 = DP), and that pads hold steady within a digit period — a
+`DATA` write lands only at the next strobe. The font itself is firmware
+(`fw/devices/seg7/`) and was checked on the host against the expected
+patterns for decimal, hex, decimal points, saturation and raw digits.
 
 Confirmed on hardware (Basys 3 Rev D): the board boots from flash and prints
 the banner above, verifying all five requirements end to end. The UART
@@ -137,18 +139,18 @@ and the cache are now instantiated per tile in `rtl/tile.v`.
 The current build's numbers (open-source flow, `make ossbit`; sources
 `build/oss/synth.log` and `build/oss/pnr.log` at the top of the tree):
 
-- **Fmax 71.03 MHz, PASS at the 50 MHz target** (nextpnr's own estimate, not a
+- **Fmax 56.79 MHz, PASS at the 50 MHz target** (nextpnr's own estimate, not a
   WNS/WHS gate — see the no-sign-off limit in [Build](build.md#building-without-vivado))
-- **40 RAMB36E1** of the device's 50: per tile 32 KB main BRAM + 32 KB heap,
-  two 8 KB flash caches, the 8 KB dual-ported boot ROM and the 8 KB mailbox
-  RAM (10 spare)
+- **38 RAMB36E1** of the device's 50: per tile 32 KB main BRAM + 32 KB heap
+  and an 8 KB flash cache, and the 8 KB mailbox RAM (12 spare). The boot ROM
+  holds a ~40-word image and yosys keeps it in distributed logic
 - **8 DSP48E1** — the fast multiplier's partial-product tree, now one per
   tile's `pcpi_fast_mul`
-- **5,439 slice registers, 17,105 slice LUTs** per nextpnr — the LUT total is
+- **6,437 slice registers, 19,221 slice LUTs** per nextpnr — the LUT total is
   counted against the aliased xc7a50t die's site list, so the percentage is
   not meaningful (see [Open-source flow](open-source-flow.md#limits))
 - bitstream: uncompressed 2,191,964 B; **compressed (`xc7compress.py`)
-  1,405,968 B**, well below the 2 MB app-region boundary
+  1,344,082 B**, well below the 2 MB app-region boundary
 
 On hardware (Basys 3 Rev D) the 40-RAMB36 bitstream configures from flash
 after a power cycle, and the single-core examples that need no extra
@@ -229,7 +231,7 @@ comments predict, since they drive no output port.
 (`picorv32_pcpi_fast_mul`, `picorv32_pcpi_div` in `rtl/vendor/picorv32.v`),
 previously disabled, needed only wiring on; nothing in the vendored file
 itself changed. The toolchain moved to `-march=rv32im` to match
-(`fw/sdk/picorv-sdk-toolchain.cmake`). `ENABLE_MUL` is left off:
+(`fw/sdk/cmake/picorv-sdk-toolchain.cmake`). `ENABLE_MUL` is left off:
 `picorv32.v`'s mul generate block checks `ENABLE_FAST_MUL` first, so
 `ENABLE_MUL` is never evaluated once it's set.
 

@@ -14,7 +14,7 @@
  * (trampoline.ld, CORE1_STUB_ADDR in picorv_soc.h).
  */
 
-#include "picorv_soc.h"
+#include "picorv_soc/picorv_soc.h"
 
     .section .text.trampoline, "ax"
     .global _start

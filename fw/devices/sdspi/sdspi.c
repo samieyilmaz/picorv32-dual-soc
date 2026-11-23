@@ -4,11 +4,11 @@
  * ACMD41 with HCS until the card leaves idle, then CMD58 to read CCS
  * (block- vs byte-addressing) out of the OCR. */
 
-#include "picorv_soc.h"
-#include "clock.h"
-#include "spi.h"
-#include "delay.h"
-#include "dma.h"
+#include "picorv_soc/picorv_soc.h"
+#include "hal/clock/clock.h"
+#include "hal/spi/spi.h"
+#include "hal/delay/delay.h"
+#include "hal/dma/dma.h"
 #include "sdspi.h"
 
 /* The DMA channel a block read uses when its buffer is in shared memory, and
@@ -193,19 +193,14 @@ static sdspi_status_t stream_close(void)
 
 /* Wait for the channel the driver just started (with DMA_CTRL_IRQ_EN): the core
  * sleeps in waitirq until the channel stops or K_DMA_TIMEOUT_MS passes (dma.h,
- * dma_wait_sleep), and on a timeout aborts it -- the abort is a finish too, so its
- * interrupt is acknowledged as well. The cycles this takes are counted in
+ * dma_wait_sleep_or_abort), and on a timeout aborts it and acknowledges the abort's
+ * interrupt. The cycles this takes are counted in
  * s_dma_wait_cycles: the time the core is halted, free for whatever it is made to
  * do instead. Returns the channel's STATUS. */
 static uint32_t dma_finish(void)
 {
     uint32_t t0 = __picorv32_rdcycle();
-    uint32_t st = dma_wait_sleep(SDSPI_DMA_CH, K_DMA_TIMEOUT_MS);
-    if (st & DMA_STATUS_BUSY) {
-        dma_abort(SDSPI_DMA_CH);
-        st = dma_wait(SDSPI_DMA_CH);
-        dma_intr_clear(1u << SDSPI_DMA_CH);
-    }
+    uint32_t st = dma_wait_sleep_or_abort(SDSPI_DMA_CH, K_DMA_TIMEOUT_MS);
     s_dma_wait_cycles += __picorv32_rdcycle() - t0;
     return st;
 }

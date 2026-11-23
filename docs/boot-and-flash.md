@@ -37,7 +37,7 @@ is still cold when the app takes its first fetch; this is asserted by
 
 ## What `Reset_Handler` does
 
-`fw/sdk/picorv_soc/source/startup_picorv_soc.S`, executing in place from flash:
+`fw/sdk/picorv_soc/startup/startup.S`, executing in place from flash:
 
 1. `sp` = top of BRAM, `gp` = `__global_pointer$`.
 2. Copy the **IRQ header** (`.isr_vector` + `.itcm`, 4 KB at most) from flash
@@ -45,7 +45,11 @@ is still cold when the app takes its first fetch; this is asserted by
    before this finishes.
 3. Copy **`.data`** from flash into BRAM at `0x20001000`.
 4. Zero **`.bss`**.
-5. Call `SystemInit()` (weak, empty by default) and then `main()`. If `main()`
+5. Set up the **mailbox RAM**, the memory both cores see: copy `.shared` from
+   flash and zero `.shared_bss`. Only core 0's `Reset_Handler` does this, before
+   `main()` and so before core 1 can run; core 1's own start-up
+   (`core1_entry`) never touches them.
+6. Call `SystemInit()` (weak, empty by default) and then `main()`. If `main()`
    returns, all 16 LEDs are lit and the CPU parks.
 
 `.text` and `.rodata` are not copied: they execute and are read in place, every
@@ -60,7 +64,7 @@ these loops are kept short.
 Physical flash        Contents
 0x000000 ──────────   FPGA bitstream
    ...                  Vivado (COMPRESS TRUE):  ~1.0 MB
-                        open-source flow:        1,405,968 B (compressed)
+                        open-source flow:        1,344,082 B (compressed)
    ...                free (erased, 0xFF)
 0x1FFFFF
 0x200000 ──────────   app region (2 MB), seen by the CPU at 0x08000000

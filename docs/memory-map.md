@@ -6,7 +6,7 @@
 | `0x08000000`–`0x081FFFFF` | 2 MB | Flash window, read-only, read through `flash_cache` → physical flash `0x200000`–`0x3FFFFF`; holds `.text`/`.rodata`, executed in place |
 | `0x08001000` | — | App entry: `.boot`, the `Reset_Handler` the bootloader jumps to (`APP_ENTRY_ADDR`) |
 | `0x1FFF0000`–`0x1FFF1FFF` | 8 KB | Boot ROM, read-only (writes dropped but acked), dual-ported (one read port per tile, no arbiter — `rtl/bootrom.v`): the trampoline core 0 enters after the hardware bootloader releases it (`PROGADDR_RESET`), and core 1's start-up stub at `0x1FFF1F00` (`PROGADDR_RESET_C1`) — the whole ROM image is `fw/boot/trampoline.S`, ~40 words |
-| `0x20000000`–`0x20007FFF` | 32 KB | BRAM (`rtl/bram.v`): the IRQ header (`.isr_vector` at the base, `.itcm` at `0x20000080` = `PROGADDR_IRQ`), then `.data`, `.bss`, stack (the bootloader borrows `0x20007000`–`0x20007FFF` before the app starts) |
+| `0x20000000`–`0x20007FFF` | 32 KB | BRAM (`rtl/bram.v`): the IRQ header (`.isr_vector` at the base, `.itcm` at `0x20000080` = `PROGADDR_IRQ`), then `.data`, `.bss`, stack |
 | `0x30000000`–`0x30007FFF` | 32 KB | Heap BRAM: a second, independent `rtl/bram.v` instance, dedicated to the heap only — see [Heap BRAM](peripherals.md#heap-bram) below |
 | `0x40000000` | 4 B | UART clock divider |
 | `0x40000004` | 4 B | UART data |
@@ -14,7 +14,7 @@
 | `0x40020000` | 16 B | `GPIO` output block (`OUT`/`OUT_SET`/`OUT_CLR`/`OUT_XOR` at `+0x0`..`+0xC`), `OUT[15:0]` → LD0–LD15 (`rtl/gpio_out.v`); the alias registers change bits in one write, so two cores writing different bits of the same block never undo each other |
 | `0x40020400` | 16 B | `SWITCH` register block (`DATA`/`CFG`/`PEND`), IRQ 3 |
 | `0x40020800` | 16 B | `BUTTON` register block (`DATA`/`CFG`/`PEND`), IRQ 4 |
-| `0x40020C00` | 4 B | `SEG7` display register: 4-digit 7-segment, `[15:0]` hex digits + `[19:16]` decimal points, hardware scan (`rtl/seg7.v`) |
+| `0x40020C00` | 4 B | `SEG7` scanner register: 4-digit 7-segment, one raw segment byte per digit (`[8n+6:8n]` = segments A–G, `[8n+7]` = decimal point, 1 = lit), hardware scan (`rtl/seg7.v`); the font is firmware, `fw/devices/seg7/` |
 | `0x40021000` | 4 B | `SPI` `DIV` — clock divider |
 | `0x40021004` | 4 B | `SPI` `CTRL` — CPOL/CPHA/CS |
 | `0x40021008` | 4 B | `SPI` `DATA` — blocking full-duplex byte transfer (`rtl/spi_master.v`), Pmod JA |
@@ -38,7 +38,7 @@
 | `0x40030000` | 4 KB | IPC block, the inter-core registers (see [Peripherals](peripherals.md#ipc-block) and [Dual-core design](dual-core-design.md)): `CORE_ID`, 16 locks, 2 FIFOs, doorbell, core1 run control, `IRQ_ROUTE`, `ACCESS` — open to both cores, always; IRQ 6 = this core's RX FIFO not empty, IRQ 7 = doorbell |
 | `0x40040000` | 256 B | DMA engine registers: four channels (`SRC`/`DST`/`CNT`/`CTRL`/`STATUS` at `0x20*n`), `INTR` at `+0x80`, `ACTIVE` at `+0x84` (see [Peripherals](peripherals.md#dma-engine) and [DMA engine](dma-design.md)) — open to both cores like the IPC block; the engine itself cannot reach them; IRQ 8 = a channel's finish |
 | `0x60000000` | 4 KB | Mailbox RAM, **lower half**: `.shared`/`.shared_bss` (the shared variables both cores see; `fw/sdk/picorv_soc/linker/picorv_soc.ld` places and guards them) |
-| `0x60001000` | 4 KB | Mailbox RAM, **upper half**: the IPC layer's own fixed region (`fw/sdk/hal/ipc.h`) — the message pool's 47 blocks and the log ring; a program that uses neither leaves it alone |
+| `0x60001000` | 4 KB | Mailbox RAM, **upper half**: the IPC layer's own fixed region (`fw/sdk/hal/ipc/ipc.h`) — the message pool's 47 blocks and the log ring; a program that uses neither leaves it alone |
 | `0xE000ED00` | 16 B | `BUSFAULT` register block (`ADDR`/`INFO`/`PEND`), IRQ 5 — see [Bus fault recorder](peripherals.md#bus-fault-recorder) |
 
 The DMA engine is a bus master of exactly three things: the two SPI blocks
@@ -68,7 +68,7 @@ uses — that keeps an out-of-bounds access falling into the unmapped
 catch-all (acked, reads as zero) instead of silently aliasing back into
 real memory.
 
-The firmware side of this table (`fw/sdk/picorv_soc/include/picorv_soc.h`)
+The firmware side of this table (`fw/sdk/picorv_soc/picorv_soc.h`)
 is a hand-copy of `rtl/soc.v`'s decode table, so the two must be kept in sync
 by hand; `rtl/soc.v` additionally asserts at elaboration time that
 `PROGADDR_RESET` lands inside the boot ROM, `PROGADDR_IRQ` inside BRAM, and
@@ -104,7 +104,7 @@ the recorder only observes it. "First" matters because a second stray access
 before the first is serviced only sets an overflow bit and leaves the
 original address alone -- the first one is the one with diagnostic value.
 See [Bus fault recorder](peripherals.md#bus-fault-recorder) for the register layout, and
-`fw/sdk/picorv_soc/source/irq_picorv_soc.c`'s
+`fw/sdk/picorv_soc/irq/irq.c`'s
 `Fault_Handler` for how a program reports it (address, read/write/fetch, and
 the overflow flag) over UART before parking.
 
@@ -113,8 +113,9 @@ null base (`((struct foo *)0)->field`) land in it many times over. This was
 verified in simulation by a retired full-SoC testbench that watched
 `unmapped_sel` directly over a real app run (see [Verification status](verification.md)); the
 property still holds by construction (`unmapped_sel` and `BUSFAULT` are
-unchanged), but the current test suite no longer runs a real app in
-simulation to exercise it, so this is otherwise only checked on hardware.
+unchanged). The `dualcore_own` program of `make simdual` exercises the
+recording of refused accesses in each core's `BUSFAULT`; a null-pointer
+store, load or call from a real app is otherwise only checked on hardware.
 Unlike the upstream
 picosoc reference map, UART no longer shares `spimemio`'s address block:
 picosoc packs UART's registers at spimemio+4/+8, which leaves no room to grow
@@ -133,9 +134,9 @@ bitstream while `fw/sdk/picorv_soc/linker/picorv_soc.ld` keeps a clean
 agree:** the `FLASH_PHYS_BASE` parameter in `rtl/soc.v` (named now, not the
 bare bit-concatenation it used to be), `FLASH_OFFSET` in both the top
 `Makefile` and `fw/CMakeLists.txt` (the former passes it to the latter),
-`FLASH_PHYS_BASE` in `rtl/bootfsm.v` (and `tools/isp.py`, which mirrors it)
-(the bootloader's app-region base — derived from `fw/CMakeLists.txt`'s
-`FLASH_OFFSET` via a `-D`, not restated as a literal), and the CPU-side pair
+`FLASH_BASE` in `rtl/bootfsm.v` (the bootloader's app-region base, a literal
+there, as are its `APP_SIZE`, `CANARY_PHYS` and `APP_ENTRY`; `tools/isp.py`
+mirrors the base), and the CPU-side pair
 `FLASH_BASE` in `rtl/soc.v` / `FLASH` in
 `fw/sdk/picorv_soc/linker/picorv_soc.ld`, which must equal each other.
 (`flow/vivado/mcs.tcl` holds no copy: JTAG carries the bitstream only, so the
@@ -145,7 +146,7 @@ at elaboration time that its own `FLASH_PHYS_BASE` default is 2 MB-aligned
 and that base+window fits inside the 4 MB device.
 
 Note the base-vs-size trap this bias creates in `rtl/bootfsm.v`: its
-`FLASH_PHYS_BASE` (a base) and `APP_REGION_SIZE` (a size) are both `0x200000`
+`FLASH_BASE` (a base) and `APP_SIZE` (a size) are both `0x200000`
 today, but only because the bias and the window happen to both be 2 MB — one
 is not derived from the other. `tools/isp.py` has the same pair (a hardcoded `MAX_IMAGE`
 size used only by its offline `--selftest` scaffolding, and the base the fake

@@ -23,8 +23,10 @@
  * was sent, 0xE0nn otherwise. The testbench checks the wire.
  */
 
-#include "picorv_soc.h"
-#include "ipc.h"
+#include "picorv_soc/picorv_soc.h"
+#include "led_report.h"
+#include "hal/ipc/ipc.h"
+#include "hal/delay/delay.h"
 
 #define CORE1_BYTE  0x3Cu
 #define CORE0_BYTE  0xA5u
@@ -34,13 +36,6 @@ static void core1_main(void)
 {
     for (;;)
         JA.spi->DATA = CORE1_BYTE;
-}
-
-static void fail(unsigned n)
-{
-    GPIO->OUT = 0xE000u | n;
-    for (;;)
-        ;
 }
 
 /* Stop core 1 and send core 0's byte, back to back from BRAM. Returns 0 or
@@ -58,9 +53,7 @@ __RAMFUNC static unsigned stop_and_send(void)
 
 int main(void)
 {
-    IRQ_EnableIRQ(Ebreak_IRQn);
-    IRQ_EnableIRQ(BusError_IRQn);
-    IRQ_EnableIRQ(BusFault_IRQn);
+    IRQ_EnableFaults();
 
     JA.spi->DIV = SPI_DIV_SLOW;
 

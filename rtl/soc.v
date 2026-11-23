@@ -46,8 +46,9 @@
  *                                            OUT_SET/OUT_CLR/OUT_XOR (rtl/gpio_out.v)
  *   0x40020400             SWITCH gpio_in    16 slide switches, IRQ 3 (rtl/gpio_in.v)
  *   0x40020800             BUTTON gpio_in    btnU/L/R/D, IRQ 4 (rtl/gpio_in.v)
- *   0x40020C00             SEG7 display      4-digit 7-segment, hex + DP, hardware
- *                                            scan (rtl/seg7.v)
+ *   0x40020C00             SEG7 scanner      4-digit 7-segment, one raw segment
+ *                                            byte per digit, hardware scan
+ *                                            (rtl/seg7.v)
  *   0x40021000             SPI master        DIV/CTRL/DATA/STATUS/TXW/RXN/RXW,
  *                                            Pmod JA (rtl/spi_master.v)
  *   0x40021400             SPI1 master       same registers, Pmod JB, second
@@ -76,7 +77,7 @@
  * the flash window, both BRAMs and BUSFAULT, is the authoritative,
  * synthesised version of this table -- if the two ever disagree, the
  * localparams win. The firmware side of that
- * agreement (fw/sdk/picorv_soc/include/picorv_soc.h) is a hand-copy of these
+ * agreement (fw/sdk/picorv_soc/picorv_soc.h) is a hand-copy of these
  * values and must be kept in sync by hand; there is no mechanical check for
  * it any more.
  *
@@ -335,8 +336,8 @@ module soc #(
      * addresses are named here next to BOOTROM_BASE and guarded against it
      * below; PROGADDR_IRQ and STACKADDR point into the tile's own BRAM and
      * are named and guarded in rtl/tile.v. Core 0 resets into the
-     * bootloader, core 1 into its stub in the last 256 bytes of the ROM;
-     * fw/boot/bootloader.ld pins both and asserts them. */
+     * trampoline once bootfsm releases it, core 1 into its stub in the last
+     * 256 bytes of the ROM; fw/boot/trampoline.ld pins both and asserts them. */
     localparam [31:0] PROGADDR_RESET_L  = 32'h1FFF_0000;
     localparam [31:0] PROGADDR_RESET_C1 = 32'h1FFF_1F00;
 
@@ -347,10 +348,11 @@ module soc #(
      *
      *   tile0: BRAM 32 KB (8) + heap 32 KB (8) + flash cache 8 KB (2)  = 18
      *   tile1: BRAM 32 KB (8) + heap 32 KB (8) + flash cache 8 KB (2)  = 18
-     *   boot ROM 8 KB                                                  =  2
      *   mailbox RAM 8 KB (one rtl/bram.v behind its own arbiter)       =  2
      *                                                                   ----
-     *                                                                    40 of 50
+     *                                                                    38 of 50
+     *   (the 8 KB boot ROM, 2 blocks if it were inferred as block RAM, holds
+     *   a ~40-word image now and yosys keeps it in distributed logic)
      *
      * What the firmware actually needs (measured on every example's ELF):
      * at most ~11 KB of the BRAM (4 KB IRQ header + .data/.bss + the 1 KB
@@ -364,8 +366,7 @@ module soc #(
      * about three times the largest measured need (BRAM) or more than twenty
      * times it (heap), a runaway allocator still hits its own region's fault
      * and never .data/.bss/stack, and the eight blocks freed are headroom
-     * (10 spare). STACKADDR moved to 0x20008000 and the bootloader's
-     * borrowed top 4 KB (fw/boot/bootloader.ld) to 0x20007000 with it.
+     * (12 spare). STACKADDR moved to 0x20008000 with it.
      *
      * Both tiles get the same sizes on purpose, although the parameters
      * allow core0 to be larger: both cores run one firmware image linked
@@ -1260,9 +1261,10 @@ module soc #(
 
     /* ---------------- 7-segment display ---------------- */
 
-    /* One RW register (DATA: [15:0] hex digits, [19:16] decimal points);
-     * the scan, decode and multiplexing all live in rtl/seg7.v, driven by
-     * the default SCAN_CYCLES (1 ms per digit at 50 MHz). */
+    /* One RW register (DATA: one raw segment byte per digit, bit 7 = DP);
+     * the scan and multiplexing live in rtl/seg7.v, driven by the default
+     * SCAN_CYCLES (1 ms per digit at 50 MHz). What a digit looks like is
+     * firmware's: fw/devices/seg7/. */
     wire [31:0] seg7_rdata;
 
     seg7 seg7_i (

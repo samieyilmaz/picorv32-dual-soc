@@ -106,7 +106,7 @@ module bootfsm #(
     reg  [31:0] uart_dat_di_r;
 
     /* The RX consume strobe: simpleuart's all-ones read-back is its "buffer
-     * empty" sentinel (fw/sdk/hal/uart.h explains why it is unambiguous),
+     * empty" sentinel (fw/sdk/hal/uart/uart.h explains why it is unambiguous),
      * so a byte is waiting exactly when the read-back is not all-ones; this
      * both takes the byte and clears it, every cycle one is there. */
     wire       rx_stb      = (uart_dat_do != 32'hFFFFFFFF);

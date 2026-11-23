@@ -11,15 +11,19 @@ talks to are in [Peripherals](peripherals.md).
 fw/sdk/        the reusable platform (everything an external project needs)
   core/          CPU header: rdcycle, the q-register and irq intrinsics, __RAMFUNC, IRQ_* helpers
   picorv_soc/    SoC definitions: register structs and base addresses (picorv_soc.h),
-                 startup + IRQ stub (.S), vector table/dispatcher (irq_picorv_soc.c),
+                 startup + IRQ stub (.S), vector table/dispatcher (irq.c),
                  SystemInit, syscalls.c (_sbrk/_write for newlib), the linker script
-  hal/           on-chip peripheral drivers: uart, seg7, and header-only gpio_in,
-                 gpio_out, spi, i2c, delay, clock, ipc (the dual-core API layers)
-  picorv-sdk.cmake            picorv_executable() / picorv_image()
-  picorv-sdk-toolchain.cmake  the cross-compiler description
-fw/devices/    drivers for external chips on a Pmod: st7789 (SPI display),
-               sdspi + FatFs (SD card), mcp4725 (I2C DAC)
-fw/boot/       the UART bootloader (own startup, own linker script)
+  hal/           on-chip peripheral drivers, one subdirectory each (hal/<name>/<name>.[ch]):
+                 uart, seg7 (raw), gpio_in, gpio_out, spi, i2c, dma, delay, clock,
+                 ipc (the dual-core API layers); headers declare, .c implements
+  cmake/         picorv-sdk.cmake (picorv_executable() / picorv_image()) and
+                 picorv-sdk-toolchain.cmake (the cross-compiler description)
+  tools/         bin2hex.py (flash/ROM image converter)
+fw/devices/    drivers for external chips on a Pmod, and the font for the board's
+               own display: st7789 (SPI display), sdspi + FatFs (SD card),
+               mcp4725 (I2C DAC), seg7 (7-segment font over hal/seg7)
+fw/boot/       the boot ROM image: the trampoline and core 1's stub (the ISP
+               protocol itself is rtl/bootfsm.v), own linker script, no C
 fw/examples/   one directory per program
 ```
 
@@ -43,7 +47,7 @@ the script `ASSERT`s the ones that matter):
 | stack | top of BRAM `0x20008000` | none | grows down |
 | heap | `0x30000000`–`0x30007FFF` | none | a separate 32 KB BRAM, only for `malloc` |
 | `.shared` | `0x60000000` (mailbox RAM) | after `.data`'s image | `__SHARED` variables: copied **by core0 only** |
-| `.shared_bss` | BRAM above `.shared` | none | `__SHARED_BSS` variables: zeroed by core0 only; must stay below `0x60001000`, where the IPC layer's own region begins (`picorv_soc.ld` asserts it) |
+| `.shared_bss` | mailbox RAM above `.shared` | none | `__SHARED_BSS` variables: zeroed by core0 only; must stay below `0x60001000`, where the IPC layer's own region begins (`picorv_soc.ld` asserts it) |
 
 `KEEP()` is load-bearing on `.isr_vector`, `.itcm` and `.boot`: the build uses
 `--gc-sections`, and the CPU reaches the reset handler and the IRQ stub by
@@ -55,9 +59,9 @@ picorv32 has **one hardware vector** (`PROGADDR_IRQ`), so dispatch is in
 software:
 
 - On entry the core provides `q0` = return address and `q1` = pending mask and
-  saves nothing else. `_irq_stub` (`startup_picorv_soc.S`, in BRAM) saves the
+  saves nothing else. `_irq_stub` (`startup.S`, in BRAM) saves the
   17 caller-saved words, switches to the dedicated 1 KB IRQ stack and calls
-  `irq_dispatch()` (`irq_picorv_soc.c`), which walks the pending bits and calls
+  `irq_dispatch()` (`irq.c`), which walks the pending bits and calls
   through the table. There is **no nesting**.
 - **Handlers are bound by name.** Every table entry is a weak
   `<Name>_IRQHandler`; defining a function of that name in your program
@@ -66,7 +70,8 @@ software:
   rebinds one at runtime.
 - Mark a handler **`__RAMFUNC`** to place it in `.itcm`, so it runs from BRAM
   instead of behind a flash cache miss.
-- Unmask a line with `IRQ_EnableIRQ(Timer_IRQn)`. The timer is a one-shot you
+- Unmask a line with `IRQ_EnableIRQ(Timer_IRQn)`; `IRQ_EnableFaults()` unmasks
+  the three fault lines at once. The timer is a one-shot you
   re-arm with `Timer_Config(cycles)`. IRQ 6 is the IPC FIFO and IRQ 7 the
   IPC doorbell; the switch/button routes (IRQ 3/4) are per core and set in
   `ipc_setup()`'s table (see [The two cores](#the-two-cores)).
@@ -75,8 +80,8 @@ software:
   `irq_unhandled_count`. The three fault lines (`Ebreak`, `BusError`,
   `BusFault`) go to `Fault_Handler`, which prints a report over the UART (the
   IRQ number, the faulting PC and, for `BusFault`, the address and access kind)
-  and then halts. The report is readable only once the program has set
-  `UART->DIV`.
+  and then halts. The report is readable only once the program has called
+  `uart_init()`.
 - The IRQ numbers and what drives them are in
   [Architecture](architecture.md#interrupts); the external ones are levels you
   clear by writing the block's `PEND` register.
@@ -84,7 +89,7 @@ software:
 ## The two cores
 
 Since the dual-core work the SoC is two identical CPU tiles running one
-firmware image; `fw/sdk/hal/ipc.h` carries both API layers for them, and
+firmware image; `fw/sdk/hal/ipc/ipc.h` carries both API layers for them, and
 [Dual-core design](dual-core-design.md) is the full picture. What a program
 needs to know:
 
@@ -124,7 +129,7 @@ stack and its own fresh copy of every non-shared global and must not return.
 table. The message pool and log ring get their one-time setup
 (`msg_pool_setup()`, `ring_init()`) before that same call.
 
-**The two API layers** (`fw/sdk/hal/ipc.h`, both header-only): the upper one —
+**The two API layers** (`fw/sdk/hal/ipc/ipc.h`, both declared in the one header, implemented in `ipc.c`): the upper one —
 `mutex_t`, `semaphore_t`, `queue_t`, the message pool, the log ring — for
 ordinary code, with cycle timeouts and `IPC_*` status returns; the lower one —
 `lock_try`/`lock_release`, `fifo_send`/`fifo_recv`, `db_ring`/`db_pending`/
@@ -151,8 +156,8 @@ drains to the UART with `ipc_log_drain()`.
 
 1. Create `fw/examples/<name>/` with a `main.c` and a `CMakeLists.txt`; copy
    `fw/examples/blink/CMakeLists.txt` (the standalone-or-nested boilerplate is
-   already there) and rename. Every directory under `examples/` with a
-   `CMakeLists.txt` is picked up automatically, so no other file changes.
+   already there) and rename. Add `add_subdirectory(<name>)` and the
+   `<name>_image` target to `fw/examples/CMakeLists.txt`; no other file changes.
 2. In it:
    ```cmake
    picorv_executable(app_<name> SOURCES main.c LIBS picorv-sdk OUTPUT_NAME <name>)
@@ -160,8 +165,8 @@ drains to the UART with `ipc_log_drain()`.
    ```
    Add `picorv-devices` to `LIBS` for an external-chip driver, and `LIBC` to
    link newlib-nano (`malloc`, `printf`).
-3. `#include "picorv_soc.h"` and use the register structs (`UART`, `GPIO`,
-   `SPI`, ...) and the headers under `hal/`. Set `UART->DIV` before printing.
+3. `#include "picorv_soc/picorv_soc.h"` and use the register structs (`UART`, `GPIO`,
+   `SPI`, ...) and the headers under `hal/`. Call `uart_init()` before printing.
 4. `make firmware`, then `make isp APP=<name>`. Each example keeps its own
    `build/fw/<name>.{elf,bin,hex,dis}`.
 
@@ -173,7 +178,7 @@ feed the other core — see [The two cores](#the-two-cores) above.)
 ## Toolchain
 
 - A bare-metal **rv32im / ilp32** GCC. The flags are fixed in
-  `picorv-sdk-toolchain.cmake`: `-march=rv32im -mabi=ilp32 -Os -ffreestanding
+  `fw/sdk/cmake/picorv-sdk-toolchain.cmake`: `-march=rv32im -mabi=ilp32 -Os -ffreestanding
   -fno-builtin -std=c11 -msmall-data-limit=0 -ffunction-sections
   -fdata-sections`, linked `-nostdlib --gc-sections -lgcc`. The core has no
   compressed ISA and no float unit, so a toolchain built for `rv32gc`/`ilp32d`
@@ -199,7 +204,7 @@ feed the other core — see [The two cores](#the-two-cores) above.)
   pointer, which this core traps instead of tolerating.
 - Build outside `make` with:
   ```
-  cmake -S fw -B build/fw -DCMAKE_TOOLCHAIN_FILE=fw/sdk/picorv-sdk-toolchain.cmake
+  cmake -S fw -B build/fw -DCMAKE_TOOLCHAIN_FILE=fw/sdk/cmake/picorv-sdk-toolchain.cmake
   cmake --build build/fw --target firmware
   ```
   The top `Makefile` runs exactly this, passing `APP` and `FLASH_OFFSET` through.

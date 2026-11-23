@@ -44,8 +44,10 @@
  * the same, right words while both cores are using them.
  */
 
-#include "picorv_soc.h"
-#include "ipc.h"
+#include "picorv_soc/picorv_soc.h"
+#include "led_report.h"
+#include "hal/ipc/ipc.h"
+#include "hal/delay/delay.h"
 
 #define SHARED_INIT_VALUE  0x5EED1234u   /* the .shared initialiser */
 #define TOUCHED_INITIAL    7u            /* .shared, changed by core 0 before the release */
@@ -144,19 +146,6 @@ static void core1_main(void)
         __asm__ volatile ("");
 }
 
-static void show(uint32_t v)
-{
-    GPIO->OUT = v;
-}
-
-/* Stops at the first failed check: the LEDs then show which. */
-static void fail(unsigned n)
-{
-    show(0xE000u | n);
-    for (;;)
-        ;
-}
-
 /* One round: core 0 prepares, starts core 1, waits for its FIFO word and checks
  * everything. `touched` is what core 0 puts in dc_shared_touched first. */
 static void run_round(uint32_t touched, int first)
@@ -216,9 +205,7 @@ static void run_round(uint32_t touched, int first)
 
 int main(void)
 {
-    IRQ_EnableIRQ(Ebreak_IRQn);
-    IRQ_EnableIRQ(BusError_IRQn);
-    IRQ_EnableIRQ(BusFault_IRQn);
+    IRQ_EnableFaults();
 
     show(0x0001u);
     run_round(TOUCHED_BY_CORE0, 1);

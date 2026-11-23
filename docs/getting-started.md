@@ -19,8 +19,8 @@ Each step points at the page that explains it.
   as one FT2232 with two serial-port-like channels: JTAG (used by
   `openFPGALoader`) and the UART at `/dev/ttyUSB1` (used by `tools/isp.py`; pass
   `PORT=...` to `make` if yours differs).
-- **btnC** is the reset button. A reset restarts the boot ROM and reopens the
-  bootloader's 2 s window for `make isp`.
+- **btnC** is the reset button. A reset restarts the boot FSM and reopens its
+  2 s window for `make isp`.
 
 ## Host software
 
@@ -40,9 +40,9 @@ it (see [Build and program](build.md)); the default `make` does not.
 
 1. **Check the host tools without a board.** `make simcache simarb simgpio
    simbusfault simseg7 simspi simgpioout simi2c simipc simarb3 simdma simsd simisp simdual` should print `RESULT: PASS` for each
-   (`simisp` simulates the whole SoC running the real bootloader, about 8 s;
-   `simdual` runs both cores of the SoC on seven real firmware images, a few
-   seconds more), and
+   (`simisp` simulates the whole SoC with the hardware bootloader, about half a
+   minute; `simdual` runs both cores of the SoC on five real firmware images, a
+   few seconds each), and
    `python3 tools/isp.py --selftest` should print `PASS`. See
    [Verification status](verification.md).
 2. **Build.** `make` builds every firmware image under `build/fw/` and the

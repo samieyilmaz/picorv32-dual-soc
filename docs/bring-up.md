@@ -33,15 +33,11 @@ entry under that name -- it is folded into `mx25l3273f-spi-x1_x2_x4` as a
 revisions shipped a Spansion S25FL032P. Check the marking on the chip rather
 than assuming either.
 
-**The bootloader's UART divider is a build flag, not a default.**
-`fw/boot/CMakeLists.txt`
-passes `-DUART_DIV_VAL=48u` (~1.02 Mbaud: DIV+1 clocks per bit) to the bootloader build. Without it
-`fw/sdk/hal/uart.h` falls back to its 115200 divider, so the board
-listens at a rate `tools/isp.py` never uses and sync times out with no
-other symptom --
-the bootloader is running fine, just deaf. There is only one bootloader build
-now (no separate sim-timing `bootloader_sim`), so `make simisp` -- which
-bit-bangs at the boot ROM's real ~1.02 Mbaud rate -- actually would catch this: a dropped
-`-D` desyncs the very first sync burst. The bootloader objects still depend
-on `fw/boot/CMakeLists.txt` itself, because a changed `-D` alone leaves the
-old object in place -- which is exactly how this survived a rebuild once.
+**The ISP's UART rate is fixed in the RTL, and it is not the console rate.**
+`rtl/bootfsm.v` runs its own `simpleuart` at `UART_DIV = 48` (DIV+2 clocks per
+bit: 1 Mbaud at 50 MHz), the rate `tools/isp.py` opens. A program's own console is a
+different thing: `uart_init()` (`fw/sdk/hal/uart/uart.h`) programs 115200 baud,
+and every example that prints calls it first. So a terminal that works for an
+app's output will show garbage at the ISP's rate, and `isp.py` against a
+console-rate UART never syncs, with no other symptom. `make simisp` bit-bangs
+at the real 1 Mbaud rate, so it catches an ISP-side rate change right away.

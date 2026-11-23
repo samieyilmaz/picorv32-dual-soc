@@ -1,7 +1,7 @@
 /* Blink: the default program. Executes in place from the flash window and
  * idles while the timer interrupt walks a bit across the LEDs. */
 
-#include "picorv_soc.h"
+#include "picorv_soc/picorv_soc.h"
 
 /* One-shot timer re-arm value: 20 ms at 50 MHz. Overridden by the
  * simulation build: the hardware value is far too slow to simulate. */
@@ -27,9 +27,7 @@ __RAMFUNC void Timer_IRQHandler(void)
 int main(void)
 {
     IRQ_EnableIRQ(Timer_IRQn);
-    IRQ_EnableIRQ(Ebreak_IRQn);
-    IRQ_EnableIRQ(BusError_IRQn);
-    IRQ_EnableIRQ(BusFault_IRQn);
+    IRQ_EnableFaults();
 
     /* Arm the one-shot: the handler re-arms it every tick. */
     Timer_Config(TICK_CYCLES);

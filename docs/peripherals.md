@@ -15,12 +15,12 @@ recorded by `BUSFAULT`), never corrupt `.data`/`.bss`/the stack.
 `fw/sdk/picorv_soc/linker/picorv_soc.ld` bounds the whole region with
 `_heap_start`/`_heap_end` (asserted at link time to match `HEAP_BASE` in the [Memory map](memory-map.md))
 and defines no output section there — there is nothing to place at link
-time, only runtime allocations. `fw/sdk/picorv_soc/source/syscalls.c`
+time, only runtime allocations. `fw/sdk/picorv_soc/syscalls/syscalls.c`
 implements newlib-nano's `_sbrk()` as a bump allocator between those two
 symbols, plus `_write()` routed to the UART driver so `printf()` works
 too; both are opt-in per program via `picorv_executable()`'s `LIBC` flag
-(`fw/sdk/picorv-sdk.cmake`). Every other program (blink, seg7, switches,
-muldiv, st7789, the bootloader) stays fully freestanding, exactly as before.
+(`fw/sdk/cmake/picorv-sdk.cmake`). Every other program (blink, seg7, switches,
+muldiv, st7789) stays fully freestanding, exactly as before.
 `fw/examples/heap/` is the one example that turns `LIBC` on, demonstrating
 `malloc()`/`free()` and `printf()` against this region.
 
@@ -128,24 +128,32 @@ display — the common-anode multiplexed kind: all four digits share the 8
 segment cathode pins (A–G + DP, active low) and each digit has its own
 anode pin (active low, driven on the board through PNP transistors). Only
 one digit can be lit at a time, so the block scans them in hardware — 1 ms
-per digit at 50 MHz (`SCAN_CYCLES`), i.e. each digit re-lights at 250 Hz —
-and hex-decodes the nibbles itself. Firmware writes one register and is
-done; there is no refresh loop, no scan timer, no racing the display.
+per digit at 50 MHz (`SCAN_CYCLES`), i.e. each digit re-lights at 250 Hz.
+Firmware writes one register and is done; there is no refresh loop, no scan
+timer, no racing the display. What the block does *not* do is decide what a
+digit looks like: it takes the raw segment pattern of every digit, and the
+font is firmware's business (`fw/devices/seg7/`).
 
 | Offset | Name | Access | Meaning |
 |---|---|---|---|
-| `+0x0` | `DATA` | RW | `[15:0]` four hex digits, `DATA[4n+3:4n]` = digit *n*, digit 0 = rightmost; `[19:16]` decimal points, `DATA[16+n]` = DP of digit *n*, 1 = lit; `[31:20]` read 0, ignore writes |
+| `+0x0` | `DATA` | RW | one byte per digit, byte *n* = digit *n*, digit 0 = rightmost: bits `[8n+6:8n]` = segments A…G (bit 0 = A), bit `8n+7` = decimal point, 1 = lit. Reset value 0 = every digit dark |
 
 Outputs are registered and reload only on a scan-strobe edge, so the
 anode/cathode pair hits the pins cleanly and a `DATA` store shows up at the
-next digit boundary (at most 1 ms later). The bus side is combinational
-and always ready, the same contract as `LED`/`JA_GPIO`
+next digit boundary (at most 1 ms later). The pads are active low, the
+register is active high: the inversion is in the block. The bus side is
+combinational and always ready, the same contract as `LED`/`JA_GPIO`
 (`rtl/gpio_out.v`) and `gpio_in`. Pins
 (Basys 3 master XDC, all LVCMOS33): `seg_n[0]`…`seg_n[7]` (CA…CG, DP) →
 W7 W6 U8 V8 U5 V5 U7 V7; `an_n[0]`…`an_n[3]` (AN0…AN3) → U2 U4 V4 W4.
-`fw/sdk/hal/seg7.h` is the driver: `seg7_hex()`, `seg7_dp()`, and
-`seg7_dec()` (decimal 0–9999 via hardware DIV/REM, saturating).
-`fw/examples/seg7/` is a timer-driven 0–9999 decimal counter.
+
+Two layers of firmware sit on it. `fw/sdk/hal/seg7/seg7.h` is the raw
+driver: `seg7_write()` / `seg7_read()` of the four bytes.
+`fw/devices/seg7/seg7_display.h` is the display: `seg7_show_hex()`,
+`seg7_show_dec()` (decimal 0–9999, saturating), `seg7_show_raw()` for your
+own symbols built from `SEG7_SEG_A`…`SEG7_SEG_DP`, and `seg7_clear()`; the
+0–F font table is in `seg7_display.c`. `fw/examples/seg7/` is a timer-driven
+0–9999 decimal counter.
 
 ## SPI master (Pmod JA)
 
@@ -178,7 +186,7 @@ an SD block read): the CPU queues bytes or starts a dummy receive, the
 engine shifts unbroken at 16 clocks per byte with no gap at all (only a
 CPU-sourced byte pays the one-cycle `DONE`), and the CPU feeds or drains a
 32-byte LUT-RAM FIFO on each side. Two rules keep the paths correct
-together, both enforced by the drivers (`fw/sdk/hal/spi.h`), not by the
+together, both enforced by the drivers (`fw/sdk/hal/spi/spi.h`), not by the
 hardware: one path per CS window (a byte-path write issued while the burst
 path is still streaming is not started by the hardware), and pops stay
 within the `RXN` count. `STATUS.BUSY` is the test before dropping CS — a
@@ -218,7 +226,7 @@ hold monitor watches every test in all four modes for any MOSI change in the sam
 clock as a sampling edge, and `simdual` samples MOSI directly on the edge again.
 
 CS is a plain software-managed bit (the same manual idea `spimemio`'s own
-bitbang mode uses via `SPICFG_CFG_CSB`), so a multi-byte transfer is
+bitbang mode uses via `SPIMEM_CFG_CSB`), so a multi-byte transfer is
 `CTRL |= CS; DATA = b0; rx0 = DATA; DATA = b1; rx1 = DATA; …; CTRL &= ~CS`.
 Since the byte-path write itself blocks, there is no busy flag to poll for
 it and no IRQ anywhere in this block. Internally, an
@@ -231,10 +239,10 @@ register on the previous byte's last edge.
 
 Pins (Pmod JA bottom row, Digilent Pmod SPI / Type 2A order, all LVCMOS33):
 `spi_cs_n` → J1 (JA1), `spi_mosi` → L2 (JA2), `spi_miso` → J2 (JA3),
-`spi_sck` → G2 (JA4). `fw/sdk/hal/spi.h` is the driver: `spi_init()`,
+`spi_sck` → G2 (JA4). `fw/sdk/hal/spi/spi.h` is the driver: `spi_init()`,
 `spi_cs_select()`/`spi_cs_deselect()`, and `spi_transfer()` — every
 function takes the `SPI_TypeDef *` instance to operate on (`JA.spi` or
-`SPI1`) as its first argument, the same shape `fw/sdk/hal/gpio_in.h`
+`SPI1`) as its first argument, the same shape `fw/sdk/hal/gpio_in/gpio_in.h`
 already uses for `SWITCH`/`BUTTON`.
 
 ## SPI master #2 (Pmod JB)
@@ -245,7 +253,7 @@ already uses for `SWITCH`/`BUTTON`.
 wired out to Pmod JB instead of JA. Pins (Pmod JB bottom row, same
 Digilent Pmod SPI / Type 2A order as JA, all LVCMOS33): `spi1_cs_n` → A14
 (JB1), `spi1_mosi` → A16 (JB2), `spi1_miso` → B15 (JB3), `spi1_sck` → B16
-(JB4). Driven through the same `fw/sdk/hal/spi.h`, just passing `SPI1`
+(JB4). Driven through the same `fw/sdk/hal/spi/spi.h`, just passing `SPI1`
 instead of `JA.spi`. There is no display on Pmod JB and no `JB_GPIO` block —
 the only screen is on Pmod JA (see [Display GPIO](#display-gpio-pmod-ja)
 below) — so `SPI1` is only ever used for the SD card
@@ -288,7 +296,7 @@ i2c_stop(I2C);
 
 Pins (Pmod JB top row, all LVCMOS33, weak on-chip `PULLUP` since the
 Basys 3 has none of its own on the Pmod headers): `i2c_scl` → A15 (JB7),
-`i2c_sda` → A17 (JB8) — JB9/JB10 are left free. `fw/sdk/hal/i2c.h` is
+`i2c_sda` → A17 (JB8) — JB9/JB10 are left free. `fw/sdk/hal/i2c/i2c.h` is
 the driver: `i2c_init()`, `i2c_start()`/`i2c_stop()`, and
 `i2c_write()`/`i2c_read()` — every function takes the `I2C_TypeDef *`
 instance (just `I2C`, there is only one) as its first argument, the same
@@ -352,7 +360,7 @@ neither change, because the block's arbiter serves them one after the other.
 
 Pins: `JA_GPIO`'s `OUT` drives JA's top row, `ja_gpio_dc` → H1 (JA7),
 `ja_gpio_rst` → K2 (JA8) — JA9/JA10 are left free.
-`fw/sdk/hal/gpio_out.h` is the driver: a `gpio_pin_t` names one bit of
+`fw/sdk/hal/gpio_out/gpio_out.h` is the driver: a `gpio_pin_t` names one bit of
 the block (`{ JA.gpio, DISP_GPIO_DC }`, say), and `gpio_pin_set()`/
 `gpio_pin_clear()`/`gpio_pin_write()` operate on that handle — the same
 "instance pointer + bit" idea `spi.h`/`gpio_in.h` use, just packaged as a
@@ -551,7 +559,7 @@ consequence directly: a single fault leaves the overflow bit clear.
 
 `BUSFAULT->PEND` is sticky across the bootloader-to-app jump and is
 deliberately **not** cleared by `SystemInit()` — see the comment there
-(`fw/sdk/picorv_soc/source/system_picorv_soc.c`): a fault the boot ROM
+(`fw/sdk/picorv_soc/system/system.c`): a fault the boot ROM
 caused is real information an app should see, not something to paper over.
 `make simisp` confirms the bootloader itself causes zero unmapped accesses,
 so this never fires in practice.
@@ -562,7 +570,7 @@ The inter-core block (`0x40030000`, `rtl/ipc.v`, IRQ 6 and 7, shared by both
 cores behind its own `rtl/arb2.v`) is what the two tiles talk through; the
 design rationale, the two API layers built on it and the ownership model are
 in [Dual-core design](dual-core-design.md), and the drivers in
-`fw/sdk/hal/ipc.h`. Its registers, as built:
+`fw/sdk/hal/ipc/ipc.h`. Its registers, as built:
 
 | Offset | Register | Access | Function |
 |---|---|---|---|
@@ -632,7 +640,7 @@ is held survive until it runs.
 
 `0x40040000` (`rtl/dma.v`, 256 bytes, open to both cores, `IRQ 8`). Four
 channels; the design, the rules a user must keep and the verification are in
-[DMA engine](dma-design.md), the driver in `fw/sdk/hal/dma.h`. Word accesses
+[DMA engine](dma-design.md), the driver in `fw/sdk/hal/dma/dma.h`. Word accesses
 only (a write without all four byte strobes is ignored). Channel *n* at
 `0x20*n`:
 

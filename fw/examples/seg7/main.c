@@ -1,12 +1,13 @@
 /* Seven-segment counter: executes in place from the flash window and lets
  * the timer interrupt drive a 0..9999 decimal counter on the 4-digit
  * display. The demo point is what is NOT here: no refresh loop, no scan
- * timer of our own -- one seg7_dec() store per tick is the whole display
- * update, because the multiplexing lives in rtl/seg7.v.
+ * timer of our own -- one seg7_show_dec() per tick is the whole display
+ * update, because the multiplexing lives in rtl/seg7.v and the font in
+ * fw/devices/seg7/.
  */
 
-#include "picorv_soc.h"
-#include "seg7.h"
+#include "picorv_soc/picorv_soc.h"
+#include "seg7_display.h"
 
 /* One-shot timer re-arm value: 100 ms at 50 MHz -- 10 counts/s, human
  * readable, a full 0..9999 sweep in under 17 minutes. Overridden by the
@@ -23,7 +24,7 @@ __RAMFUNC void Timer_IRQHandler(void)
     Timer_Config(TICK_CYCLES);
 
     static uint32_t count = 0;
-    seg7_dec(count, SEG7_DP(1));    /* DP on digit 1: 1234 reads as 123.4 */
+    seg7_show_dec(count, SEG7_DP(1));    /* DP on digit 1: 1234 reads as 123.4 */
     count++;
     if (count > 9999u)
         count = 0;
@@ -32,9 +33,7 @@ __RAMFUNC void Timer_IRQHandler(void)
 int main(void)
 {
     IRQ_EnableIRQ(Timer_IRQn);
-    IRQ_EnableIRQ(Ebreak_IRQn);
-    IRQ_EnableIRQ(BusError_IRQn);
-    IRQ_EnableIRQ(BusFault_IRQn);
+    IRQ_EnableFaults();
 
     /* Arm the one-shot: the handler re-arms it every tick. */
     Timer_Config(TICK_CYCLES);
