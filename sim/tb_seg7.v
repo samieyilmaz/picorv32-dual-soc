@@ -5,7 +5,7 @@
  * prescaler -> strobe -> digit counter -> registered pad reload pipeline
  * as hardware.
  *
- * Same style as sim/tb_gpio_in.v: an `errors` counter, a summary with
+ * Same style as sim/tb_gpio.v: an `errors` counter, a summary with
  * RESULT: PASS / RESULT: FAIL (n error(s)), $finish, optional +vcd dump,
  * and stimulus aligned to the DUT's internal `strobe`/`digit` registers,
  * referenced hierarchically.

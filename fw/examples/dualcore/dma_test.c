@@ -184,7 +184,7 @@ int main(void)
         { DEV_SPI1,    CORE0 },
     };
 
-    GPIO->OUT = 0x0001u;
+    LED->OUT = 0x0001u;
     if (ipc_setup(owners, 3, core1_main) != IPC_OK)
         fail(1);
     IRQ_EnableIRQ(IRQ8_IRQn);
@@ -206,7 +206,7 @@ int main(void)
     if (n < 20u)
         fail(0x11);                              /* the hammering did not overlap the DMA */
 
-    GPIO->OUT = 0x0002u;
+    LED->OUT = 0x0002u;
 
     /* 1: memory to memory, with the interrupt */
     for (uint32_t i = 0; i < 64u; i++)
@@ -261,7 +261,7 @@ int main(void)
         fail(0x41);
 
     /* 4: one SD block by DMA */
-    GPIO->OUT = 0x0003u;
+    LED->OUT = 0x0003u;
     if (sdspi_init(K_FAST_DIV) != SDSPI_OK)
         fail(0x50);
     if (sd_cmd17(SD_LBA) != 0)
@@ -295,9 +295,9 @@ int main(void)
     spi_read_start(SPI1, 512u);
     dma_start(1, SPI1_RXW_ADDR, (uint32_t)sh_sd, 128u,
               DMA_CTRL_DST_INC | DMA_CTRL_TREQ(DMA_TREQ_SPI1_RX) | DMA_CTRL_IRQ_EN);
-    GPIO->OUT = 0x0005u;                         /* the testbench counts DMA-register accesses while this shows */
+    LED->OUT = 0x0005u;                         /* the testbench counts DMA-register accesses while this shows */
     st = dma_wait_sleep(1, 50);
-    GPIO->OUT = 0x0006u;
+    LED->OUT = 0x0006u;
     if (!dma_succeeded(st))
         fail(0x57);
     if (DMA->INTR & 0x2u)
@@ -340,7 +340,7 @@ int main(void)
     if (sh_c1_result != 1u)
         fail(0x80u + (sh_c1_result & 0x7Fu));
 
-    GPIO->OUT = 0x600Du;
+    LED->OUT = 0x600Du;
     for (;;)
         __asm__ volatile ("");
 }

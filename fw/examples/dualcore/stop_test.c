@@ -61,7 +61,7 @@ int main(void)
      * either takes its turn at the block's arbiter. */
     static const io_owner_t owners[] = { { DEV_SPI, SHARED } };
 
-    GPIO->OUT = 0x0001u;
+    LED->OUT = 0x0001u;
     if (ipc_setup(owners, 1, core1_main) != IPC_OK)
         fail(1);
 
@@ -73,7 +73,7 @@ int main(void)
     if (r != 0)
         fail(r);
 
-    GPIO->OUT = 0x600Du;
+    LED->OUT = 0x600Du;
     for (;;)
         __asm__ volatile ("");
 }

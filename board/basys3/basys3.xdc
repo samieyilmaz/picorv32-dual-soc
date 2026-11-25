@@ -44,7 +44,7 @@ set_property -dict { PACKAGE_PIN U1  IOSTANDARD LVCMOS33 } [get_ports {sw[13]}]
 set_property -dict { PACKAGE_PIN T1  IOSTANDARD LVCMOS33 } [get_ports {sw[14]}]
 set_property -dict { PACKAGE_PIN R2  IOSTANDARD LVCMOS33 } [get_ports {sw[15]}]
 
-## switches are debounced/synchronised in rtl/gpio_in.v; do not time them.
+## switches are debounced/synchronised in rtl/gpio.v; do not time them.
 set_false_path -from [get_ports {sw[*]}]
 
 ## ---------------- push buttons (btnU/L/R/D; btnC above is the reset) ----------------
@@ -53,7 +53,7 @@ set_property -dict { PACKAGE_PIN W19 IOSTANDARD LVCMOS33 } [get_ports btnL]
 set_property -dict { PACKAGE_PIN T17 IOSTANDARD LVCMOS33 } [get_ports btnR]
 set_property -dict { PACKAGE_PIN U17 IOSTANDARD LVCMOS33 } [get_ports btnD]
 
-## mechanical buttons, debounced/synchronised in rtl/gpio_in.v; do not time them.
+## mechanical buttons, debounced/synchronised in rtl/gpio.v; do not time them.
 set_false_path -from [get_ports {btnU btnL btnR btnD}]
 
 ## ---------------- 7-segment display ----------------
@@ -86,7 +86,7 @@ set_property -dict { PACKAGE_PIN L2  IOSTANDARD LVCMOS33 } [get_ports spi_mosi]
 set_property -dict { PACKAGE_PIN J2  IOSTANDARD LVCMOS33 } [get_ports spi_miso]
 set_property -dict { PACKAGE_PIN G2  IOSTANDARD LVCMOS33 } [get_ports spi_sck]
 
-## Top row (JA7/JA8): rtl/gpio_out.v's JA_GPIO instance, plain GPIO for an
+## Top row (JA7/JA8): rtl/gpio.v's JA_GPIO instance, plain GPIO for an
 ## attached display's DC/RST (e.g. ST7789) -- not part of the SPI protocol
 ## itself, just riding on the same header. JA9/JA10 (pins 9/10) are left
 ## free.

@@ -1,4 +1,4 @@
-/* Driver for an ST7789 240x240 SPI display on Pmod JA (spi.h + gpio_out.h),
+/* Driver for an ST7789 240x240 SPI display on Pmod JA (spi.h + gpio.h),
  * ported from ST7789DisplayDevice.{h,cpp} --
  * a function-per-method port, singleton style like seg7_display.h/uart.h: there is
  * exactly one display, hardwired to JA.spi/JA.gpio (picorv_soc.h's bundle
@@ -10,7 +10,7 @@
  * then the full ST7789 init command sequence); everything else keeps the
  * same name and behaviour as its ST7789DisplayDevice counterpart. Call
  * spi_init(JA.spi, ...) (spi.h) before st7789_init() -- this driver only
- * manages CS (via spi.h) and the DC/RST pins (via gpio_out.h), not
+ * manages CS (via spi.h) and the DC/RST pins (via gpio.h), not
  * CPOL/CPHA/DIV.
  */
 

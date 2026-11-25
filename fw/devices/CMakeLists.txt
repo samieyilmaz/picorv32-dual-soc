@@ -22,7 +22,7 @@
 # only some programs want, so each adds them as explicit SOURCES instead
 # (see fw/examples/slideshow/CMakeLists.txt).
 #
-# Both require picorv-sdk-headers (spi.h/gpio_out.h/i2c.h etc. from
+# Both require picorv-sdk-headers (spi.h/gpio.h/i2c.h etc. from
 # hal/), so fw/CMakeLists.txt add_subdirectory()s sdk/ before this
 # directory.
 

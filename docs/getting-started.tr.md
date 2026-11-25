@@ -39,7 +39,7 @@ akıştır ([Derleme ve programlama](build.md)); varsayılan `make` onu kullanma
 ## Adımların sırası
 
 1. **Host araçlarını kart olmadan kontrol et.** `make simcache simarb simgpio
-   simbusfault simseg7 simspi simgpioout simi2c simipc simarb3 simdma simsd simisp
+   simbusfault simseg7 simspi simi2c simipc simarb3 simdma simsd simisp
    simdual` her biri için `RESULT: PASS` yazdırmalı (`simisp` tüm SoC'yi donanım
    bootloader'ıyla simüle eder, yaklaşık yarım dakika; `simdual` SoC'nin iki çekirdeğini
    beş gerçek yazılım imajıyla çalıştırır, her biri birkaç saniye) ve

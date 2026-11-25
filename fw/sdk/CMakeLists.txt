@@ -29,8 +29,7 @@ target_include_directories(picorv-sdk-headers INTERFACE
 add_library(picorv-sdk-drivers OBJECT
     hal/delay/delay.c
     hal/dma/dma.c
-    hal/gpio_in/gpio_in.c
-    hal/gpio_out/gpio_out.c
+    hal/gpio/gpio.c
     hal/i2c/i2c.c
     hal/ipc/ipc.c
     hal/seg7/seg7.c

@@ -1,9 +1,9 @@
 /* Driver for the SPI master blocks in rtl/spi_master.v -- JA.spi (Pmod JA)
  * and SPI1 (Pmod JB) in picorv_soc.h are the two instances, same struct
  * layout, each function takes the instance to operate on (same p-pointer
- * shape as gpio_in.c's SWITCH/BUTTON). CPOL/CPHA/CS only -- an attached
+ * shape as gpio.c's SWITCH/BUTTON). CPOL/CPHA/CS only -- an attached
  * device's other control pins (e.g. a display's DC/RST) are not SPI
- * protocol and are not here; see gpio_out.c. Thin wrappers only.
+ * protocol and are not here; see gpio.c. Thin wrappers only.
  *
  * The hardware does the blocking for you: spi_transfer()'s store into
  * DATA doesn't return until the 8-bit transfer is done (see picorv_soc.h

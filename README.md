@@ -129,23 +129,20 @@ rtl/ipc.v        IPC block: CORE_ID, hardware locks, FIFOs, doorbell, core1 run
                  control, IRQ_ROUTE + ACCESS (peripheral ownership)
 rtl/bootrom.v    8 KB read-only boot ROM, initialised with the trampoline + core1 stub
 rtl/flash_cache.v  8 KB, 4-way set-associative read-only cache, flash window
-rtl/gpio_in.v    debounced, edge-interruptible input block (SWITCH, BUTTON)
+rtl/gpio.v       general-purpose I/O block: per-pin direction, atomic set/clear/toggle, optional
+                 debounce, edge interrupts (LED, SWITCH, BUTTON, JA_GPIO)
 rtl/busfault.v   latches the first unmapped bus access, raises IRQ 5 (BUSFAULT)
 rtl/seg7.v       4-digit 7-segment scanner: raw segment byte per digit, hardware scan
 rtl/spi_master.v SPI master, Pmod JA + JB (2 instances): DIV/CTRL/DATA, IDLE->SHIFT->DONE shift engine
-rtl/gpio_out.v   GPIO output block with SET/CLR/XOR aliases (LED, JA_GPIO):
-                 one write changes bits without a read-modify-write race
-                 between the cores
 rtl/i2c_master.v I2C master, Pmod JB top row: DIV/CTRL/DATA, open-drain START/STOP/byte state machine
 rtl/vendor/      picorv32.v, spimemio.v, simpleuart.v  (unmodified upstream)
 sim/tb_flash_cache.v  standalone flash_cache unit testbench (make simcache)
 sim/tb_arb_flash.v  standalone flash miss arbiter testbench, two caches (make simarb)
-sim/tb_gpio_in.v standalone gpio_in unit testbench (make simgpio)
+sim/tb_gpio.v    standalone gpio unit testbench (make simgpio)
 sim/tb_busfault.v standalone busfault unit testbench (make simbusfault)
 sim/tb_seg7.v    standalone seg7 unit testbench (make simseg7)
 sim/tb_spi_master.v  standalone spi_master unit testbench (make simspi)
 sim/tb_spi_stress.v  randomised stress of spi_master's RX burst path (make simspi)
-sim/tb_gpio_out.v  standalone gpio_out unit testbench (make simgpioout)
 sim/tb_i2c_master.v  standalone i2c_master unit testbench (make simi2c)
 sim/tb_ipc.v     IPC block + arb2 testbench, two bus-functional masters (make simipc)
 sim/tb_arb3.v    standalone 3-master arbiter testbench (make simarb3)
@@ -178,12 +175,10 @@ fw/sdk/picorv_soc/linker/picorv_soc.ld
                  .text/.rodata, .data AT> FLASH (copied), IRQ stack,
                  HEAP region (_heap_start/_heap_end)
 fw/sdk/hal/uart/uart.[ch]     UART output helpers
-fw/sdk/hal/gpio_in/gpio_in.[ch]     driver for the SWITCH/BUTTON blocks
+fw/sdk/hal/gpio/gpio.[ch]       the one driver for every GPIO block: port and pin calls
 fw/sdk/hal/seg7/seg7.[ch]     7-segment scanner driver: raw segment bytes
 fw/sdk/hal/spi/spi.[ch]         SPI master driver: init/CS/transfer/burst path,
                  takes an SPI_TypeDef* (JA.spi or SPI1) per call
-fw/sdk/hal/gpio_out/gpio_out.[ch]    driver for JA.gpio: gpio_pin_t
-                 handle + set/clear/write, same split as gpio_in.h
 fw/sdk/hal/i2c/i2c.[ch]         I2C master driver: init/start/stop/write/read,
                  takes the I2C_TypeDef* (there is only one)
 fw/sdk/hal/delay/delay.[ch]       cycle-counter delay_ms()/deadline_t
@@ -222,7 +217,7 @@ docs/                  the pages indexed above
 ```
 
 **Adding a program.** Create `fw/examples/<name>/` and include `picorv_soc.h`
-(and `hal/uart/uart.h`/`hal/gpio_in/gpio_in.h`/`seg7_display.h` if needed), plus a `CMakeLists.txt` that
+(and `hal/uart/uart.h`/`hal/gpio/gpio.h`/`seg7_display.h` if needed), plus a `CMakeLists.txt` that
 builds `app_<name>` -- copy one from an existing example. Add an
 `add_subdirectory(<name>)` and the `<name>_image` target to
 `fw/examples/CMakeLists.txt`; `fw/CMakeLists.txt` needs no change.

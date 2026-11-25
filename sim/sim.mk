@@ -11,11 +11,10 @@ RTL     := $(ROOT)/rtl/vendor/picorv32.v   \
            $(ROOT)/rtl/arb3.v              \
            $(ROOT)/rtl/dma.v               \
            $(ROOT)/rtl/ipc.v               \
-           $(ROOT)/rtl/gpio_in.v           \
+           $(ROOT)/rtl/gpio.v              \
            $(ROOT)/rtl/busfault.v          \
            $(ROOT)/rtl/seg7.v              \
            $(ROOT)/rtl/spi_master.v        \
-           $(ROOT)/rtl/gpio_out.v          \
            $(ROOT)/rtl/i2c_master.v        \
            $(ROOT)/rtl/tile.v              \
            $(ROOT)/rtl/bootfsm.v           \
@@ -36,9 +35,9 @@ CACHESRC := $(ROOT)/rtl/flash_cache.v $(ROOT)/sim/tb_flash_cache.v
 # rtl/arb_flash.v -- no soc.v, no firmware build.
 ARBSRC := $(ROOT)/rtl/flash_cache.v $(ROOT)/rtl/arb_flash.v $(ROOT)/sim/tb_arb_flash.v
 
-# Standalone testbench for the switch/button GPIO input block alone -- no
+# Standalone testbench for the generic GPIO block (rtl/gpio.v) alone -- no
 # soc.v, no firmware build.
-GPIOSRC := $(ROOT)/rtl/gpio_in.v $(ROOT)/sim/tb_gpio_in.v
+GPIOSRC := $(ROOT)/rtl/gpio.v $(ROOT)/sim/tb_gpio.v
 
 # Standalone testbench for the bus-fault recorder alone -- no soc.v, no
 # firmware build.
@@ -60,19 +59,15 @@ SPISTRESSSRC := $(ROOT)/rtl/spi_master.v $(ROOT)/sim/tb_spi_stress.v
 ARB3SRC := $(ROOT)/rtl/arb3.v $(ROOT)/sim/tb_arb3.v
 DMASRC  := $(ROOT)/rtl/dma.v $(ROOT)/sim/tb_dma.v
 
-# Standalone testbench for the GPIO output block alone (JA_GPIO/JB_GPIO) --
-# no soc.v, no firmware build.
-GPIOOUTSRC := $(ROOT)/rtl/gpio_out.v $(ROOT)/sim/tb_gpio_out.v
-
 # Standalone testbench for the I2C master alone -- no soc.v, no firmware
 # build.
 I2CSRC := $(ROOT)/rtl/i2c_master.v $(ROOT)/sim/tb_i2c_master.v
 
 # Standalone testbench for the IPC block and the shared-slave arbiter: two
 # bus-functional masters through rtl/arb2.v into rtl/ipc.v, plus a second
-# arb2 in front of a stalling slave model and a third in front of rtl/gpio_out.v
+# arb2 in front of a stalling slave model and a third in front of rtl/gpio.v
 # -- no soc.v, no firmware build.
-IPCSRC := $(ROOT)/rtl/arb2.v $(ROOT)/rtl/ipc.v $(ROOT)/rtl/gpio_out.v $(ROOT)/sim/tb_ipc.v
+IPCSRC := $(ROOT)/rtl/arb2.v $(ROOT)/rtl/ipc.v $(ROOT)/rtl/gpio.v $(ROOT)/sim/tb_ipc.v
 
 # Two-core test on the real SoC (the dualcore example images, see
 # sim/tb_dual.v): the same RTL as simisp plus the flash model.
@@ -153,7 +148,7 @@ simarb:
 	$(call run_sim,tb_arb_flash,$(ARBSRC),)
 
 simgpio:
-	$(call run_sim,tb_gpio_in,$(GPIOSRC),)
+	$(call run_sim,tb_gpio,$(GPIOSRC),)
 
 simbusfault:
 	$(call run_sim,tb_busfault,$(BUSFAULTSRC),)
@@ -170,9 +165,6 @@ simarb3:
 
 simdma:
 	$(call run_sim,tb_dma,$(DMASRC),)
-
-simgpioout:
-	$(call run_sim,tb_gpio_out,$(GPIOOUTSRC),)
 
 simi2c:
 	$(call run_sim,tb_i2c_master,$(I2CSRC),)
@@ -193,4 +185,4 @@ simsd:
 	    $(ROOT)/sim/sdspi_host_test.c $(ROOT)/fw/devices/sdspi/sdspi.c
 	$(SIMDIR)/sdspi_host_test
 
-.PHONY: simisp simdual simcache simarb simarb3 simdma simgpio simbusfault simseg7 simspi simgpioout simi2c simipc simsd
+.PHONY: simisp simdual simcache simarb simarb3 simdma simgpio simbusfault simseg7 simspi simi2c simipc simsd

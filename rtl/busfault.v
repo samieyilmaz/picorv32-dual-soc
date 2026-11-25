@@ -17,9 +17,9 @@
  * (fault_strobe = unmapped_sel && mem_ready) rather than the raw decode --
  * see the comment there for why that is exactly one cycle.
  * Given that contract, the logic below needs no debounce of its own, same as
- * gpio_in.v needs none on `sel`.
+ * gpio.v needs none on `sel`.
  *
- * Bus side is combinational and always ready, exactly like gpio_in.v: no
+ * Bus side is combinational and always ready, exactly like gpio.v: no
  * wait states, no read side effects, a transfer sampled twice is harmless.
  */
 
@@ -54,7 +54,7 @@ module busfault (
     wire pend_write = sel && wr && (reg_sel == SEL_PEND);
 
     /* Per-byte write enable, replicated to bit granularity -- only byte 0
-     * of PEND is ever written in practice, but this mirrors gpio_in.v's
+     * of PEND is ever written in practice, but this mirrors gpio.v's
      * byte_mask exactly rather than special-casing a single byte. */
     wire [31:0] byte_mask = {{8{wstrb[3]}}, {8{wstrb[2]}}, {8{wstrb[1]}}, {8{wstrb[0]}}};
 
@@ -71,7 +71,7 @@ module busfault (
     /* ---------------- PEND (RW1C) ----------------
      * bit 0: a fault is recorded -- set on any `fault`, regardless of
      *        whether one was already pending; set-wins-over-clear, exactly
-     *        as gpio_in.v's PEND does: `fault` is ORed in *after* the
+     *        as gpio.v's PEND does: `fault` is ORed in *after* the
      *        write-1-to-clear mask is applied to the same update, so a
      *        fault landing the same cycle as a clear of this bit is not
      *        lost.

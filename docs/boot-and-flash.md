@@ -70,7 +70,7 @@ these loops are kept short.
 Physical flash        Contents
 0x000000 ──────────   FPGA bitstream
    ...                  Vivado (COMPRESS TRUE):  ~1.0 MB
-                        open-source flow:        1,344,082 B (compressed)
+                        open-source flow:        1,357,750 B (compressed)
    ...                free (erased, 0xFF)
 0x1FFFFF
 0x200000 ──────────   app region (2 MB), seen by the CPU at 0x08000000

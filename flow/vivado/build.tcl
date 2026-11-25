@@ -19,11 +19,10 @@ read_verilog [list \
     $root/rtl/arb3.v              \
     $root/rtl/dma.v               \
     $root/rtl/ipc.v               \
-    $root/rtl/gpio_in.v           \
+    $root/rtl/gpio.v              \
     $root/rtl/busfault.v          \
     $root/rtl/seg7.v              \
     $root/rtl/spi_master.v        \
-    $root/rtl/gpio_out.v          \
     $root/rtl/i2c_master.v        \
     $root/rtl/tile.v              \
     $root/rtl/bootfsm.v           \

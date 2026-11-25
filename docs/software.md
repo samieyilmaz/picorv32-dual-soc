@@ -14,7 +14,7 @@ fw/sdk/        the reusable platform (everything an external project needs)
                  startup + IRQ stub (.S), vector table/dispatcher (irq.c),
                  SystemInit, syscalls.c (_sbrk/_write for newlib), the linker script
   hal/           on-chip peripheral drivers, one subdirectory each (hal/<name>/<name>.[ch]):
-                 uart, seg7 (raw), gpio_in, gpio_out, spi, i2c, dma, delay, clock,
+                 uart, seg7 (raw), gpio, spi, i2c, dma, delay, clock,
                  ipc (the dual-core API layers); headers declare, .c implements
   cmake/         picorv-sdk.cmake (picorv_executable() / picorv_image()) and
                  picorv-sdk-toolchain.cmake (the cross-compiler description)
@@ -165,7 +165,7 @@ drains to the UART with `ipc_log_drain()`.
    ```
    Add `picorv-devices` to `LIBS` for an external-chip driver, and `LIBC` to
    link newlib-nano (`malloc`, `printf`).
-3. `#include "picorv_soc/picorv_soc.h"` and use the register structs (`UART`, `GPIO`,
+3. `#include "picorv_soc/picorv_soc.h"` and use the register structs (`UART`, `LED`,
    `SPI`, ...) and the headers under `hal/`. Call `uart_init()` before printing.
 4. `make firmware`, then `make isp APP=<name>`. Each example keeps its own
    `build/fw/<name>.{elf,bin,hex,dis}`.

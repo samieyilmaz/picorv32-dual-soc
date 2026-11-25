@@ -62,7 +62,7 @@ yüzden bu döngüler kısa tutulur.
 Fiziksel flash        İçerik
 0x000000 ──────────   FPGA bitstream'i
    ...                  Vivado (COMPRESS TRUE):  ~1,0 MB
-                        açık kaynak akış:        1.344.082 B (sıkıştırılmış)
+                        açık kaynak akış:        1.357.750 B (sıkıştırılmış)
    ...                boş (silinmiş, 0xFF)
 0x1FFFFF
 0x200000 ──────────   uygulama bölgesi (2 MB), CPU'ya 0x08000000'da görünür

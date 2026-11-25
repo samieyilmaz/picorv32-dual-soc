@@ -8,7 +8,7 @@
  *     byte per register write), from spi.h, against JA.spi. CS is held for
  *     one logical send (one command, one data run, one chunk) at a time,
  *     not per byte.
- *   - IGPIO::write() -> gpio_pin_set()/gpio_pin_clear() (gpio_out.h)
+ *   - IGPIO::write() -> gpio_pin_set()/gpio_pin_clear() (gpio.h)
  *     against K_DC/K_RST below, one gpio_pin_t handle per control pin on
  *     JA.gpio -- plain GPIO, unrelated to the SPI bus itself.
  *   - The injected IClock -> delay.h's delay_ms(), busy-waiting on the
@@ -22,7 +22,7 @@
 
 #include "picorv_soc/picorv_soc.h"
 #include "hal/spi/spi.h"
-#include "hal/gpio_out/gpio_out.h"
+#include "hal/gpio/gpio.h"
 #include "hal/delay/delay.h"
 #include "hal/dma/dma.h"
 #include "st7789.h"
@@ -33,7 +33,7 @@
  * every call. JA.spi/JA.gpio (picorv_soc.h) are the SPI and DC/RST GPIO
  * blocks bundled as one handle. JA is a compound literal, not a constant
  * expression, so K_DC/K_RST are macros evaluated at each call site rather
- * than file-scope `static const gpio_pin_t` -- see gpio_out.h. */
+ * than file-scope `static const gpio_pin_t` -- see gpio.h. */
 #define K_DC  ((gpio_pin_t){ JA.gpio, DISP_GPIO_DC  })
 #define K_RST ((gpio_pin_t){ JA.gpio, DISP_GPIO_RST })
 

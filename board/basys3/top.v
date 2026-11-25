@@ -46,7 +46,7 @@ module top #(
     input  wire        spi1_miso,
     output wire        spi1_cs_n,
 
-    /* GPIO output (rtl/gpio_out.v), a 2-bit instance for Pmod JA's
+    /* GPIO (rtl/gpio.v), a 2-bit instance for Pmod JA's
      * display: plain GPIO riding on JA's pins 7/8, not part of the SPI
      * protocol itself. */
     output wire        ja_gpio_dc,
@@ -59,6 +59,7 @@ module top #(
      * enough and is what the tri-state block below does. */
     inout  wire        i2c_scl,
     inout  wire        i2c_sda,
+
 
     inout  wire [3:0]  QspiDB,          /* D18 D19 G18 F18 */
     output wire        QspiCSn          /* K19 */

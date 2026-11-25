@@ -5,7 +5,7 @@
  * `JA.spi` (Pmod JA) and `SPI1` (Pmod JB) are two instances of the same block;
  * every function takes the instance to operate on. The driver covers
  * CPOL/CPHA, chip select and data only. A device's other control pins (a
- * display's DC/RST, for example) are plain GPIO: see gpio_out.h.
+ * display's DC/RST, for example) are plain GPIO: see gpio.h.
  *
  * Chip select is entirely software-managed. Keep it asserted across a run of
  * transfers to make a multi-byte transaction:

@@ -28,7 +28,7 @@
  * high and no digit sinks current, whichever anode the scan has selected.
  *
  * Bus side is combinational and always ready, same contract as LED
- * (rtl/gpio_out.v) and gpio_in: no wait states, no read side effects, a
+ * (rtl/gpio.v) and the other GPIO blocks: no wait states, no read side effects, a
  * transfer sampled twice is harmless.
  *
  * Outputs change only on a scan-strobe edge (never mid-digit), so the pad
@@ -59,12 +59,12 @@ module seg7 #(
 
     /* $clog2(1) = 0, which would size scan_cnt to a 0-bit reg; clamp to 1
      * so degenerate SCAN_CYCLES values used in a testbench still work
-     * (same clamp as gpio_in.v's SAMPLE_CYCLES). */
+     * (same clamp as gpio.v's SAMPLE_CYCLES). */
     localparam integer CNTW = (SCAN_CYCLES <= 1) ? 1 : $clog2(SCAN_CYCLES);
 
     /* ---------------- DATA register ----------------
      * One byte of raw segment bits per digit; see the file header. Written
-     * byte-wise off wstrb like LED (rtl/gpio_out.v), so partial stores
+     * byte-wise off wstrb like LED (rtl/gpio.v), so partial stores
      * compose the way LED's do.
      */
     reg [31:0] data;

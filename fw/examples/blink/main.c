@@ -2,6 +2,7 @@
  * idles while the timer interrupt walks a bit across the LEDs. */
 
 #include "picorv_soc/picorv_soc.h"
+#include "hal/gpio/gpio.h"
 
 /* One-shot timer re-arm value: 20 ms at 50 MHz. Overridden by the
  * simulation build: the hardware value is far too slow to simulate. */
@@ -18,7 +19,7 @@ __RAMFUNC void Timer_IRQHandler(void)
 
     /* Walking bit across LD0..LD15. */
     static uint32_t pattern = 1;
-    GPIO->OUT = pattern;
+    gpio_port_write(LED, pattern);
     pattern <<= 1;
     if (pattern > 0x8000u)
         pattern = 1;

@@ -49,7 +49,7 @@
  *      started the access, a lone request reaches the slave in the cycle it
  *      is raised, and neither master waits for more than one transaction of
  *      the other (round robin under back-to-back requests from both)
- *   9. gpio_out behind its own arb2 (the LED block as rtl/soc.v wires it):
+ *   9. gpio behind its own arb2 (the LED block as rtl/soc.v wires it):
  *      OUT_SET / OUT_CLR / OUT_XOR from the two masters in the same cycle,
  *      on different bits, lose neither change, in any pairing, and a long
  *      run of paired XORs ends with the exact parity on both halves
@@ -165,7 +165,7 @@ module tb_ipc;
     bfm q1 (.clk (clk), .valid (sv1), .addr (sa1), .wdata (sd1), .wstrb (ss1),
             .ready (sr1), .rdata (slow_rdata), .err (1'b0));
 
-    /* ---------------- DUT 3: arb2 + gpio_out (the LED block) ---------------- */
+    /* ---------------- DUT 3: arb2 + gpio (the LED block) ---------------- */
 
     wire        gv0, gv1, gr0, gr1;
     wire [11:0] ga0, ga1;
@@ -186,10 +186,12 @@ module tb_ipc;
         .s_wdata (led_wdata), .s_wstrb (led_wstrb), .s_master (led_master)
     );
 
-    gpio_out #(.WIDTH(16)) led (
+    wire [15:0] led_oe;
+    gpio #(.WIDTH(16), .OE_MASK(32'hFFFF), .DIR_RESET(32'hFFFF), .DEBOUNCE_CYCLES(0)) led (
         .clk (clk), .resetn (resetn),
-        .sel (led_valid), .addr (led_addr[3:2]), .wstrb (led_wstrb),
-        .wdata (led_wdata), .rdata (led_rdata), .pins (led_pins)
+        .sel (led_valid), .addr (led_addr[5:0]), .wstrb (led_wstrb),
+        .wdata (led_wdata), .rdata (led_rdata),
+        .pins_o (led_pins), .pins_oe (led_oe), .pins_i (led_pins), .irq ()
     );
 
     bfm g0 (.clk (clk), .valid (gv0), .addr (ga0), .wdata (gd0), .wstrb (gs0),
@@ -762,7 +764,7 @@ module tb_ipc;
         m1.read(FIFO_RD);
         $display("[%8t ns] test7b (stopping a busy core 1) done", $time);
 
-        /* ---- 9. gpio_out: SET / CLR / XOR from both masters ---- */
+        /* ---- 9. gpio: SET / CLR / XOR from both masters ---- */
         g0.write(12'h000, 32'h0000);                       /* OUT = 0 */
         fork
             g0.write(12'h004, 32'h000F);                   /* SET, low half */
@@ -793,7 +795,7 @@ module tb_ipc;
         join
         check(led_pins == 16'h0101, "test9: 201 paired XORs per master, no update lost");
         check(g0.max_waits <= 1 && g1.max_waits <= 1, "test9: the masters did not wait more than one access");
-        $display("[%8t ns] test9 (gpio_out aliases through the arbiter) done", $time);
+        $display("[%8t ns] test9 (gpio aliases through the arbiter) done", $time);
 
         /* ---- 8. arbiter with a stalling slave ---- */
         q0.read(12'h005);

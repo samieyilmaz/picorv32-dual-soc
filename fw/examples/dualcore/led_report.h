@@ -11,7 +11,7 @@
 /* Put a value on the LEDs. */
 static inline void show(uint32_t v)
 {
-    GPIO->OUT = v;
+    LED->OUT = v;
 }
 
 /* Stop at the first failed check: the LEDs then show 0xE000 | the number of

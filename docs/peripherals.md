@@ -78,48 +78,99 @@ free either way; it executes in place from the 2 MB flash window). Given
 that and picolibc's added build-time cost (a vendored submodule, a
 meson/ninja dependency), newlib-nano was kept as the simpler choice.
 
-## Switches and buttons
+## GPIO
 
-`SWITCH` (16 pins, IRQ 3) and `BUTTON` (4 pins, IRQ 4) are two instances of
-the same `rtl/gpio_in.v` block, decoded exactly like the other peripherals:
-each is 16 bytes, unused offsets read 0 and ignore writes, and no register
-has a read side effect.
+Every plain pin on the board is one block, `rtl/gpio.v`: the LEDs, the slide
+switches, the buttons and the display's DC/RST pins. Each
+pin has a direction, an output latch, a sampled input and an optional edge
+interrupt, the way a microcontroller's GPIO port does. The instances differ only
+in which pins can drive and whether the input is debounced:
+
+| Instance | Base | Pins | Can drive | Input | IRQ |
+|---|---|---|---|---|---|
+| `LED` | `0x40020000` | 16: LD0–LD15 | all (reset: outputs) | as driven | — |
+| `SWITCH` | `0x40020400` | 16 slide switches | none | debounced, 10 ms | 3, routed per core |
+| `BUTTON` | `0x40020800` | 4: btnU/L/R/D (bit 0 = U, 1 = L, 2 = R, 3 = D) | none | debounced, 10 ms | 4, routed per core |
+| `JA_GPIO` | `0x40021800` | 2: bit 0 `DC`, bit 1 `RST` of a display | all (reset: outputs) | as driven | — |
+
+btnC is not one of these bits: it stays the CPU reset, wired directly in
+`board/basys3/top.v`. Each block decodes a 64-byte window, the layout is the same
+for all of them, and no register has a read side effect:
 
 | Offset | Name | Access | Meaning |
 |---|---|---|---|
-| `+0x0` | `DATA` | RO | debounced pin levels, 1 = on / pressed |
-| `+0x4` | `CFG` | RW | 2 bits per pin: `CFG[2n]` = rising enable, `CFG[2n+1]` = falling enable — `00` off, `01` rising, `10` falling, `11` both |
-| `+0x8` | `PEND` | RW1C | sticky per-pin edge flag, set on whichever edge `CFG` selects; write 1 to clear |
+| `+0x00` | `OUT` | RW | the output latch; a write replaces it |
+| `+0x04` | `OUT_SET` | WO | `OUT \|= value` in one bus write; reads return `OUT` |
+| `+0x08` | `OUT_CLR` | WO | `OUT &= ~value`; reads return `OUT` |
+| `+0x0C` | `OUT_XOR` | WO | `OUT ^= value`; reads return `OUT` |
+| `+0x10` | `IN` | RO | the pins: synchronised, and debounced on `SWITCH`/`BUTTON` |
+| `+0x14` | `DIR` | RW | 1 = output; bits of pins that cannot drive read 0 and ignore writes |
+| `+0x18` | `DIR_SET` | WO | `DIR \|= value`; reads return `DIR` |
+| `+0x1C` | `DIR_CLR` | WO | `DIR &= ~value`; reads return `DIR` |
+| `+0x20` | `IRQ_RISE` | RW | 1 = a rising edge on this pin sets its `IRQ_PEND` bit |
+| `+0x24` | `IRQ_FALL` | RW | 1 = a falling edge on this pin sets its `IRQ_PEND` bit |
+| `+0x28` | `IRQ_PEND` | RW1C | sticky per-pin edge flag; write 1 to clear |
 
-A block's `irq` output is `|PEND` — a level held until firmware clears it.
-`SWITCH` bit *n* is switch *n*; `BUTTON` bit 0 = U, 1 = L, 2 = R, 3 = D. btnC
-is not one of these bits — it stays the CPU reset, wired directly in
-`board/basys3/top.v`, never routed through `gpio_in`.
+The rest of the window reads 0 and ignores writes, and so do bits above the
+block's width. The OUT group is the layout the old LED and display blocks had, so
+code that wrote `OUT`/`OUT_SET`/`OUT_CLR`/`OUT_XOR` is unchanged.
 
-Pins (Basys 3 master XDC, all LVCMOS33, active-high): `sw[0]`…`sw[15]` →
-V17 V16 W16 W17 W15 V15 W14 W13 V2 T3 T2 R3 W2 U1 T1 R2; `btnU btnL btnR
-btnD` → T18 W19 T17 U17.
+**The aliases.** Changing one bit of a plain register is a read-modify-write:
+three bus transactions, and if the other core changes a different bit of the
+same block in between, one of the two changes is lost. `OUT_SET`/`OUT_CLR`/
+`OUT_XOR` and `DIR_SET`/`DIR_CLR` do the modify in hardware, in the one cycle the
+bus write is served, and only in the byte lanes `wstrb` enables. Two cores
+changing different bits of one block in the same cycle lose neither change,
+because the block's arbiter serves them one after the other.
 
-Both blocks debounce in hardware rather than in firmware: each pin runs
-through a 2-FF synchroniser and is then resampled every 10 ms (`SAMPLE_CYCLES`
-at 50 MHz). Only that sampling edge can change `DATA` or set a `PEND` bit, so
-a bounce burst shorter than one sample period collapses to at most one
-recorded transition; it does not filter a real noise glitch that happens to
-land on the sample instant.
+**Direction is enforced in hardware.** Each instance names the pins that can ever
+drive (`OE_MASK` in `rtl/soc.v`), and `DIR` cannot set any other bit: a pad that
+is input-only on the board, a switch, cannot be turned into an output by a stray
+write. The LED and display pins are outputs from reset, since their pads can only
+be outputs. A block whose pins may all drive (the generic case, `DIR_RESET` 0) comes
+up as inputs, high impedance. Reading `IN` of an output
+pin gives back what is driven, three clocks after the write (the synchroniser), so
+read `OUT` for the value just written.
 
-picorv32's external IRQ lines latch by default (`LATCHED_IRQ`): the core
-clears the serviced bits on entry and then immediately ORs the live `irq`
-input back in, so a level that is still high at that instant is re-latched
-before the handler ever runs, producing one spurious dispatch per real event.
-`rtl/soc.v` sets `.LATCHED_IRQ(32'h0000_0007)` so only the core-internal
-bits 0–2 (timer/ebreak/bus error, genuinely one-cycle events) keep that
-latching behaviour; bits 3–31, including `SWITCH` (3), `BUTTON` (4) and
-`BUSFAULT` (5, below), are true level-sensitive inputs that drop out of
-`irq_pending` the instant their source clears. The consequence for firmware: a
-handler **must** clear the `PEND` bits it services before returning. On a
-level line an uncleared bit doesn't produce a stray extra interrupt, it keeps
-the line asserted forever — the core re-enters the same handler immediately
-after `retirq`.
+**Debounce** is in hardware, not in firmware: on `SWITCH` and `BUTTON` each pin
+runs through a 2-FF synchroniser and is then resampled every 10 ms
+(`GPIO_SAMPLE_CYCLES` at 50 MHz). Only that sampling edge can change `IN` or set
+an `IRQ_PEND` bit, so a bounce burst shorter than one sample period collapses to
+at most one recorded transition; a real noise glitch that happens to land on the
+sample instant is not filtered. The other instances have no debounce (the
+synchroniser only).
+
+**Pads.** The block never touches a pad: it gives `pins_o`, `pins_oe` and
+`pins_i`, and `board/basys3/top.v` builds the pad. A pad that can both
+drive and sample would be tri-state (`pad = oe ? o : Z`, the same idiom as the I2C
+pair); the LED and display pads are plain outputs; the switch and button pads are plain inputs. Pins (Basys 3
+master XDC, all LVCMOS33): `sw[0]`…`sw[15]` → V17 V16 W16 W17 W15 V15 W14 W13 V2
+T3 T2 R3 W2 U1 T1 R2; `btnU btnL btnR btnD` → T18 W19 T17 U17.
+
+**Interrupts.** A block's `irq` output is `|IRQ_PEND`, a level held until firmware
+clears it. picorv32's external IRQ lines latch by default (`LATCHED_IRQ`): the core
+clears the serviced bits on entry and then immediately ORs the live `irq` input
+back in, so a level that is still high at that instant is re-latched before the
+handler ever runs, producing one spurious dispatch per real event. `rtl/soc.v` sets
+`.LATCHED_IRQ(32'h0000_0007)` so only the core-internal bits 0–2 (timer/ebreak/bus
+error, genuinely one-cycle events) keep that latching behaviour; bits 3–31,
+including `SWITCH` (3), `BUTTON` (4), `BUSFAULT` (5, below),
+are true level-sensitive inputs that drop out of `irq_pending` the instant their
+source clears. The consequence for firmware: a handler **must** clear the
+`IRQ_PEND` bits it services before returning. On a level line an uncleared bit
+doesn't produce a stray extra interrupt, it keeps the line asserted forever, and
+the core re-enters the same handler immediately after `retirq`.
+
+**Firmware.** `fw/sdk/hal/gpio/gpio.h` is the one driver for all of them. A *port*
+call takes the block and a mask (`gpio_port_write(LED, v)`,
+`gpio_port_dir(p, 0x0F, GPIO_OUT)`, `gpio_port_irq_config(SWITCH, mask,
+GPIO_EDGE_BOTH)`), a *pin* call takes a `gpio_pin_t` naming one bit of one block
+(`{ JA.gpio, DISP_GPIO_DC }`, say): `gpio_pin_set()`/`gpio_pin_clear()`/
+`gpio_pin_write()`/`gpio_pin_toggle()`/`gpio_pin_read()`/`gpio_pin_mode()`. The
+set/clear/toggle calls are single writes to the alias registers. `JA` is a
+compound literal (`picorv_soc.h`), not a constant expression, so a pin built from
+`JA.gpio` has to be a macro evaluated at each call site rather than a file-scope
+`static const`: see `st7789.c`'s `K_DC`/`K_RST`. `fw/examples/switches/` is the interrupt-driven input demo.
 
 ## 7-segment display
 
@@ -146,8 +197,8 @@ Outputs are registered and reload only on a scan-strobe edge, so the
 anode/cathode pair hits the pins cleanly and a `DATA` store shows up at the
 next digit boundary (at most 1 ms later). The pads are active low, the
 register is active high: the inversion is in the block. The bus side is
-combinational and always ready, the same contract as `LED`/`JA_GPIO`
-(`rtl/gpio_out.v`) and `gpio_in`. Pins
+combinational and always ready, the same contract as the GPIO blocks
+(`rtl/gpio.v`). Pins
 (Basys 3 master XDC, all LVCMOS33): `seg_n[0]`…`seg_n[7]` (CA…CG, DP) →
 W7 W6 U8 V8 U5 V5 U7 V7; `an_n[0]`…`an_n[3]` (AN0…AN3) → U2 U4 V4 W4.
 
@@ -246,7 +297,7 @@ Pins (Pmod JA bottom row, Digilent Pmod SPI / Type 2A order, all LVCMOS33):
 `spi_sck` → G2 (JA4). `fw/sdk/hal/spi/spi.h` is the driver: `spi_init()`,
 `spi_cs_select()`/`spi_cs_deselect()`, and `spi_transfer()` — every
 function takes the `SPI_TypeDef *` instance to operate on (`JA.spi` or
-`SPI1`) as its first argument, the same shape `fw/sdk/hal/gpio_in/gpio_in.h`
+`SPI1`) as its first argument, the same shape `fw/sdk/hal/gpio/gpio.h`
 already uses for `SWITCH`/`BUTTON`.
 
 ## SPI master #2 (Pmod JB)
@@ -331,48 +382,21 @@ little-endian `uint16_t`s to `AUDIO.BIN` in the SD card's root directory
 
 ## Display GPIO (Pmod JA)
 
-`JA_GPIO` (`0x40021800`, `rtl/gpio_out.v`) is a plain memory-mapped GPIO
-output register — one bit per pin, direct levels, no debounce/edge/IRQ
-(the output-side counterpart to `gpio_in.v`; `GPIO`/LED at `0x40020000` is
-a second instance of the exact same block, just WIDTH=16 instead of
-WIDTH=2 — see [Memory map](memory-map.md#memory-map) above). It exists for the display's
-non-SPI control pins that ride on the JA header, i.e. an ST7789 display's
-DC (data/command select) and RST (hardware reset) lines — **not** part of
-the SPI protocol `SPI` shifts, so they were pulled out of `spi_master.v`'s
+`JA_GPIO` (`0x40021800`) is a two-pin instance of the [GPIO](#gpio) block. It
+exists for the display's non-SPI control pins that ride on the JA header, i.e. an
+ST7789 display's DC (data/command select) and RST (hardware reset) lines: **not**
+part of the SPI protocol `SPI` shifts, so they were pulled out of `spi_master.v`'s
 `CTRL` register into their own block instead of overloading it. `SPI` and
-`JA_GPIO` stay two separate hardware blocks at their own bases in
-`rtl/soc.v` — nothing changed there — but `picorv_soc.h` bundles both
-pointers as one `JA` handle (`JA.spi`, `JA.gpio`) since Pmod JA is fully
-committed to this one display and there is no reason to thread the two
-peripherals through software separately.
-
-| Offset | Name | Access | Meaning |
-|---|---|---|---|
-| `+0x0` | `OUT` | RW | bit0 `DC`, bit1 `RST` — direct levels, no inversion; bits `[31:2]` read 0 |
-| `+0x4` | `OUT_SET` | WO | `OUT \|= value` in one bus write; reads return `OUT` |
-| `+0x8` | `OUT_CLR` | WO | `OUT &= ~value`; reads return `OUT` |
-| `+0xC` | `OUT_XOR` | WO | `OUT ^= value`; reads return `OUT` |
-
-The same four registers exist on the LED block (`GPIO`, `0x40020000`), which
-is the same `gpio_out` with 16 bits. The three aliases change only the bits
-written (and only in the byte lanes `wstrb` enables) in a single bus write, so
-changing one bit no longer takes a read-modify-write — the sequence that loses
-a bit when the other core changes a different bit of the same block in
-between. Two cores writing different bits of one block in the same cycle lose
-neither change, because the block's arbiter serves them one after the other.
-`gpio_pin_set()`/`gpio_pin_clear()` in `gpio_out.h` use `OUT_SET`/`OUT_CLR`.
+`JA_GPIO` stay two separate hardware blocks at their own bases in `rtl/soc.v`, but
+`picorv_soc.h` bundles both pointers as one `JA` handle (`JA.spi`, `JA.gpio`) since
+Pmod JA is fully committed to this one display and there is no reason to thread the
+two peripherals through software separately. Bit 0 is `DC`, bit 1 is `RST`: direct
+levels, no inversion.
 
 Pins: `JA_GPIO`'s `OUT` drives JA's top row, `ja_gpio_dc` → H1 (JA7),
-`ja_gpio_rst` → K2 (JA8) — JA9/JA10 are left free.
-`fw/sdk/hal/gpio_out/gpio_out.h` is the driver: a `gpio_pin_t` names one bit of
-the block (`{ JA.gpio, DISP_GPIO_DC }`, say), and `gpio_pin_set()`/
-`gpio_pin_clear()`/`gpio_pin_write()` operate on that handle — the same
-"instance pointer + bit" idea `spi.h`/`gpio_in.h` use, just packaged as a
-single value so a driver like `st7789.c` can hold one handle per pin
-instead of repeating the block/bit pair at every call site. `JA` is a
-compound literal (`picorv_soc.h`), not a constant expression, so a handle
-built from `JA.gpio` has to be a macro evaluated at each call site rather
-than a file-scope `static const` — see `st7789.c`'s `K_DC`/`K_RST`.
+`ja_gpio_rst` → K2 (JA8); JA9/JA10 are left free. The driver is the one
+`fw/sdk/hal/gpio/gpio.h` above: `st7789.c` holds one `gpio_pin_t` per pin
+(`K_DC`, `K_RST`) and calls `gpio_pin_set()`/`gpio_pin_clear()`.
 
 `fw/examples/st7789/` drives a 240×240 ST7789 panel through
 `fw/devices/st7789/st7789.h` — a plain-C port of a reference C++ driver (init
@@ -535,7 +559,7 @@ silent, always-zero one that looks like a real value.
 
 ## Bus fault recorder
 
-`BUSFAULT` (`0xE000ED00`, IRQ 5, `rtl/busfault.v`) is not a `gpio_in`
+`BUSFAULT` (`0xE000ED00`, IRQ 5, `rtl/busfault.v`) is not a GPIO
 instance — it has no debounce and nothing to sample — but it is decoded like
 every other peripheral: a 16-byte exact-size window at the top of the map:
 
@@ -545,14 +569,14 @@ every other peripheral: a 16-byte exact-size window at the top of the map:
 | `+0x4` | `INFO` | RO | bit 0 = that access was a write; bit 1 = it was an instruction fetch |
 | `+0x8` | `PEND` | RW1C | bit 0 = a fault is recorded (`ADDR`/`INFO` valid); bit 1 = overflow — another fault arrived while bit 0 was still set |
 
-`irq` is `|PEND`, same as `gpio_in`. **First fault wins:** while bit 0 is set,
+`irq` is `|PEND`, same as the GPIO blocks' `|IRQ_PEND`. **First fault wins:** while bit 0 is set,
 a further fault only sets the overflow bit and leaves `ADDR`/`INFO` alone —
 the first stray access is the one worth knowing about, not whichever one
 happened to land last. Set-wins-over-clear applies here exactly as it does to
-`gpio_in`'s `PEND`: a fault landing the same cycle software writes the W1C
+the GPIO blocks' `IRQ_PEND`: a fault landing the same cycle software writes the W1C
 clear is not lost.
 
-The one thing this block depends on that `gpio_in` does not: its `fault`
+The one thing this block depends on that the GPIO blocks do not: its `fault`
 input must be asserted for **exactly one clock per faulting transaction**, or
 a single stray access could be double-counted as an overflow. `rtl/soc.v`
 guarantees this by deriving the strobe from its own `mem_ready`

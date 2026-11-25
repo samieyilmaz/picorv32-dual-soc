@@ -180,8 +180,8 @@ volatile IRQHandler_t __VECTOR_TABLE[32] __attribute__((section(".isr_vector"), 
     Timer_IRQHandler,       /*  0  built-in timer               */
     Ebreak_IRQHandler,      /*  1  EBREAK / illegal instruction */
     BusError_IRQHandler,    /*  2  misaligned / bus error       */
-    Switch_IRQHandler,      /*  3  SWITCH gpio_in: |PEND        */
-    Button_IRQHandler,      /*  4  BUTTON gpio_in: |PEND        */
+    Switch_IRQHandler,      /*  3  SWITCH gpio: |IRQ_PEND        */
+    Button_IRQHandler,      /*  4  BUTTON gpio: |IRQ_PEND        */
     BusFault_IRQHandler,     /*  5  BUSFAULT recorder: |PEND     */
     IRQ6_IRQHandler,         /*  6..31  cpu_irq[31:6], tied off  */
     IRQ7_IRQHandler,

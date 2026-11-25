@@ -130,8 +130,8 @@ static void core1_main(void)
 
     JA.gpio->OUT        = JA_VALUE;       /* its own peripheral: works */
     dc_c1_ja            = JA.gpio->OUT;
-    dc_c1_led_read      = GPIO->OUT;      /* core 0's: refused, reads 0 ... */
-    GPIO->OUT           = 0xFFFFu;        /* ... and the write is dropped */
+    dc_c1_led_read      = LED->OUT;      /* core 0's: refused, reads 0 ... */
+    LED->OUT           = 0xFFFFu;        /* ... and the write is dropped */
     dc_c1_bf_addr       = BUSFAULT->ADDR;
     dc_c1_bf_info       = BUSFAULT->INFO;
     dc_c1_bf_pend       = BUSFAULT->PEND;
@@ -153,7 +153,7 @@ static void run_round(uint32_t touched, int first)
     dc_c1_core_id = dc_c1_init = dc_c1_touched = dc_c1_pre = 0;
     dc_c1_private_start = dc_c1_private_after = dc_c1_rom_sum = 0;
     dc_c1_ja = dc_c1_led_read = dc_c1_bf_addr = dc_c1_bf_info = dc_c1_bf_pend = 0;
-    uint32_t leds = GPIO->OUT;            /* what core 1 must not be able to change */
+    uint32_t leds = LED->OUT;            /* what core 1 must not be able to change */
     dc_pattern = 0;
     uint32_t rom_expected = rom_sum();
 
@@ -193,8 +193,8 @@ static void run_round(uint32_t touched, int first)
     if (dc_c1_rom_sum != rom_expected)             fail(15);  /* both ROM ports agree */
     if (dc_c1_ja != JA_VALUE)                      fail(16);  /* core 1 uses the peripheral it was given */
     if (dc_c1_led_read != 0)                       fail(17);  /* a refused read returns 0 */
-    if (GPIO->OUT != leds)                         fail(18);  /* a refused write changes nothing */
-    if (dc_c1_bf_addr != GPIO_BASE ||
+    if (LED->OUT != leds)                         fail(18);  /* a refused write changes nothing */
+    if (dc_c1_bf_addr != LED_BASE ||
         dc_c1_bf_info != 0)                        fail(19);  /* BUSFAULT holds the first: the read */
     if (dc_c1_bf_pend != (BUSFAULT_PEND_FAULT | BUSFAULT_PEND_OVFL))
                                                    fail(20);  /* ... and an overflow for the write */

@@ -42,10 +42,11 @@
  *   0x40000000             UART clock divider
  *   0x40000004             UART data
  *   0x40000008             reserved (STATUS) -- deliberately NOT decoded, see below
- *   0x40020000             LED register      bits [15:0] -> LD0..LD15; +0x4/+0x8/+0xC
- *                                            OUT_SET/OUT_CLR/OUT_XOR (rtl/gpio_out.v)
- *   0x40020400             SWITCH gpio_in    16 slide switches, IRQ 3 (rtl/gpio_in.v)
- *   0x40020800             BUTTON gpio_in    btnU/L/R/D, IRQ 4 (rtl/gpio_in.v)
+ *   0x40020000             LED gpio          bits [15:0] -> LD0..LD15; OUT/OUT_SET/OUT_CLR/
+ *                                            OUT_XOR at +0x0..+0xC, IN, DIR, IRQ_* above
+ *                                            (rtl/gpio.v, every GPIO block has this layout)
+ *   0x40020400             SWITCH gpio       16 slide switches, input-only, debounced, IRQ 3
+ *   0x40020800             BUTTON gpio       btnU/L/R/D, input-only, debounced, IRQ 4
  *   0x40020C00             SEG7 scanner      4-digit 7-segment, one raw segment
  *                                            byte per digit, hardware scan
  *                                            (rtl/seg7.v)
@@ -54,8 +55,7 @@
  *   0x40021400             SPI1 master       same registers, Pmod JB, second
  *                                            instance of the same
  *                                            rtl/spi_master.v block
- *   0x40021800             JA_GPIO           display DC/RST GPIO, Pmod JA (rtl/gpio_out.v),
- *                                            same OUT/SET/CLR/XOR registers as the LEDs
+ *   0x40021800             JA_GPIO           display DC/RST GPIO, Pmod JA (rtl/gpio.v)
  *   0x40022000             I2C master        DIV/CTRL/DATA, Pmod JB top row (JB7/JB8),
  *                                            rtl/i2c_master.v
  *   0x40023C00             spimemio config   quad/DDR/dummy-cycle enable -- ours IS the
@@ -102,7 +102,7 @@
  * Every peripheral but BUSFAULT sits in one region under 0x40000000. The
  * previous map inherited picosoc's split across 0x0200_xxxx and 0x0300_xxxx,
  * which grouped nothing: UART shared spimemio's block (packed at +4/+8, with
- * no room to grow), while the LED and the gpio_in blocks lived a whole region
+ * no room to grow), while the LED and the switch/button blocks lived a whole region
  * away. UART now has its own base with room above it. BRAM, flash and the
  * boot ROM stay exact-size decodes (not picosoc's 16MB top-byte windows) so
  * an out-of-bounds access still falls into unmapped_sel instead of aliasing
@@ -118,7 +118,7 @@
  */
 
 module soc #(
-    parameter integer GPIO_SAMPLE_CYCLES = 500000, /* 10 ms at 50 MHz; see rtl/gpio_in.v */
+    parameter integer GPIO_SAMPLE_CYCLES = 500000, /* 10 ms at 50 MHz; see rtl/gpio.v */
     parameter         BOOTROM_INIT       = "",     /* rtl/bootrom.v $readmemh image; with the
                                                     * hardware bootloader this is the trampoline
                                                     * image (fw/boot/trampoline.S) */
@@ -150,7 +150,7 @@ module soc #(
     output [ 7:0] seg_n,   /* 7-segment cathodes A..G,DP, active low (rtl/seg7.v) */
     output [ 3:0] an_n,    /* 7-segment digit anodes, active low, bit 0 = rightmost */
 
-    input  [15:0] sw,     /* 16 slide switches, debounced through gpio_in */
+    input  [15:0] sw,     /* 16 slide switches, debounced through rtl/gpio.v */
     input  [ 3:0] btn,    /* bit 0=U, 1=L, 2=R, 3=D; btnC is the reset, not a GPIO input */
 
     output        ser_tx,
@@ -171,9 +171,9 @@ module soc #(
     input         spi1_miso,
     output        spi1_cs_n,
 
-    /* GPIO output (rtl/gpio_out.v), a 2-bit instance for Pmod JA's
-     * display: bit0 DC, bit1 RST -- plain levels, no inversion, unrelated
-     * to the SPI protocol above. */
+    /* GPIO (rtl/gpio.v), a 2-bit instance for Pmod JA's display: bit0 DC,
+     * bit1 RST -- plain levels, no inversion, unrelated to the SPI protocol
+     * above. Output-only pads. */
     output        ja_gpio_dc,
     output        ja_gpio_rst,
 
@@ -247,16 +247,16 @@ module soc #(
     localparam [31:0] MBOX_BASE     = 32'h6000_0000;  localparam integer MBOX_BITS     = 13;  /*  8 KB  */
 
     /* Peripherals. UART is at the peripheral base; the LED and the two
-     * gpio_in blocks follow 1 KB apart from 0x4002_0000; SPICFG tops the
+     * input GPIO blocks follow 1 KB apart from 0x4002_0000; SPICFG tops the
      * group. Only DIV (UART_BASE+0x0) and DATA (UART_BASE+0x4)
      * are decoded below; +0x8 is reserved for a future STATUS register and is
      * deliberately left OUT of the decode, so an access there falls through
      * to unmapped_sel/BUSFAULT (IRQ 5) instead of silently reading zero --
      * do not "fix" that by adding a third sel. */
     localparam [31:0] UART_BASE     = 32'h4000_0000;  localparam integer UART_BITS     =  2;  /*  4 B   */
-    localparam [31:0] LED_BASE      = 32'h4002_0000;  localparam integer LED_BITS      = 4;  /* 16 B   */
-    localparam [31:0] SW_BASE       = 32'h4002_0400;  localparam integer SW_BITS       = 4;  /* 16 B   */
-    localparam [31:0] BTN_BASE      = 32'h4002_0800;  localparam integer BTN_BITS      = 4;  /* 16 B   */
+    localparam [31:0] LED_BASE      = 32'h4002_0000;  localparam integer LED_BITS      = 6;  /* 64 B   */
+    localparam [31:0] SW_BASE       = 32'h4002_0400;  localparam integer SW_BITS       = 6;  /* 64 B   */
+    localparam [31:0] BTN_BASE      = 32'h4002_0800;  localparam integer BTN_BITS      = 6;  /* 64 B   */
     localparam [31:0] SEG7_BASE     = 32'h4002_0C00;  localparam integer SEG7_BITS     = 2;  /*  4 B   */
 
     /* SPI master (rtl/spi_master.v), Pmod JA. Individually decoded
@@ -284,11 +284,13 @@ module soc #(
     localparam [31:0] SPI1_RXN_BASE  = SPI1_BASE + 32'h14; localparam integer SPI1_RXN_BITS  = 2;  /*  4 B   */
     localparam [31:0] SPI1_RXW_BASE  = SPI1_BASE + 32'h18; localparam integer SPI1_RXW_BITS  = 2;  /*  4 B   */
 
-    /* GPIO output (rtl/gpio_out.v), a display's DC/RST control pins on
-     * Pmod JA, unrelated to the SPI protocol itself -- see the file header
-     * comment on rtl/gpio_out.v for why these are not part of SPI's CTRL
-     * register. */
-    localparam [31:0] JA_GPIO_BASE  = 32'h4002_1800;  localparam integer JA_GPIO_BITS  = 4;  /* 16 B   */
+    /* GPIO (rtl/gpio.v), a display's DC/RST control pins on Pmod JA,
+     * unrelated to the SPI protocol itself -- they are ordinary pins, not
+     * part of SPI's CTRL register. */
+    localparam [31:0] JA_GPIO_BASE  = 32'h4002_1800;  localparam integer JA_GPIO_BITS  = 6;  /* 64 B   */
+
+    /* Every GPIO block decodes a 64 B window: the register map is the same
+     * for all of them (see the file header of rtl/gpio.v). */
 
     /* I2C master (rtl/i2c_master.v), Pmod JB top row (JB7/JB8). Same
      * three-individually-decoded-register shape as SPI/SPI1 above, and
@@ -856,17 +858,17 @@ module soc #(
     wire        uart_wr    = |uart_ws;
 
     wire        led_v      = s_valid[S_LED];
-    wire [ 1:0] led_a      = s_addr [S_LED*SAW + 2 +: 2];
+    wire [ 5:0] led_a      = s_addr [S_LED*SAW +: 6];
     wire [31:0] led_wd     = s_wdata[S_LED*32 +: 32];
     wire [ 3:0] led_ws     = s_wstrb[S_LED*4  +: 4];
 
     wire        sw_v       = s_valid[S_SW];
-    wire [ 3:0] sw_a       = s_addr [S_SW*SAW +: 4];
+    wire [ 5:0] sw_a       = s_addr [S_SW*SAW +: 6];
     wire [31:0] sw_wd      = s_wdata[S_SW*32  +: 32];
     wire [ 3:0] sw_ws      = s_wstrb[S_SW*4   +: 4];
 
     wire        btn_v      = s_valid[S_BTN];
-    wire [ 3:0] btn_a      = s_addr [S_BTN*SAW +: 4];
+    wire [ 5:0] btn_a      = s_addr [S_BTN*SAW +: 6];
     wire [31:0] btn_wd     = s_wdata[S_BTN*32  +: 32];
     wire [ 3:0] btn_ws     = s_wstrb[S_BTN*4   +: 4];
 
@@ -887,9 +889,10 @@ module soc #(
     wire        spi1_wr    = |spi1_ws;
 
     wire        ja_gpio_v  = s_valid[S_JA_GPIO];
-    wire [ 1:0] ja_gpio_a  = s_addr [S_JA_GPIO*SAW + 2 +: 2];
+    wire [ 5:0] ja_gpio_a  = s_addr [S_JA_GPIO*SAW +: 6];
     wire [31:0] ja_gpio_wd = s_wdata[S_JA_GPIO*32 +: 32];
     wire [ 3:0] ja_gpio_ws = s_wstrb[S_JA_GPIO*4  +: 4];
+
 
     wire        i2c_v      = s_valid[S_I2C];
     wire [31:0] i2c_a      = {I2C_BASE[31:PSLOT_BITS], s_addr[S_I2C*SAW +: PSLOT_BITS]};
@@ -1201,20 +1204,22 @@ module soc #(
 
     /* ---------------- LEDs ---------------- */
 
-    /* rtl/gpio_out.v, WIDTH=16 -- the same generic output-register block
-     * JA_GPIO uses, just wired to LD0..LD15 instead of a display's DC/RST
-     * pins. GPIO_TypeDef (picorv_soc.h) already covered LED and JA_GPIO
-     * with one struct; this gives them one hardware block too, rather than
-     * LED alone keeping a hand-rolled register. */
+    /* rtl/gpio.v, WIDTH=16 -- the one GPIO block every plain pin uses, here
+     * wired to LD0..LD15: every pin may drive and resets to an output (an LED
+     * pad is output-only, so there is nothing to set up), and pins_i is the
+     * block's own output, so IN reads back what is driven. */
     wire [31:0] led_rdata;
+    wire [15:0] led_oe;                /* an LED pad cannot be an input: unused */
 
-    /* The LED pins are the CPU's gpio_out block's -- except while the
-     * hardware bootloader owns the board, where its LD14 pattern takes the
-     * pins (the CPU block is in reset, driving zeros, anyway). */
+    /* The LED pins are the CPU's GPIO block's -- except while the hardware
+     * bootloader owns the board, where its LD14 pattern takes the pins (the
+     * CPU block is in reset, driving zeros, anyway). */
     wire [15:0] led_pins;
     assign leds = boot_active ? boot_leds : led_pins;
 
-    gpio_out #(.WIDTH(16)) led (
+    gpio #(
+        .WIDTH(16), .OE_MASK(32'hFFFF), .DIR_RESET(32'hFFFF), .DEBOUNCE_CYCLES(0)
+    ) led (
         .clk    (clk),
         .resetn (resetn),
         .sel    (led_v),
@@ -1222,40 +1227,52 @@ module soc #(
         .wstrb  (led_ws),
         .wdata  (led_wd),
         .rdata  (led_rdata),
-        .pins   (led_pins)
+        .pins_o (led_pins),
+        .pins_oe(led_oe),
+        .pins_i (led_pins),
+        .irq    ()
     );
 
-    /* ---------------- switches / buttons (gpio_in) ---------------- */
+    /* ---------------- switches / buttons (gpio) ---------------- */
 
+    /* The same block, with no pin able to drive (OE_MASK 0: a switch pad is
+     * input-only) and the 10 ms debounce: pins_i is the pad, and the output
+     * side is unused. */
     wire [31:0] sw_rdata, btn_rdata;
+    wire [15:0] sw_o,  sw_oe;
+    wire [ 3:0] btn_o, btn_oe;
 
-    gpio_in #(
-        .WIDTH        (16),
-        .SAMPLE_CYCLES(GPIO_SAMPLE_CYCLES)
+    gpio #(
+        .WIDTH(16), .OE_MASK(32'h0), .DIR_RESET(32'h0),
+        .DEBOUNCE_CYCLES(GPIO_SAMPLE_CYCLES)
     ) switches (
         .clk    (clk),
         .resetn (resetn),
-        .pins   (sw),
         .sel    (sw_v),
         .addr   (sw_a),
         .wstrb  (sw_ws),
         .wdata  (sw_wd),
         .rdata  (sw_rdata),
+        .pins_o (sw_o),
+        .pins_oe(sw_oe),
+        .pins_i (sw),
         .irq    (sw_irq)
     );
 
-    gpio_in #(
-        .WIDTH        (4),
-        .SAMPLE_CYCLES(GPIO_SAMPLE_CYCLES)
+    gpio #(
+        .WIDTH(4), .OE_MASK(32'h0), .DIR_RESET(32'h0),
+        .DEBOUNCE_CYCLES(GPIO_SAMPLE_CYCLES)
     ) buttons (
         .clk    (clk),
         .resetn (resetn),
-        .pins   (btn),
         .sel    (btn_v),
         .addr   (btn_a),
         .wstrb  (btn_ws),
         .wdata  (btn_wd),
         .rdata  (btn_rdata),
+        .pins_o (btn_o),
+        .pins_oe(btn_oe),
+        .pins_i (btn),
         .irq    (btn_irq)
     );
 
@@ -1283,7 +1300,7 @@ module soc #(
 
     /* Three independently-decoded registers, same reg_*_we/di/do shape as
      * simpleuart below -- see rtl/spi_master.v for why that (rather than
-     * gpio_in.v's single sel+addr) is what lets SPI_BASE+0xC stay
+     * gpio.v's single sel+addr) is what lets SPI_BASE+0xC stay
      * genuinely undecoded. reg_data_wait blocks mem_ready for the DATA
      * write's whole 8-bit transfer, exactly like uart_dat_wait does for
      * UART's DATA. */
@@ -1398,13 +1415,15 @@ module soc #(
 
     /* ---------------- display GPIO (Pmod JA) ---------------- */
 
-    /* rtl/gpio_out.v, a 2-bit instance for Pmod JA: bit0 DC, bit1 RST for
-     * an attached display (e.g. ST7789) -- see the file header comment on
-     * rtl/gpio_out.v for why these moved out of spi_master.v's CTRL
-     * register. */
+    /* rtl/gpio.v, a 2-bit instance for Pmod JA: bit0 DC, bit1 RST for an
+     * attached display (e.g. ST7789). Output-only pads, so both pins may
+     * drive and reset to outputs, and pins_i is the block's own output. */
     wire [31:0] ja_gpio_rdata;
+    wire [ 1:0] ja_gpio_o, ja_gpio_oe;
 
-    gpio_out #(.WIDTH(2)) ja_gpio (
+    gpio #(
+        .WIDTH(2), .OE_MASK(32'h3), .DIR_RESET(32'h3), .DEBOUNCE_CYCLES(0)
+    ) ja_gpio (
         .clk    (clk),
         .resetn (resetn),
         .sel    (ja_gpio_v),
@@ -1412,8 +1431,12 @@ module soc #(
         .wstrb  (ja_gpio_ws),
         .wdata  (ja_gpio_wd),
         .rdata  (ja_gpio_rdata),
-        .pins   ({ja_gpio_rst, ja_gpio_dc})
+        .pins_o (ja_gpio_o),
+        .pins_oe(ja_gpio_oe),
+        .pins_i (ja_gpio_o),
+        .irq    ()
     );
+    assign {ja_gpio_rst, ja_gpio_dc} = ja_gpio_o;
 
     /* ---------------- I2C master (Pmod JB top row) ---------------- */
 

@@ -122,6 +122,21 @@ order (bit 7 = DP), and that pads hold steady within a digit period — a
 (`fw/devices/seg7/`) and was checked on the host against the expected
 patterns for decimal, hex, decimal points, saturation and raw digits.
 
+`make simgpio` (`sim/tb_gpio.v`) drives `rtl/gpio.v` directly with two instances,
+a bidirectional bank (every pin may drive, no debounce, its pad modelled the way
+`top.v` builds it) and a block with input-only pins and a 4-clock debounce: 65
+checks, 0 errors, covering the reset values, the `OUT`/`SET`/`CLR`/`XOR` group
+(only the written bits, only the enabled byte lanes, clipping to the width, `sel` low
+is a no-op), `DIR` and its set/clear aliases with `OE_MASK` enforced, the
+bidirectional pad (a driven pin reads back, an input follows the outside, flipping
+`DIR` hands the pad over), per-pin rising/falling enables, sticky W1C `IRQ_PEND`,
+an edge in the same cycle as a clear (the bit stays set), an enable written in the
+very cycle of the edge it enables (the edge is caught), a pulse shorter than the
+debounce period (filtered) against a long one (one edge), and the unused part of
+the window. Four deliberate breakages were each caught: a `DIR` that ignores
+`OE_MASK`, edge detection against the stale enables, a clear that wins over a set,
+and a debounce that samples every clock.
+
 Confirmed on hardware (Basys 3 Rev D): the board boots from flash and prints
 the banner above, verifying all five requirements end to end. The UART
 decoding cleanly also confirms the 50 MHz MMCM output, and `STARTUPE2` CCLK
@@ -139,18 +154,22 @@ and the cache are now instantiated per tile in `rtl/tile.v`.
 The current build's numbers (open-source flow, `make ossbit`; sources
 `build/oss/synth.log` and `build/oss/pnr.log` at the top of the tree):
 
-- **Fmax 56.79 MHz, PASS at the 50 MHz target** (nextpnr's own estimate, not a
-  WNS/WHS gate — see the no-sign-off limit in [Build](build.md#building-without-vivado))
+- **Fmax 51.81 MHz, PASS at the 50 MHz target**, with a thin margin (nextpnr's own
+  estimate, not a WNS/WHS gate — see the no-sign-off limit in
+  [Build](build.md#building-without-vivado)). The router is not deterministic across
+  small edits: this design has come out anywhere from 50 to 63 MHz, and the build
+  just before the GPIO blocks were unified gave 56.79 MHz, so read it as "meets
+  50 MHz", not as a number
 - **38 RAMB36E1** of the device's 50: per tile 32 KB main BRAM + 32 KB heap
   and an 8 KB flash cache, and the 8 KB mailbox RAM (12 spare). The boot ROM
   holds a ~40-word image and yosys keeps it in distributed logic
 - **8 DSP48E1** — the fast multiplier's partial-product tree, now one per
   tile's `pcpi_fast_mul`
-- **6,437 slice registers, 19,221 slice LUTs** per nextpnr — the LUT total is
+- **6,603 slice registers, 21,136 slice LUTs** per nextpnr — the LUT total is
   counted against the aliased xc7a50t die's site list, so the percentage is
   not meaningful (see [Open-source flow](open-source-flow.md#limits))
 - bitstream: uncompressed 2,191,964 B; **compressed (`xc7compress.py`)
-  1,344,082 B**, well below the 2 MB app-region boundary
+  1,357,750 B**, well below the 2 MB app-region boundary
 
 On hardware (Basys 3 Rev D) the 40-RAMB36 bitstream configures from flash
 after a power cycle, and the single-core examples that need no extra

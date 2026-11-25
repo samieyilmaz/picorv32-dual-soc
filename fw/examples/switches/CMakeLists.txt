@@ -1,4 +1,4 @@
-# switches: switch->LED mirror + button demo for the gpio_in blocks.
+# switches: switch->LED mirror + button demo for the GPIO blocks.
 #
 # Standalone: `cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=../../sdk/cmake/picorv-sdk-toolchain.cmake`
 # builds this example alone. Nested inside fw/'s own build (the normal case,

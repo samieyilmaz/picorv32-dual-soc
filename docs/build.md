@@ -11,8 +11,7 @@ make simisp     # end-to-end UART programming test (hardware bootloader only;
                 #  compiled program -- see [Verification status](verification.md))
 make simcache   # standalone rtl/flash_cache.v unit test
 make simarb     # flash miss arbiter, two caches (rtl/arb_flash.v)
-make simgpio    # standalone rtl/gpio_in.v unit test
-make simgpioout # standalone rtl/gpio_out.v unit test (SET/CLR/XOR)
+make simgpio    # standalone rtl/gpio.v unit test (OUT group, DIR, pad, edges, debounce)
 make simbusfault # standalone rtl/busfault.v unit test
 make simseg7    # standalone rtl/seg7.v unit test
 make simspi     # rtl/spi_master.v unit test + randomised RX burst stress
@@ -61,7 +60,7 @@ so e.g. `make isp APP=switches` uploads the switches demo without
 touching either Makefile. Every example builds its own
 `build/fw/<name>.bin/.hex/.dis` -- there is no shared
 `firmware.bin` for APP changes to clobber. `make simgpio` mirrors `make simcache` (above): a
-standalone testbench (`sim/tb_gpio_in.v`) that drives `rtl/gpio_in.v`
+standalone testbench (`sim/tb_gpio.v`) that drives `rtl/gpio.v`
 directly, independent of the full SoC and of any firmware build. `make
 simbusfault` is the same pattern again, for `rtl/busfault.v`
 (`sim/tb_busfault.v`), and `make simseg7` for `rtl/seg7.v`
@@ -89,13 +88,13 @@ the board configures itself from flash after a power cycle.
 for this device -- ~94 KB past the 2 MB the flash layout reserves below the
 app region. `flow/oss/xc7compress.py` rewrites the frame transfer with
 multi-frame writes (the mechanism Vivado's `COMPRESS TRUE` uses), giving
-1,344,082 bytes in the current two-core build -- comfortably below the 2 MB
+1,357,750 bytes in the current two-core build -- comfortably below the 2 MB
 app-region boundary, so a bitstream and an app coexist. It checks its own
 output against a model of the frame pipeline, and
 the packet shapes come from a Vivado-built image of the same device.
 
 One limit to know about: **no timing gate and no `CONFIG_*` properties.**
-nextpnr prints its own Fmax estimate (`build/oss/pnr.log`; 56.79 MHz in the
+nextpnr prints its own Fmax estimate (`build/oss/pnr.log`; 51.81 MHz in the
 current two-core build, against the 50 MHz target) instead of build.tcl's
 WNS/WHS check, and ignores
 `set_false_path` and the `CONFIG_MODE`/`CONFIGRATE`/`COMPRESS` lines in
@@ -130,7 +129,7 @@ one step per 20 ms timer interrupt.
 With `APP=switches` (`fw/examples/switches/main.c`) the board instead mirrors
 the 16 slide switches onto LD0-LD15 live. btnU inverts the LED pattern on
 press, btnD inverts it back on release, and btnL inverts it only while held
-down. btnR is deliberately left un-interrupted (`CFG` = `GPIOIN_EDGE_NONE`):
+down. btnR is deliberately left un-interrupted (`GPIO_EDGE_NONE`):
 `main()` polls its `DATA` bit instead, blanking all the LEDs while it is
 held, to demonstrate the polled path alongside the interrupt-driven one.
 

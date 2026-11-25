@@ -1,5 +1,5 @@
 /* Standalone functional test for rtl/busfault.v -- no soc.v, no firmware
- * build. Same style as sim/tb_gpio_in.v: an `errors` counter, a summary
+ * build. Same style as sim/tb_gpio.v: an `errors` counter, a summary
  * with RESULT: PASS / RESULT: FAIL (n error(s)), $finish, optional +vcd
  * dump.
  *

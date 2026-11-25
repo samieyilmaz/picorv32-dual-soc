@@ -106,7 +106,7 @@ def system(lang):
 
     row1 = [("DMA engine", L("4 channels · master", "4 kanal · master"), "dma"),
             ("UART", "USB-UART", "io"),
-            ("LED", "LD0–LD15", "io"),
+            ("LED", "LD0–LD15 · GPIO", "io"),
             ("SW · BTN", [L("switches · buttons", "anahtar · buton"), "IRQ 3 / 4"], "io"),
             ("SEG7", L("segment scan", "segment tarama"), "io"),
             ("I2C", "Pmod JB", "io")]
@@ -114,7 +114,7 @@ def system(lang):
         d.box(274 + i * 106, 490, 98, 46, t, s, c)
     row2 = [("SPI", L("Pmod JA display", "Pmod JA ekran"), "io"),
             ("SPI1", L("Pmod JB SD card", "Pmod JB SD kart"), "io"),
-            ("JA_GPIO", "display DC/RST", "io"),
+            ("JA_GPIO", "display DC/RST · GPIO", "io"),
             ("IPC", [L("locks · FIFOs", "kilit · FIFO"), "doorbell"], "ipc")]
     for i, (t, s, c) in enumerate(row2):
         d.box(274 + i * 106, 548, 98, 46, t, s, c)
@@ -169,8 +169,8 @@ def memmap(lang):
         ("0x40030000", None, L("IPC block", "IPC bloğu"), L("locks · FIFOs · doorbell · ACCESS table", "kilitler · FIFO · doorbell · ACCESS tablosu"),
          "4 KB", "ipc", [OK, OK, NO]),
         ("0x40000000", "… 0x40024000", L("Peripherals", "Çevre birimleri"),
-         L("UART · LED · switches · buttons · SEG7 · SPI×2 · I2C · JA_GPIO",
-           "UART · LED · anahtar · buton · SEG7 · SPI×2 · I2C · JA_GPIO"),
+         L("UART · GPIO (LED, switches, buttons, JA) · SEG7 · SPI×2 · I2C",
+           "UART · GPIO (LED, anahtar, buton, JA) · SEG7 · SPI×2 · I2C"),
          L("1 KB slots", "1 KB slot"), "io",
          [("ipc", "ACCESS"), ("ipc", "ACCESS"), ("dma", L("SPI FIFOs", "SPI FIFO'ları"))]),
         ("0x30000000", None, "Heap RAM", L("malloc only · a separate block RAM", "yalnızca malloc · ayrı bir block RAM"),

@@ -103,7 +103,7 @@ Reset_Handler:
     jalr    ra, t0
 
     /* main() must not return; park with the LEDs lit if it does. */
-    li      t0, GPIO_BASE
+    li      t0, LED_BASE
     li      t1, 0xffff
     sw      t1, 0(t0)
 .Lpark:

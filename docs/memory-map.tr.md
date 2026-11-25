@@ -21,9 +21,9 @@ Aşağıdaki tabloda her adres, boyut ve register bloğu ayrıntılı olarak var
 | `0x40000000` | 4 B | UART clock bölücüsü |
 | `0x40000004` | 4 B | UART verisi |
 | `0x40000008` | — | **Eşlenmemiş**, gelecekteki bir UART `STATUS` register'ı için ayrılmış, bilerek decode edilmez ([UART](peripherals.md#uart)) |
-| `0x40020000` | 16 B | `GPIO` çıkış bloğu (`+0x0`..`+0xC`'de `OUT`/`OUT_SET`/`OUT_CLR`/`OUT_XOR`), `OUT[15:0]` → LD0–LD15 (`rtl/gpio_out.v`); takma-ad register'ları bitleri tek yazmada değiştirir, yani aynı bloğun farklı bitlerini yazan iki çekirdek birbirinin işini bozmaz |
-| `0x40020400` | 16 B | `SWITCH` register bloğu (`DATA`/`CFG`/`PEND`), IRQ 3 |
-| `0x40020800` | 16 B | `BUTTON` register bloğu (`DATA`/`CFG`/`PEND`), IRQ 4 |
+| `0x40020000` | 64 B | `LED` GPIO bloğu (`rtl/gpio.v`): `+0x0`..`+0xC`'de `OUT`/`OUT_SET`/`OUT_CLR`/`OUT_XOR`, sonra `IN`, `DIR`/`DIR_SET`/`DIR_CLR`, `IRQ_RISE`/`IRQ_FALL`/`IRQ_PEND` ([GPIO](peripherals.md#gpio)); `OUT[15:0]` → LD0–LD15. Takma-ad register'ları bitleri tek yazmada değiştirir, yani aynı bloğun farklı bitlerini yazan iki çekirdek birbirinin işini bozmaz |
+| `0x40020400` | 64 B | `SWITCH` GPIO bloğu, aynı düzen: 16 yalnızca-giriş pini, debounce'lu, IRQ 3 |
+| `0x40020800` | 64 B | `BUTTON` GPIO bloğu, aynı düzen: 4 yalnızca-giriş pini, debounce'lu, IRQ 4 |
 | `0x40020C00` | 4 B | `SEG7` tarayıcı register'ı: 4 basamaklı 7 segment, basamak başına bir ham segment baytı (`[8n+6:8n]` = A–G segmentleri, `[8n+7]` = ondalık nokta, 1 = yanık), donanım taraması (`rtl/seg7.v`); font yazılımdadır, `fw/devices/seg7/` |
 | `0x40021000` | 4 B | `SPI` `DIV`: clock bölücü |
 | `0x40021004` | 4 B | `SPI` `CTRL`: CPOL/CPHA/CS |
@@ -39,7 +39,7 @@ Aşağıdaki tabloda her adres, boyut ve register bloğu ayrıntılı olarak var
 | `0x40021410` | 4 B | `SPI1` `TXW`: TX FIFO'ya 4 bayt kuyruğa alır |
 | `0x40021414` | 4 B | `SPI1` `RXN`: N bayt içeri clock'lar, önce RX FIFO'yu temizler |
 | `0x40021418` | 4 B | `SPI1` `RXW`: RX FIFO'dan 4 bayt çeker, 4 bayt kuyruğa girene dek bloklar |
-| `0x40021800` | 16 B | `JA_GPIO` çıkış bloğu, `GPIO` ile aynı dört register (`+0x0`..`+0xC`'de `OUT`/`OUT_SET`/`OUT_CLR`/`OUT_XOR`): ekran DC/RST GPIO'su, Pmod JA (`rtl/gpio_out.v`) |
+| `0x40021800` | 64 B | `JA_GPIO` GPIO bloğu, aynı düzen: ekranın DC (bit 0) ve RST (bit 1) pinleri, Pmod JA |
 | `0x40022000` | 4 B | `I2C` `DIV`: clock bölücü |
 | `0x40022004` | 4 B | `I2C` `CTRL`: START/STOP/NACK/RXACK |
 | `0x40022008` | 4 B | `I2C` `DATA`: bloklayan bayt yazma/okuma (`rtl/i2c_master.v`), Pmod JB üst sırası (JB7/JB8) |

@@ -50,8 +50,7 @@ has the rationale and the access rules.
 | `rtl/bram.v` | byte-write-enabled block RAM; instantiated twice per tile (main RAM 32 KB, heap 32 KB) |
 | `rtl/bootfsm.v` | The hardware ISP bootloader: holds both tiles in reset, owns the UART and the flash bit-bang through `SPICFG`, releases core 0 into the trampoline once the boot decision is made; see [Hardware bootloader](boot-fsm-design.md) |
 | `rtl/bootrom.v` | 8 KB read-only ROM, initialised from `build/fw/trampoline.hex` at synthesis (the trampoline and core 1's stub, about 40 words); dual-ported, one read port per tile |
-| `rtl/gpio_out.v` | Output register; used for the LEDs (16 bits) and the Pmod JA display pins (2 bits) |
-| `rtl/gpio_in.v` | Debounced input block with edge-triggered interrupts; switches (16) and buttons (4) |
+| `rtl/gpio.v` | General-purpose I/O block: per-pin direction, atomic output set/clear/toggle, optional debounce, per-pin edge interrupts. One block for the LEDs, switches, buttons, the display's DC/RST pins; see [Peripherals](peripherals.md#gpio) |
 | `rtl/seg7.v` | 4-digit multiplexed 7-segment scanner: raw segment byte per digit, the font is firmware |
 | `rtl/spi_master.v` | SPI master; instantiated twice (Pmod JA and Pmod JB) |
 | `rtl/i2c_master.v` | I2C master, open-drain (Pmod JB top row) |
@@ -134,8 +133,8 @@ Per core: since the dual-core work, lines 3 and 4 are routed per core
 | 0 | picorv32 timer | one-shot countdown (`timer` instruction), the core's own |
 | 1 | `ebreak` / illegal instruction | core-internal |
 | 2 | misaligned access / bus error | core-internal |
-| 3 | `SWITCH` (`gpio_in`), routed by `IRQ_ROUTE` bits 1:0 | level, high while any `PEND` bit is set |
-| 4 | `BUTTON` (`gpio_in`), routed by `IRQ_ROUTE` bits 3:2 | level, same |
+| 3 | `SWITCH` (`gpio`), routed by `IRQ_ROUTE` bits 1:0 | level, high while any `IRQ_PEND` bit is set |
+| 4 | `BUTTON` (`gpio`), routed by `IRQ_ROUTE` bits 3:2 | level, same |
 | 5 | `BUSFAULT` | level, high while `PEND` is set |
 | 6 | IPC: my RX FIFO not empty | per core, gated by that core's `FIFO_IE` |
 | 7 | IPC: doorbell (`DB_PEND & DB_IE`) | per core, the inter-core wake-up |

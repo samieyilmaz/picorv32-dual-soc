@@ -1,6 +1,6 @@
 /* Driver for the I2C master block in rtl/i2c_master.v -- Pmod JB's top row
  * (JB7 SCL, JB8 SDA), reached as I2C (picorv_soc.h). Thin wrappers over the
- * registers, the same shape as spi.c/gpio_out.c.
+ * registers, the same shape as spi.c/gpio.c.
  *
  * The hardware does the blocking for you, the same contract spi.h
  * documents for SPI: i2c_start()/i2c_stop()/i2c_write()/i2c_read() don't

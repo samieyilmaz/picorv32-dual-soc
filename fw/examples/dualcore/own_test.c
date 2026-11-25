@@ -62,7 +62,7 @@ __SHARED_BSS volatile uint32_t own_c1_done;
 __RAMFUNC static void xor_loop(uint32_t mask, unsigned skew)
 {
     for (uint32_t i = 0; i < XOR_ROUNDS; i++) {
-        GPIO->OUT_XOR = mask;
+        LED->OUT_XOR = mask;
         for (volatile unsigned k = 0; k < (i & skew & 3u); k++)
             ;
         if (i & skew & 4u)
@@ -114,7 +114,7 @@ static void core1_main(void)
     own_step          = 2;
     wait_for(&own_go, 2);
 
-    GPIO->OUT_SET     = 0xF000;       /* the LEDs are SHARED */
+    LED->OUT_SET     = 0xF000;       /* the LEDs are SHARED */
     own_step          = 3;
     xor_loop_when_go(0x0100, 7);
     own_c1_done       = 1;
@@ -136,30 +136,30 @@ int main(void)
 
     /* 1. reset state, and the aliases */
     show(0x00F0);
-    GPIO->OUT_SET = 0x000F;
-    if (GPIO->OUT != 0x00FF)                       fail(1);
-    GPIO->OUT_CLR = 0x0033;
-    if (GPIO->OUT != 0x00CC)                       fail(2);
-    GPIO->OUT_XOR = 0x00FF;
-    if (GPIO->OUT != 0x0033)                       fail(3);
+    LED->OUT_SET = 0x000F;
+    if (LED->OUT != 0x00FF)                       fail(1);
+    LED->OUT_CLR = 0x0033;
+    if (LED->OUT != 0x00CC)                       fail(2);
+    LED->OUT_XOR = 0x00FF;
+    if (LED->OUT != 0x0033)                       fail(3);
     JA.gpio->OUT_SET = 0x3;
     JA.gpio->OUT_CLR = 0x1;
     if (JA.gpio->OUT != 0x2)                       fail(4);
     JA.gpio->OUT = 0;
-    for (unsigned d = 0; d < 10; d++)
+    for (unsigned d = 0; d <= DEV_SPICFG; d++)
         if (IPC->ACCESS[d] != CORE0)               fail(5);
     if (IPC->IRQ_ROUTE != 0x5)                     fail(6);
 
     /* 2. interrupt routing: one rising edge on pin 0 of each input, then
      * every route value in turn */
-    SWITCH->CFG = GPIOIN_EDGE_RISING;
-    BUTTON->CFG = GPIOIN_EDGE_RISING;
+    SWITCH->IRQ_RISE = 1;                          /* pin 0, rising */
+    BUTTON->IRQ_RISE = 1;
     show(0x7F00);                                  /* the testbench raises sw[0] and btn[0] */
     /* In the simulation the pins go up at once; on the board a person does it --
      * switch 0 up, btnU pressed -- so the wait is long. The loop ends the moment
      * both edges are seen, so the length costs the simulation nothing. */
     deadline_t d = deadline_start(60000);
-    while ((SWITCH->PEND & 1) == 0 || (BUTTON->PEND & 1) == 0)
+    while ((SWITCH->IRQ_PEND & 1) == 0 || (BUTTON->IRQ_PEND & 1) == 0)
         if (deadline_expired(d))                   fail(7);
     for (uint32_t r = 0; r < 16; r++) {
         IPC->IRQ_ROUTE = r;
@@ -173,7 +173,7 @@ int main(void)
         { DEV_LED, SHARED }, { DEV_JA_GPIO, CORE1 },
         { DEV_IRQ_SWITCH, SHARED }, { DEV_IRQ_BUTTON, NO_CORE },
     };
-    static const io_owner_t bad_dev[]   = { { 12, CORE1 } };
+    static const io_owner_t bad_dev[]   = { { 12, CORE1 } };   /* one past DEV_IRQ_BUTTON */
     static const io_owner_t bad_owner[] = { { DEV_LED, 4 } };
     if (ipc_setup(bad_dev, 1, core1_main) != IPC_ERR_ARG)     fail(9);
     if (ipc_setup(bad_owner, 1, core1_main) != IPC_ERR_ARG)   fail(10);
@@ -221,13 +221,13 @@ int main(void)
 
     /* 6. both cores on the LEDs at once */
     show(0x0000);
-    GPIO->OUT_SET = 0x00F0;
+    LED->OUT_SET = 0x00F0;
     own_go = 2;
     wait_for(&own_step, 3);                        /* core 1 has set its high bits and spins */
     own_go = 3;
     xor_loop(0x0001, 0);
     wait_for(&own_c1_done, 1);
-    if (GPIO->OUT != 0xF1F1)                       fail(28);
+    if (LED->OUT != 0xF1F1)                       fail(28);
 
     show(0x600D);
     for (;;)

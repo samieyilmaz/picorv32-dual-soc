@@ -2,14 +2,14 @@
  * SPI_BASE = 0x4002_1000 (rtl/soc.v). Register map and rationale:
  * docs/peripherals.md, "SPI master (Pmod JA)". CPOL/CPHA/CS only -- an attached
  * device's other control pins (e.g. a display's DC/RST) are not part of
- * this block, see rtl/gpio_out.v.
+ * this block, see rtl/gpio.v.
  *
  * This is unrelated to rtl/vendor/spimemio.v, which is wired dedicated to
  * the onboard boot flash and its own XIP/bitbang modes -- this block talks
  * to whatever is plugged into the Pmod header.
  *
  * Interface mirrors rtl/vendor/simpleuart.v's reg_*_we/di/do style
- * (independently-selected registers) rather than gpio_in.v's single sel+addr
+ * (independently-selected registers) rather than gpio.v's single sel+addr
  * style, because that is what lets each register offset stay a separate
  * small decode in rtl/soc.v (see the UART_BASE+0x8 precedent there and in
  * docs/memory-map.md).
@@ -25,7 +25,7 @@
  *                    31:3 reserved, read 0. Reset 0 (mode 0, CS deasserted).
  *                    An attached display's DC/RST control pins are NOT here
  *                    any more -- they are plain GPIO, unrelated to the SPI
- *                    protocol this block shifts, and live in rtl/gpio_out.v
+ *                    protocol this block shifts, and live in rtl/gpio.v
  *                    instead (JA_GPIO in rtl/soc.v).
  *   +0x8  DATA   RW  write: shift wdata[7:0] out MSB-first while shifting a
  *                    byte in from spi_miso; the bus stalls (reg_data_wait,

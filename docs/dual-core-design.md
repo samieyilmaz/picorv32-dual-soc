@@ -6,7 +6,7 @@ shared-slave arbiters, the IPC block, the mailbox RAM, the dual-ported boot ROM
 with core1's start-up stub, `.shared`/`.shared_bss`, `core1_entry`, both API
 layers in `fw/sdk/hal/ipc/ipc.h` (the lower one in steps 3-4, the upper one -- mutex,
 semaphore, queue, message pool, log ring -- in step 5), the peripheral access
-mask with IRQ routing and the `gpio_out` aliases, and the two-core programs of
+mask with IRQ routing and the GPIO aliases, and the two-core programs of
 `fw/examples/dualcore/` under `make simdual`. The IPC register map below is the
 one in `rtl/ipc.v`, and the section numbers that follow are the as-built ones.
 
@@ -511,7 +511,7 @@ Suggested assignment for a two-core application:
 | 7-segment | one owner | a single register of raw segment bytes |
 | switches, buttons | read by both, IRQ routed to one | inputs have no side effects on read |
 
-`gpio_out` (LEDs and the JA display pins) gains `OUT_SET`, `OUT_CLR` and
+`gpio` (LEDs, the JA display pins and the other GPIO blocks) gains `OUT_SET`, `OUT_CLR` and
 `OUT_XOR` aliases, so changing some bits is one bus write and two cores cannot
 overwrite each other's bits in a read-modify-write.
 
@@ -655,7 +655,7 @@ in short:
    doorbell, run/entry, the `IRQ_ROUTE`/`ACCESS` registers.
 3. Mailbox RAM, dual-port boot ROM with the core1 stub, `ipc.h`, the `.shared`
    section, core1 startup.
-4. The access mask and IRQ routing enforced, the `gpio_out` SET/CLR/XOR aliases.
+4. The access mask and IRQ routing enforced, the GPIO SET/CLR/XOR aliases.
 5. Upper API layer and documentation; then board measurements.
 
 ## Open items and risks
@@ -669,7 +669,7 @@ board, has been started and is **partly done**.
   `blink`, `seg7`, `switches`, `muldiv` (all 28 result words equal the host's
   expected values), `heap` (the 32 KB heap: list, `malloc`, the oversized
   `malloc` returning NULL) and `st7789` (a 240x240 display on Pmod JA, SPI at
-  25 MHz plus the DC/RST pins of the rewritten `gpio_out` block: the frame
+  25 MHz plus the DC/RST pins of the rewritten GPIO block: the frame
   counter climbs) and `slideshow` (an SD card on Pmod JB through `SPI1` and
   FatFs, ten `imgN.raw` frames streamed with multi-block reads to the display
   on Pmod JA, shown with the right colours), and the two-core images `dualcore` and

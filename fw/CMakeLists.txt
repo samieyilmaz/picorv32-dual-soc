@@ -47,7 +47,7 @@ project(picorv_fw LANGUAGES C ASM)
 #
 # sdk first: examples/ and boot/ both link against picorv-sdk-headers/
 # picorv-sdk that it defines, and devices/ (next) needs picorv-sdk-headers
-# too (hal/'s spi.h/gpio_out.h/i2c.h). devices/ before examples/: the
+# too (hal/'s spi.h/gpio.h/i2c.h). devices/ before examples/: the
 # examples that use a device link picorv-devices.
 add_subdirectory(sdk)
 add_subdirectory(devices)

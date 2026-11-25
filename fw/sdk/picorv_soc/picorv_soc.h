@@ -16,7 +16,7 @@
 
 /* Region bases. Deliberately unsuffixed, and built only out of other
  * unsuffixed constants, so the startup assembly can use them too:
- * startup.S does "li t0, GPIO_BASE", and GNU as does not
+ * startup.S does "li t0, LED_BASE", and GNU as does not
  * understand a C integer suffix. */
 
 /** @name Memory regions @{ */
@@ -47,13 +47,13 @@
  *  rather than reading zero. The UART is the standing example: only DIV
  *  (+0x0) and DATA (+0x4) exist. @{ */
 #define UART_BASE     (PERIPH_BASE + 0x00000000)
-#define GPIO_BASE     (PERIPH_BASE + 0x00020000)   /**< LED output register. */
+#define LED_BASE      (PERIPH_BASE + 0x00020000)   /**< LEDs: a GPIO block. */
 #define SWITCH_BASE   (PERIPH_BASE + 0x00020400)
 #define BUTTON_BASE   (PERIPH_BASE + 0x00020800)
 #define SEG7_BASE     (PERIPH_BASE + 0x00020C00)   /**< 7-segment scanner. */
 #define SPI_BASE      (PERIPH_BASE + 0x00021000)   /**< SPI master, Pmod JA. */
 #define SPI1_BASE     (PERIPH_BASE + 0x00021400)   /**< SPI master #2, Pmod JB. */
-#define JA_GPIO_BASE  (PERIPH_BASE + 0x00021800)   /**< Display DC/RST pins, Pmod JA. */
+#define JA_GPIO_BASE  (PERIPH_BASE + 0x00021800)   /**< Display DC/RST pins, Pmod JA: a GPIO block. */
 #define I2C_BASE      (PERIPH_BASE + 0x00022000)   /**< I2C master, Pmod JB top row (JB7/JB8). */
 #define SPIMEM_BASE   (PERIPH_BASE + 0x00023C00)   /**< Flash controller configuration. */
 #define IPC_BASE      (PERIPH_BASE + 0x00030000)   /**< Inter-core block, 4 KB window. */
@@ -144,20 +144,35 @@ typedef struct {
 } UART_TypeDef;
 
 /**
- * @brief Plain output register block, used for the LEDs and the display pins.
+ * @brief General-purpose I/O block: every plain pin on the board is one of these.
  *
- * `GPIO_BASE` (bits 15:0 drive LD0..LD15) and `JA_GPIO_BASE` (bits 1:0, see
- * #DISP_GPIO_DC, reached as `JA.gpio`) share this layout. OUT_SET, OUT_CLR and
- * OUT_XOR change only the bits you write, in one bus write, so a bit can be
- * changed without the read-modify-write of `OUT |= v`, which loses a bit if the
- * other core changes a different one of the same block in between. Reading any
- * of the four returns OUT. Driver: gpio_out.h.
+ * `LED_BASE` (16 pins), `SWITCH_BASE` (16), `BUTTON_BASE` (4) and `JA_GPIO_BASE`
+ * (2, the display's DC/RST) share this layout; they differ in which pins can
+ * drive (an LED or a display pin is output-only, a switch input-only) and in
+ * whether the input is debounced (switches and buttons are). The block itself
+ * allows any pin to be either, per `DIR`. Each pin has a direction (DIR),
+ * an output latch (OUT), a sampled input (IN) and an optional edge interrupt.
+ *
+ * OUT_SET / OUT_CLR / OUT_XOR and DIR_SET / DIR_CLR change only the bits you
+ * write, in one bus write, so a bit can be changed without the read-modify-
+ * write of `OUT |= v`, which loses a bit if the other core changes a different
+ * one of the same block in between. Reading any alias returns the register it
+ * acts on. A DIR bit can only be set for a pin that can drive; the others read
+ * 0. The interrupt line (level) is high while any IRQ_PEND bit is set, so a
+ * handler must clear the bits it services. Driver: gpio.h.
  */
 typedef struct {
-    volatile uint32_t OUT;      /**< +0x0 RW Output pins; a write replaces them. */
-    volatile uint32_t OUT_SET;  /**< +0x4 WO `OUT |= value`. */
-    volatile uint32_t OUT_CLR;  /**< +0x8 WO `OUT &= ~value`. */
-    volatile uint32_t OUT_XOR;  /**< +0xC WO `OUT ^= value`. */
+    volatile uint32_t OUT;      /**< +0x00 RW   Output latch; a write replaces it. */
+    volatile uint32_t OUT_SET;  /**< +0x04 WO   `OUT |= value`. */
+    volatile uint32_t OUT_CLR;  /**< +0x08 WO   `OUT &= ~value`. */
+    volatile uint32_t OUT_XOR;  /**< +0x0C WO   `OUT ^= value`. */
+    volatile uint32_t IN;       /**< +0x10 RO   Pin levels, synchronised (and debounced where the block debounces). */
+    volatile uint32_t DIR;      /**< +0x14 RW   1 = output. */
+    volatile uint32_t DIR_SET;  /**< +0x18 WO   `DIR |= value`. */
+    volatile uint32_t DIR_CLR;  /**< +0x1C WO   `DIR &= ~value`. */
+    volatile uint32_t IRQ_RISE; /**< +0x20 RW   1 = a rising edge on this pin sets its IRQ_PEND bit. */
+    volatile uint32_t IRQ_FALL; /**< +0x24 RW   1 = a falling edge on this pin sets its IRQ_PEND bit. */
+    volatile uint32_t IRQ_PEND; /**< +0x28 RW1C Sticky edge flags. */
 } GPIO_TypeDef;
 
 /**
@@ -241,9 +256,16 @@ typedef struct {
     volatile uint32_t ACCESS_LOCK;   /**< +0x680 RW   Core 0 only: write 1, sticky until reset. */
 } IPC_TypeDef;
 
-_Static_assert(offsetof(GPIO_TypeDef, OUT_SET) == 0x4, "GPIO OUT_SET offset");
-_Static_assert(offsetof(GPIO_TypeDef, OUT_CLR) == 0x8, "GPIO OUT_CLR offset");
-_Static_assert(offsetof(GPIO_TypeDef, OUT_XOR) == 0xC, "GPIO OUT_XOR offset");
+_Static_assert(offsetof(GPIO_TypeDef, OUT_SET)  == 0x04, "GPIO OUT_SET offset");
+_Static_assert(offsetof(GPIO_TypeDef, OUT_CLR)  == 0x08, "GPIO OUT_CLR offset");
+_Static_assert(offsetof(GPIO_TypeDef, OUT_XOR)  == 0x0C, "GPIO OUT_XOR offset");
+_Static_assert(offsetof(GPIO_TypeDef, IN)       == 0x10, "GPIO IN offset");
+_Static_assert(offsetof(GPIO_TypeDef, DIR)      == 0x14, "GPIO DIR offset");
+_Static_assert(offsetof(GPIO_TypeDef, DIR_SET)  == 0x18, "GPIO DIR_SET offset");
+_Static_assert(offsetof(GPIO_TypeDef, DIR_CLR)  == 0x1C, "GPIO DIR_CLR offset");
+_Static_assert(offsetof(GPIO_TypeDef, IRQ_RISE) == 0x20, "GPIO IRQ_RISE offset");
+_Static_assert(offsetof(GPIO_TypeDef, IRQ_FALL) == 0x24, "GPIO IRQ_FALL offset");
+_Static_assert(offsetof(GPIO_TypeDef, IRQ_PEND) == 0x28, "GPIO IRQ_PEND offset");
 
 _Static_assert(offsetof(IPC_TypeDef, LOCK)        == 0x100, "IPC LOCK offset");
 _Static_assert(offsetof(IPC_TypeDef, LOCK_ERR)    == 0x148, "IPC LOCK_ERR offset");
@@ -257,19 +279,6 @@ _Static_assert(offsetof(IPC_TypeDef, C1_STATUS)   == IPC_C1_STATUS_OFF,   "IPC C
 _Static_assert(offsetof(IPC_TypeDef, IRQ_ROUTE)   == 0x500, "IPC IRQ_ROUTE offset");
 _Static_assert(offsetof(IPC_TypeDef, ACCESS)      == 0x600, "IPC ACCESS offset");
 _Static_assert(offsetof(IPC_TypeDef, ACCESS_LOCK) == 0x680, "IPC ACCESS_LOCK offset");
-
-/**
- * @brief Debounced inputs with edge interrupts: SWITCH (16 pins) and BUTTON
- *        (4 pins) are two instances. Driver: gpio_in.h.
- *
- * The block's interrupt line is level-sensitive, so a handler must clear the
- * PEND bits it services.
- */
-typedef struct {
-    volatile uint32_t DATA;     /**< +0x0 RO   Debounced pin levels, 1 = on/pressed. */
-    volatile uint32_t CFG;      /**< +0x4 RW   2 bits per pin: bit 2n = rising, bit 2n+1 = falling (#GPIOIN_EDGE_RISING ...). */
-    volatile uint32_t PEND;     /**< +0x8 RW1C Sticky edge flag per pin. */
-} GPIOIN_TypeDef;
 
 /**
  * @brief Bus-fault recorder: latches the first access that matched no
@@ -369,9 +378,9 @@ _Static_assert(offsetof(SPI_TypeDef, TXW) == 0x10 && offsetof(SPI_TypeDef, RXW) 
 /** @name Peripheral instances @{ */
 #define SPIMEM        ((SPIMEM_TypeDef *)SPIMEM_BASE)
 #define UART          ((UART_TypeDef *)UART_BASE)
-#define GPIO          ((GPIO_TypeDef *)GPIO_BASE)        /**< The LED output block. */
-#define SWITCH        ((GPIOIN_TypeDef *)SWITCH_BASE)
-#define BUTTON        ((GPIOIN_TypeDef *)BUTTON_BASE)
+#define LED           ((GPIO_TypeDef *)LED_BASE)         /**< LD0..LD15. */
+#define SWITCH        ((GPIO_TypeDef *)SWITCH_BASE)      /**< The 16 slide switches. */
+#define BUTTON        ((GPIO_TypeDef *)BUTTON_BASE)      /**< btnU/L/R/D, see #BTN_U. */
 #define SEG7          ((SEG7_TypeDef *)SEG7_BASE)
 #define SPI1          ((SPI_TypeDef *)SPI1_BASE)         /**< SPI master on Pmod JB. */
 #define I2C           ((I2C_TypeDef *)I2C_BASE)
@@ -473,11 +482,11 @@ typedef struct {
 #define DISP_GPIO_RST (1u << 1)     /**< Display reset. */
 /** @} */
 
-/** @name Per-pin GPIOIN CFG edge modes (2 bits per pin) @{ */
-#define GPIOIN_EDGE_NONE    0u      /**< No edge raises an interrupt. */
-#define GPIOIN_EDGE_RISING  1u      /**< Rising edge. */
-#define GPIOIN_EDGE_FALLING 2u      /**< Falling edge. */
-#define GPIOIN_EDGE_BOTH    3u      /**< Either edge. */
+/** @name Edge modes for gpio_port_irq_config() (bit 0 = rising, bit 1 = falling) @{ */
+#define GPIO_EDGE_NONE      0u      /**< No edge raises an interrupt. */
+#define GPIO_EDGE_RISING    1u      /**< Rising edge. */
+#define GPIO_EDGE_FALLING   2u      /**< Falling edge. */
+#define GPIO_EDGE_BOTH      3u      /**< Either edge. */
 /** @} */
 
 /** @name IPC->FIFO_ST bits

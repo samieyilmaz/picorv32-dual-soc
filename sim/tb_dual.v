@@ -234,7 +234,9 @@ module tb_dual #(
     integer    rom0_reads = 0, rom1_reads = 0, rom_both = 0, rom_bad = 0;
 
     /* mailbox, FIFO and shared-slave use by core 1 */
-    reg [12:0] c1_used = 13'b0;           /* bit i: slave i granted to core 1 (dut.S_* numbering) */
+    wire [13:0] m_ipc  = 14'b1 << dut.S_IPC,  m_mbox = 14'b1 << dut.S_MBOX, m_dma = 14'b1 << dut.S_DMA,
+                m_ja   = 14'b1 << dut.S_JA_GPIO, m_spi = 14'b1 << dut.S_SPI,   m_led = 14'b1 << dut.S_LED;
+    reg [13:0] c1_used = 14'b0;           /* bit i: slave i granted to core 1 (dut.S_* numbering) */
     integer    c0_ja_grants = 0;          /* shared-slave grants to core 0 at JA_GPIO once the ownership is locked */
     integer    t0_refused = 0, t1_refused = 0;   /* accesses answered with ext_unmapped, per tile */
     integer    led_collisions = 0;        /* cycles both tiles asked for the LED block at once */
@@ -428,15 +430,17 @@ module tb_dual #(
         if (!c1_in_app)        fail("core 1 never reached the flash window");
         if (rom_bad != 0)      fail("a boot ROM port returned the wrong word");
         if (rom1_reads == 0)   fail("tile 1 never read the boot ROM through port 1");
-        if (mode == 0 && (c1_used & ~(12'h800 | 12'h400 | 12'h080)))
+        /* The slaves core 1 may have used: the IPC block and the mailbox RAM are
+         * always open to it, the rest is what the mode gave it (dut.S_* numbers). */
+        if (mode == 0 && (c1_used & ~(m_ipc | m_mbox | m_ja)))
             fail("core 1 reached a slave it was not given (mode 0: JA_GPIO only)");
-        if (mode == 1 && (c1_used & ~(12'h800 | 12'h400 | 12'h020)))
+        if (mode == 1 && (c1_used & ~(m_ipc | m_mbox | m_spi)))
             fail("core 1 reached a slave it was not given (mode 1: SPI only)");
-        if (mode == 2 && (c1_used & ~(12'h800 | 12'h400 | 12'h080 | 12'h002)))
+        if (mode == 2 && (c1_used & ~(m_ipc | m_mbox | m_ja | m_led)))
             fail("core 1 reached a slave it was not given (mode 2: LED and JA_GPIO)");
-        if (mode == 3 && (c1_used & ~(12'h800 | 12'h400)))
+        if (mode == 3 && (c1_used & ~(m_ipc | m_mbox)))
             fail("core 1 reached a slave it was not given (mode 3: IPC and mailbox only)");
-        if (mode == 4 && (c1_used & ~(13'h1000 | 13'h800 | 13'h400 | 13'h080 | 13'h020)))
+        if (mode == 4 && (c1_used & ~(m_dma | m_ipc | m_mbox | m_ja | m_spi)))
             fail("core 1 reached a slave it was not given (mode 4: SPI, JA_GPIO, DMA, IPC, mailbox)");
         if (mode == 4 && !(c1_used[dut.S_SPI] && c1_used[dut.S_JA_GPIO] && c1_used[dut.S_DMA]))
             fail("core 1 did not use the display blocks and the DMA registers it was given");

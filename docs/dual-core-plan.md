@@ -17,7 +17,7 @@ fix: `CORE1_RUN <- 0` waits until core 1 has no unfinished shared-slave access;
 48 RAMB36, Fmax 63.2 MHz); step 4 done (access mask enforced in the uncore: a refused access is acked
 unmapped-style and recorded in that core's BUSFAULT, decision from registers
 only, revocation takes effect on core 1's next access; `IRQ_ROUTE` wired;
-`gpio_out` OUT_SET/OUT_CLR/OUT_XOR; `ipc_setup(owners, n, fn)` replaces
+`gpio` OUT_SET/OUT_CLR/OUT_XOR; `ipc_setup(owners, n, fn)` replaces
 core1_start's path; 48 RAMB36, Fmax 65.5 MHz); **step 5 done** (the upper API
 layer in `fw/sdk/hal/ipc/ipc.h`: `mutex_t`/`semaphore_t`/`queue_t` under four
 reserved locks, the message pool and log ring in the mailbox RAM's upper half,
@@ -36,7 +36,7 @@ counters and a re-run of `dualcore_sync` after the doorbell-wake fix remain.
 ## Rules for every step
 
 - **Regression before commit:** all eleven sim targets (`make simcache simarb
-  simgpio simbusfault simseg7 simspi simgpioout simi2c simisp simipc simdual`) print
+  simgpio simbusfault simseg7 simspi simi2c simisp simipc simdual`) print
   `RESULT: PASS`, `python3 tools/isp.py --selftest` passes, `make ossbit` builds. A step
   that adds tests adds them to this list. (`simarb`, step 1: the flash miss
   arbiter with two caches; `simisp` also checks, since step 1, that tile 1 makes
@@ -132,7 +132,7 @@ counters and a re-run of `dualcore_sync` after the doorbell-wake fix remain.
   slave's arbiter, and a transaction core 1 already has in flight is let finish,
   the same rule as the stop handshake.)
 - **IRQ routing** for the switch and button interrupts.
-- **`gpio_out` SET/CLR/XOR** aliases (`+0x4/+0x8/+0xC` of the LED and JA GPIO blocks).
+- **`gpio` SET/CLR/XOR** aliases (`+0x4/+0x8/+0xC` of the LED and JA GPIO blocks).
 - `ipc_setup` writes the ownership table and the lock bit before starting core1.
   (`core1_start` stays for restarting core 1 with the table as locked; both share
   `ipc_core1_launch`.)

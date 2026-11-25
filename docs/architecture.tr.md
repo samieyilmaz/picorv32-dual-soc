@@ -49,8 +49,7 @@ bloğu iki çekirdeğin buluştuğu parçalardır. Gerekçe ve erişim kurallar�
 | `rtl/bram.v` | bayt-yazma etkinleştirmeli block RAM; tile başına iki kez örneklenir (ana RAM 32 KB, heap 32 KB) |
 | `rtl/bootfsm.v` | Donanım ISP bootloader'ı: iki tile'ı reset'te tutar, UART'ı ve `SPICFG` üzerinden flash bit-bang'i yönetir, boot kararı verildiğinde core 0'ı trampoline'e bırakır; bkz. [Donanım bootloader'ı](boot-fsm-design.md) |
 | `rtl/bootrom.v` | 8 KB salt-okunur ROM, sentezde `build/fw/trampoline.hex`'ten başlatılır (trampoline ve core 1 stub'ı, yaklaşık 40 kelime); çift portlu, tile başına bir okuma portu |
-| `rtl/gpio_out.v` | Çıkış register'ı; LED'ler (16 bit) ve Pmod JA ekran pinleri (2 bit) için kullanılır |
-| `rtl/gpio_in.v` | Kenar tetiklemeli kesmeli, debounce'lu giriş bloğu; anahtarlar (16) ve butonlar (4) |
+| `rtl/gpio.v` | Genel amaçlı G/Ç bloğu: pin başına yön, atomik çıkış set/clear/toggle, isteğe bağlı debounce, pin başına kenar kesmeleri. LED'ler, anahtarlar, butonlar, ekranın DC/RST pinleri için tek blok; bkz. [Çevre birimleri](peripherals.md#gpio) |
 | `rtl/seg7.v` | 4 basamaklı çoklanmış 7 segment tarayıcısı: basamak başına ham segment baytı, font yazılımdadır |
 | `rtl/spi_master.v` | SPI master; iki kez örneklenir (Pmod JA ve Pmod JB) |
 | `rtl/i2c_master.v` | I2C master, açık-drain (Pmod JB üst sırası) |
@@ -131,8 +130,8 @@ Core başına: çift çekirdek çalışmasından beri 3 ve 4 numaralı hatlar co
 | 0 | picorv32 timer'ı | tek atımlık geri sayım (`timer` komutu), core'un kendisinin |
 | 1 | `ebreak` / geçersiz komut | çekirdek içi |
 | 2 | hizasız erişim / bus hatası | çekirdek içi |
-| 3 | `SWITCH` (`gpio_in`), `IRQ_ROUTE` bit 1:0 ile yönlendirilir | seviye, herhangi bir `PEND` biti set olduğu sürece yüksek |
-| 4 | `BUTTON` (`gpio_in`), `IRQ_ROUTE` bit 3:2 ile yönlendirilir | seviye, aynı |
+| 3 | `SWITCH` (`gpio`), `IRQ_ROUTE` bit 1:0 ile yönlendirilir | seviye, herhangi bir `IRQ_PEND` biti set olduğu sürece yüksek |
+| 4 | `BUTTON` (`gpio`), `IRQ_ROUTE` bit 3:2 ile yönlendirilir | seviye, aynı |
 | 5 | `BUSFAULT` | seviye, `PEND` set olduğu sürece yüksek |
 | 6 | IPC: benim RX FIFO'm boş değil | core başına, o core'un `FIFO_IE`'siyle kapılanır |
 | 7 | IPC: doorbell (`DB_PEND & DB_IE`) | core başına, çekirdekler arası uyandırma |

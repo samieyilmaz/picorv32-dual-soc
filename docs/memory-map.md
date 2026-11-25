@@ -21,9 +21,9 @@ The table below has every address, size and register block in detail.
 | `0x40000000` | 4 B | UART clock divider |
 | `0x40000004` | 4 B | UART data |
 | `0x40000008` | — | **Unmapped** — reserved for a future UART `STATUS` register, deliberately not decoded (see [UART](peripherals.md#uart)) |
-| `0x40020000` | 16 B | `GPIO` output block (`OUT`/`OUT_SET`/`OUT_CLR`/`OUT_XOR` at `+0x0`..`+0xC`), `OUT[15:0]` → LD0–LD15 (`rtl/gpio_out.v`); the alias registers change bits in one write, so two cores writing different bits of the same block never undo each other |
-| `0x40020400` | 16 B | `SWITCH` register block (`DATA`/`CFG`/`PEND`), IRQ 3 |
-| `0x40020800` | 16 B | `BUTTON` register block (`DATA`/`CFG`/`PEND`), IRQ 4 |
+| `0x40020000` | 64 B | `LED` GPIO block (`rtl/gpio.v`): `OUT`/`OUT_SET`/`OUT_CLR`/`OUT_XOR` at `+0x0`..`+0xC`, then `IN`, `DIR`/`DIR_SET`/`DIR_CLR`, `IRQ_RISE`/`IRQ_FALL`/`IRQ_PEND` (see [GPIO](peripherals.md#gpio)); `OUT[15:0]` → LD0–LD15. The alias registers change bits in one write, so two cores writing different bits of the same block never undo each other |
+| `0x40020400` | 64 B | `SWITCH` GPIO block, same layout: 16 input-only pins, debounced, IRQ 3 |
+| `0x40020800` | 64 B | `BUTTON` GPIO block, same layout: 4 input-only pins, debounced, IRQ 4 |
 | `0x40020C00` | 4 B | `SEG7` scanner register: 4-digit 7-segment, one raw segment byte per digit (`[8n+6:8n]` = segments A–G, `[8n+7]` = decimal point, 1 = lit), hardware scan (`rtl/seg7.v`); the font is firmware, `fw/devices/seg7/` |
 | `0x40021000` | 4 B | `SPI` `DIV` — clock divider |
 | `0x40021004` | 4 B | `SPI` `CTRL` — CPOL/CPHA/CS |
@@ -39,7 +39,7 @@ The table below has every address, size and register block in detail.
 | `0x40021410` | 4 B | `SPI1` `TXW` — queue 4 bytes into the TX FIFO |
 | `0x40021414` | 4 B | `SPI1` `RXN` — clock N bytes in, clears the RX FIFO first |
 | `0x40021418` | 4 B | `SPI1` `RXW` — pop 4 bytes off the RX FIFO, blocking until 4 queued |
-| `0x40021800` | 16 B | `JA_GPIO` output block, same four registers as `GPIO` (`OUT`/`OUT_SET`/`OUT_CLR`/`OUT_XOR` at `+0x0`..`+0xC`): display DC/RST GPIO, Pmod JA (`rtl/gpio_out.v`) |
+| `0x40021800` | 64 B | `JA_GPIO` GPIO block, same layout: the display's DC (bit 0) and RST (bit 1), Pmod JA |
 | `0x40022000` | 4 B | `I2C` `DIV` — clock divider |
 | `0x40022004` | 4 B | `I2C` `CTRL` — START/STOP/NACK/RXACK |
 | `0x40022008` | 4 B | `I2C` `DATA` — blocking byte write/read (`rtl/i2c_master.v`), Pmod JB top row (JB7/JB8) |
