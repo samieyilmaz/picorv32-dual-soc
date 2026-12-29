@@ -49,7 +49,7 @@
  * read-only cache.
  *
  * Every instruction here is fetched over SPI at ~2.5us on a cold miss, so the
- * loops are kept short deliberately -- see the boot-time note in the plan.
+ * loops are kept short deliberately.
  * Once the cache warms up, repeat fetches are cheap.
  */
 

@@ -5,7 +5,7 @@ the two SPI blocks' FIFOs while a core does something else. It knows nothing
 about the display or the SD card; they are two users of it. This page is the
 design, the rules a user must keep, and what was verified. The register
 reference is [Peripherals](peripherals.md#dma-engine), the addresses are in the
-[Memory map](memory-map.md), the code is `rtl/dma.v` and `rtl/arb3.v`, the
+[Memory map](memory-map.md), the code is `rtl/dma/dma.v` and `rtl/bus/arb3.v`, the
 driver is `fw/sdk/hal/dma/dma.h`.
 
 ## What it is for, and what it does not do
@@ -21,9 +21,7 @@ How much is free is measured, see [Measured](#measured).
 
 ## Where it sits
 
-<div class="diagram" markdown="0">
---8<-- "docs/assets/diagrams/dma.en.svg"
-</div>
+![The DMA engine on the bus](assets/diagrams/dma.en.svg)
 
 
 * **One bus port, three slaves reachable.** The engine reads and writes the two
@@ -32,7 +30,7 @@ How much is free is measured, see [Measured](#measured).
   its bus at all, so a buffer a channel is to read or fill must be in shared
   memory (`__SHARED_BSS`, the lower 4 KB of the mailbox; the upper 4 KB is the IPC
   SDK's). `dma_reachable()` is the test a driver makes.
-* **`rtl/arb3.v`** is `rtl/arb2.v` with a third master. Same transaction rule
+* **`rtl/bus/arb3.v`** is `rtl/bus/arb2.v` with a third master. Same transaction rule
   (the grant is held until the handshake), plain rotation (owner+1, owner+2,
   owner), no fixed priority. Checked by `make simarb3`: three always-asking masters
   complete within one transaction of each other, and a request never waits longer
@@ -84,7 +82,7 @@ the channel that chains into it (`fw/sdk/hal/dma/dma.h` says the same).
 
 A channel acts for the core that wrote `START` (`STATUS.OWNER`). Every access it
 makes is decoded with the same `slave_hit()` the cores use and checked against
-**that core's** `ACCESS` bits (`rtl/soc.v`, "the DMA engine as a bus master"):
+**that core's** `ACCESS` bits (`rtl/soc/soc.v`, "the DMA engine as a bus master"):
 a channel started by a core that may not use SPI1 cannot reach SPI1 either. A
 refused access is not forwarded to any arbiter; it is answered at once, the
 channel stops with `ERR`, and nothing reaches the peripheral. No bus fault is

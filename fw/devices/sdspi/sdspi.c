@@ -98,9 +98,7 @@ static void wait_ready(uint32_t timeout_ms)
  * arrived) or timeout_ms elapses, returning the last byte read either
  * way. Time-based for the same reason wait_ready() is: a fixed poll
  * count is only as long as it looks at the clock speed in effect when
- * it was chosen, and silently shrinks if that speed ever changes (this
- * is what sdspi_read_block()'s data-token wait used to do, sized for
- * the operational clock at the time). */
+ * it was chosen, and silently shrinks if that speed ever changes. */
 static uint8_t wait_token(uint32_t timeout_ms)
 {
     deadline_t d = deadline_start(timeout_ms);
@@ -166,12 +164,8 @@ static uint32_t block_arg(uint32_t lba)
  * nothing more to try, and the next command's own checks will report a
  * card that is really gone).
  *
- * This is deliberately the very sequence sdspi_read_blocks() used to run
- * at the end of every call, byte for byte: it is only ever reached with
- * the last block's CRC just read and nothing clocked since, which is
- * exactly the card state the old code ended in, so a card that handled
- * the old sequence handles this one -- what changed is only how long the
- * clock may sit stopped before it runs. It goes through the same
+ * It is only ever reached with the last block's CRC just read and nothing
+ * clocked since, however long the clock has sat stopped. It goes through the same
  * send_cmd() R1-poll path as every other command: the spec's stuff byte
  * ahead of CMD12's real R1 reads back as 0xFF, which that poll's bit-7
  * check already treats as "not yet" rather than mistaking it for the
@@ -254,7 +248,7 @@ static int read_data_dma(uint8_t *dst)
  *     4 bytes. One spi_read_start() clocks the whole block in (MOSI held
  *     0xFF, the card's data dummy) while the CPU pops it -- the wire's
  *     16-clock byte floor with the CPU's ~15-clock word loop hidden
- *     underneath it, where the old xchg() loop made every loop
+ *     underneath it, where a byte-at-a-time loop would make every
  *     instruction ADD to the shift time. The RXW loads' blocking is the
  *     pacing: when the FIFO is empty the bus stalls until the engine has
  *     produced, and when the CPU falls behind the engine stops clocking
@@ -497,9 +491,9 @@ sdspi_status_t sdspi_read_block(uint32_t lba, uint8_t *buf)
  * sdspi.h).
  *
  * Errors: if the CMD18 is rejected nothing is open, CS is released and
- * SDSPI_ERR_IO is returned as before. If a data token never arrives, in a
+ * SDSPI_ERR_IO is returned. If a data token never arrives, in a
  * continuation or a fresh read, the stream is closed with a best-effort
- * CMD12 and left closed, and SDSPI_ERR_IO is returned as before: the
+ * CMD12 and left closed, and SDSPI_ERR_IO is returned: the
  * next call starts from a clean CMD18. */
 sdspi_status_t sdspi_read_blocks(uint32_t lba, uint8_t *buf, uint32_t count)
 {

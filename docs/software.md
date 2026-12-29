@@ -9,10 +9,11 @@ talks to are in [Peripherals](peripherals.md).
 
 ```
 fw/sdk/        the reusable platform (everything an external project needs)
-  core/          CPU header: rdcycle, the q-register and irq intrinsics, __RAMFUNC, IRQ_* helpers
-  picorv_soc/    SoC definitions: register structs and base addresses (picorv_soc.h),
-                 startup + IRQ stub (.S), vector table/dispatcher (irq.c),
-                 SystemInit, syscalls.c (_sbrk/_write for newlib), the linker script
+  picorv_soc/    the SoC: register structs and base addresses
+                 (picorv_soc.h), irq.h, system.h, syscalls.c (_sbrk/_write for newlib)
+  picorv32/      the CPU: core_picorv32.h (rdcycle, the q-register and irq intrinsics,
+                 __RAMFUNC, IRQ_* helpers), startup + IRQ stub (.S), vector
+                 table/dispatcher (irq.c), SystemInit, the linker script
   hal/           on-chip peripheral drivers, one subdirectory each (hal/<name>/<name>.[ch]):
                  uart, seg7 (raw), gpio, spi, i2c, dma, delay, clock,
                  ipc (the dual-core API layers); headers declare, .c implements
@@ -22,9 +23,11 @@ fw/sdk/        the reusable platform (everything an external project needs)
 fw/devices/    drivers for external chips on a Pmod, and the font for the board's
                own display: st7789 (SPI display), sdspi + FatFs (SD card),
                mcp4725 (I2C DAC), seg7 (7-segment font over hal/seg7)
-fw/boot/       the boot ROM image: the trampoline and core 1's stub (the ISP
-               protocol itself is rtl/bootfsm.v), own linker script, no C
-fw/examples/   one directory per program
+fw/examples/   the example programs, one directory each
+fw/boot/       the boot ROM image: the trampoline and core 1's stub (the ISP protocol
+               itself is rtl/boot/bootfsm.v), own linker script, no C
+fw/dualcore/   the two-core programs
+fw/bench/      CoreMark and Dhrystone, with a build script of their own
 ```
 
 `fw/sdk/` stays usable with nothing plugged in; `fw/devices/` sits on top of it
@@ -33,7 +36,7 @@ and is linked only by the examples that use a chip. Dependencies point one way:
 
 ## Memory sections
 
-`fw/sdk/picorv_soc/linker/picorv_soc.ld` (the addresses must match `rtl/soc.v`;
+`fw/sdk/picorv32/picorv_soc.ld` (the addresses must match `rtl/soc/soc.v`;
 the script `ASSERT`s the ones that matter):
 
 | Section | Address (VMA) | Lives in flash at | Notes |

@@ -6,8 +6,7 @@
  * -1/ENOSYS and is harmless to leave unimplemented here).
  *
  * Not linked into any program that skips LIBC (blink, seg7, switches,
- * muldiv, the bootloader): those stay fully freestanding, -nostdlib, no
- * libc, exactly as before.
+ * muldiv): those are fully freestanding, -nostdlib, no libc.
  */
 
 #include <errno.h>

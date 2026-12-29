@@ -78,9 +78,7 @@ set_property -dict { PACKAGE_PIN W4  IOSTANDARD LVCMOS33 } [get_ports {an_n[3]}]
 ## rtl/spi/spi_master.v, decoded at SPI_BASE (rtl/soc/soc.v). Bottom row of JA only,
 ## in the Digilent Pmod SPI / Type 2A order (~CS, MOSI, MISO, SCK); the top
 ## row (JA[4:7], pins 7-10) is left free for a future second device. Pin
-## letters below are JA1/JA2/JA3/JA4 from Digilent's Basys-3-Master.xdc --
-## cross-check against that file/the board reference manual before relying
-## on real hardware, the same way every other block in this file was sourced.
+## letters below are JA1/JA2/JA3/JA4 from Digilent's Basys-3-Master.xdc.
 set_property -dict { PACKAGE_PIN J1  IOSTANDARD LVCMOS33 } [get_ports spi_cs_n]
 set_property -dict { PACKAGE_PIN L2  IOSTANDARD LVCMOS33 } [get_ports spi_mosi]
 set_property -dict { PACKAGE_PIN J2  IOSTANDARD LVCMOS33 } [get_ports spi_miso]
@@ -97,9 +95,7 @@ set_property -dict { PACKAGE_PIN K2  IOSTANDARD LVCMOS33 } [get_ports ja_gpio_rs
 ## Second, independent instance of rtl/spi/spi_master.v, decoded at SPI1_BASE
 ## (rtl/soc/soc.v). Same layout as JA above: bottom row in Digilent Pmod SPI /
 ## Type 2A order (~CS, MOSI, MISO, SCK). Pin letters below are JB1/JB2/JB3/
-## JB4 from Digilent's Basys-3-Master.xdc -- cross-check against that
-## file/the board reference manual before relying on real hardware, same
-## as JA above.
+## JB4 from Digilent's Basys-3-Master.xdc.
 set_property -dict { PACKAGE_PIN A14 IOSTANDARD LVCMOS33 } [get_ports spi1_cs_n]
 set_property -dict { PACKAGE_PIN A16 IOSTANDARD LVCMOS33 } [get_ports spi1_mosi]
 set_property -dict { PACKAGE_PIN B15 IOSTANDARD LVCMOS33 } [get_ports spi1_miso]

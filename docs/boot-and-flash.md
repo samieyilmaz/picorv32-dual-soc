@@ -5,9 +5,7 @@ What happens between power-on and `main()`, and where everything sits in the
 
 ## At a glance
 
-<div class="diagram" markdown="0">
---8<-- "docs/assets/diagrams/boot.en.svg"
-</div>
+![Boot sequence](assets/diagrams/boot.en.svg)
 
 ## Power-on sequence
 
@@ -16,7 +14,7 @@ What happens between power-on and `main()`, and where everything sits in the
    board waits for a programmer instead.
 2. **Clock and reset settle.** The MMCM locks, then `resetn` is held low for 1024
    more clocks (see [Architecture](architecture.md#clock-and-reset)).
-3. **The hardware bootloader runs (`rtl/bootfsm.v`).** Both CPU tiles are
+3. **The hardware bootloader runs (`rtl/boot/bootfsm.v`).** Both CPU tiles are
    held in reset while it owns the board: it drives the UART and the flash
    bit-bang itself, listens for up to 100,000,000 clocks (**2 s**) for the
    sync burst `A5 5A C3 3C` (LD14 lit -- no CPU is executing anywhere).
@@ -39,11 +37,11 @@ The bootloader never reads the memory-mapped flash window, and the tiles
 are held in reset until the flash holds its final content, so
 `flash_cache`
 is still cold when the app takes its first fetch; this is asserted by
-`sim/tb_isp.v`.
+`sim/soc/tb_isp.v`.
 
 ## What `Reset_Handler` does
 
-`fw/sdk/picorv_soc/startup/startup.S`, executing in place from flash:
+`fw/sdk/picorv32/startup.S`, executing in place from flash:
 
 1. `sp` = top of BRAM, `gp` = `__global_pointer$`.
 2. Copy the **IRQ header** (`.isr_vector` + `.itcm`, 4 KB at most) from flash
@@ -69,8 +67,7 @@ these loops are kept short.
 ```
 Physical flash        Contents
 0x000000 ──────────   FPGA bitstream
-   ...                  Vivado (COMPRESS TRUE):  ~1.0 MB
-                        open-source flow:        1,357,750 B (compressed)
+   ...                  about 1.3 MB (COMPRESS TRUE)
    ...                free (erased, 0xFF)
 0x1FFFFF
 0x200000 ──────────   app region (2 MB), seen by the CPU at 0x08000000
@@ -81,20 +78,20 @@ Physical flash        Contents
 0x3FFFFF
 ```
 
-- The CPU's flash window is `0x08000000–0x081FFFFF` (2 MB). `rtl/soc.v` adds the
+- The CPU's flash window is `0x08000000–0x081FFFFF` (2 MB). `rtl/soc/soc.v` adds the
   `FLASH_PHYS_BASE = 0x200000` bias when forming the physical address, so the
   linker still sees a `0x08000000` origin while the payload sits above the
   bitstream. See [Memory map](memory-map.md).
 - **The bitstream and the app region must not overlap.** An *uncompressed*
-  xc7a35t bitstream is 2,191,964 bytes, which does overrun 2 MB, so the
-  open-source flow compresses it ([Open-source flow](open-source-flow.md)).
+  xc7a35t bitstream is 2,191,964 bytes, which does overrun 2 MB, so
+  `board/basys3/basys3.xdc` sets `BITSTREAM.GENERAL.COMPRESS TRUE`.
 - UART upload only ever touches the app region, with the single deliberate
   exception of the full-chip erase `F`. The bitstream is changed only over JTAG
-  (`make ossflash`, or `make mcs program` with Vivado).
+  (`make mcs program`).
 - The `+2 MB` bias exists in several places that must be kept in step by hand:
-  `FLASH_PHYS_BASE` in `rtl/soc.v`, `FLASH_OFFSET` in the top `Makefile`,
-  `FLASH_BASE`/`APP_SIZE` in `rtl/bootfsm.v`, `tools/isp.py`,
-  `sim/tb_isp.v` and the `FLASH` origin in the linker script.
+  `FLASH_PHYS_BASE` in `rtl/soc/soc.v`, `FLASH_OFFSET` in the top `Makefile`,
+  `FLASH_BASE`/`APP_SIZE` in `rtl/boot/bootfsm.v`, `tools/isp.py`,
+  `sim/soc/tb_isp.v` and the `FLASH` origin in the linker script.
 
 ## Reprogramming paths
 
@@ -102,9 +99,8 @@ Physical flash        Contents
 |---|---|---|
 | the app | `make isp APP=<name>` (UART, press btnC) | app region only |
 | erase the app, stay bootable | `make ispclear` | app region only |
-| the RTL or the bootloader | `make ossflash` (or `mcs program` with Vivado) | bitstream region |
-| everything, start clean | `make ispwipe`, or `openFPGALoader --bulk-erase`, then JTAG | the whole chip |
+| the RTL or the bootloader | `make mcs program` | bitstream region |
+| everything, start clean | `make ispwipe`, then JTAG | the whole chip |
 
 After a full erase the board boots nothing until the bitstream is written again
-over JTAG. A JTAG load without writing the flash (`make ossprogram`) runs the
-design from volatile configuration memory until the next power cycle.
+over JTAG.

@@ -1,4 +1,4 @@
-/* dualcore_sync: the upper API layer (fw/sdk/hal/ipc/ipc.h, step 5) on the real
+/* dualcore_sync: the upper API layer (fw/sdk/hal/ipc/ipc.h) on the real
  * SoC: mutex, semaphore, queue, message pool and log ring, with both cores
  * using them at once. A test image, not an example to learn from; sim/
  * tb_dual.v (make simdual, +MODE=3) runs it and checks the same facts from
@@ -17,7 +17,7 @@
  *      is the check: the increment is a read-modify-write, so any run where
  *      both cores held the mutex at once loses updates and the total comes
  *      up short. This is the test that fails if the internal lock is
- *      skipped (the mutation check in the plan).
+ *      skipped.
  *   B. the owner rules, from the wrong side: core 1 unlocks the mutex core 0
  *      holds (IPC_ERR_NOT_OWNER), tries to lock it (IPC_ERR_BUSY) and asks
  *      mutex_owner() (core 0's id); core 0, holding it, locks again

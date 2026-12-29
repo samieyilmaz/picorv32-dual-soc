@@ -5,9 +5,7 @@ Macronix MX25L3233F, JEDEC ID `0xC22016`) nerede durduğu.
 
 ## Tek bakışta
 
-<div class="diagram" markdown="0">
---8<-- "docs/assets/diagrams/boot.tr.svg"
-</div>
+![Boot sırası](assets/diagrams/boot.tr.svg)
 
 ## Güç açılışı sırası
 
@@ -15,7 +13,7 @@ Macronix MX25L3233F, JEDEC ID `0xC22016`) nerede durduğu.
    **JP1 QSPI konumunda olmalı**; JTAG konumunda kart bunun yerine bir programcı bekler.
 2. **Saat ve reset oturur.** MMCM kilitlenir, sonra `resetn` 1024 clock daha düşük
    tutulur ([Mimari](architecture.md#clock-and-reset)).
-3. **Donanım bootloader'ı çalışır (`rtl/bootfsm.v`).** İki CPU tile'ı da, o kartı
+3. **Donanım bootloader'ı çalışır (`rtl/boot/bootfsm.v`).** İki CPU tile'ı da, o kartı
    yönetirken reset'te tutulur: UART'ı ve flash bit-bang'i kendisi sürer, `A5 5A C3 3C`
    senkron burst'ü için en çok 100.000.000 clock (**2 sn**) dinler (LD14 yanık, hiçbir
    yerde CPU çalışmıyor).
@@ -33,11 +31,11 @@ Macronix MX25L3233F, JEDEC ID `0xC22016`) nerede durduğu.
 
 Bootloader bellek-eşlemeli flash penceresini asla okumaz ve flash son içeriğine
 ulaşana dek tile'lar reset'te tutulur; bu yüzden uygulama ilk fetch'ini yaparken
-`flash_cache` hâlâ soğuktur. Bu, `sim/tb_isp.v` ile doğrulanır.
+`flash_cache` hâlâ soğuktur. Bu, `sim/soc/tb_isp.v` ile doğrulanır.
 
 ## `Reset_Handler` ne yapar
 
-`fw/sdk/picorv_soc/startup/startup.S`, flash'tan yerinde çalışarak:
+`fw/sdk/picorv32/startup.S`, flash'tan yerinde çalışarak:
 
 1. `sp` = BRAM'in tepesi, `gp` = `__global_pointer$`.
 2. **IRQ başlığını** (`.isr_vector` + `.itcm`, en çok 4 KB) flash'tan `0x20000000`'daki
@@ -61,8 +59,7 @@ yüzden bu döngüler kısa tutulur.
 ```
 Fiziksel flash        İçerik
 0x000000 ──────────   FPGA bitstream'i
-   ...                  Vivado (COMPRESS TRUE):  ~1,0 MB
-                        açık kaynak akış:        1.357.750 B (sıkıştırılmış)
+   ...                  yaklaşık 1,3 MB (COMPRESS TRUE)
    ...                boş (silinmiş, 0xFF)
 0x1FFFFF
 0x200000 ──────────   uygulama bölgesi (2 MB), CPU'ya 0x08000000'da görünür
@@ -73,19 +70,18 @@ Fiziksel flash        İçerik
 0x3FFFFF
 ```
 
-- CPU'nun flash penceresi `0x08000000–0x081FFFFF` (2 MB). `rtl/soc.v`, fiziksel adresi
+- CPU'nun flash penceresi `0x08000000–0x081FFFFF` (2 MB). `rtl/soc/soc.v`, fiziksel adresi
   oluştururken `FLASH_PHYS_BASE = 0x200000` ofsetini ekler; böylece linker hâlâ
   `0x08000000` başlangıcı görür, yük ise bitstream'in üstünde durur.
   Bkz. [Bellek haritası](memory-map.md).
 - **Bitstream ile uygulama bölgesi çakışmamalı.** *Sıkıştırılmamış* bir xc7a35t
-  bitstream'i 2.191.964 bayttır ve 2 MB'ı aşar; bu yüzden açık kaynak akış onu
-  sıkıştırır ([Açık kaynak akış](open-source-flow.md)).
+  bitstream'i 2.191.964 bayttır ve 2 MB'ı aşar; bu yüzden
+  `board/basys3/basys3.xdc` içinde `BITSTREAM.GENERAL.COMPRESS TRUE` ayarlıdır.
 - UART yüklemesi yalnızca uygulama bölgesine dokunur; tek bilinçli istisna tam çip
-  silme `F`'dir. Bitstream yalnızca JTAG ile değişir (`make ossflash` ya da Vivado ile
-  `make mcs program`).
-- `+2 MB` ofseti elle uyumlu tutulması gereken birkaç yerde durur: `rtl/soc.v`'te
-  `FLASH_PHYS_BASE`, üst `Makefile`'da `FLASH_OFFSET`, `rtl/bootfsm.v`'de
-  `FLASH_BASE`/`APP_SIZE`, `tools/isp.py`, `sim/tb_isp.v` ve linker script'indeki
+  silme `F`'dir. Bitstream yalnızca JTAG ile değişir (`make mcs program`).
+- `+2 MB` ofseti elle uyumlu tutulması gereken birkaç yerde durur: `rtl/soc/soc.v`'te
+  `FLASH_PHYS_BASE`, üst `Makefile`'da `FLASH_OFFSET`, `rtl/boot/bootfsm.v`'de
+  `FLASH_BASE`/`APP_SIZE`, `tools/isp.py`, `sim/soc/tb_isp.v` ve linker script'indeki
   `FLASH` başlangıcı.
 
 ## Yeniden programlama yolları
@@ -94,9 +90,7 @@ Fiziksel flash        İçerik
 |---|---|---|
 | uygulama | `make isp APP=<ad>` (UART, btnC'ye bas) | yalnızca uygulama bölgesi |
 | uygulamayı sil, boot edilebilir kal | `make ispclear` | yalnızca uygulama bölgesi |
-| RTL ya da bootloader | `make ossflash` (ya da Vivado ile `mcs program`) | bitstream bölgesi |
-| her şey, temiz başlangıç | `make ispwipe` ya da `openFPGALoader --bulk-erase`, sonra JTAG | tüm çip |
+| RTL ya da bootloader | `make mcs program` | bitstream bölgesi |
+| her şey, temiz başlangıç | `make ispwipe`, sonra JTAG | tüm çip |
 
 Tam silmeden sonra, bitstream JTAG ile yeniden yazılana dek kart hiçbir şey açmaz.
-Flash'a yazmadan bir JTAG yüklemesi (`make ossprogram`), tasarımı bir sonraki güç
-döngüsüne kadar uçucu yapılandırma belleğinden çalıştırır.

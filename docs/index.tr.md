@@ -36,7 +36,7 @@ donanımdır**: boot kararı kesinleşene kadar hiçbir CPU boot'a karışmaz.
 
     ---
 
-    `rtl/bootfsm.v`, iki CPU da reset'teyken UART'ı ve flash pinlerini yönetir.
+    `rtl/boot/bootfsm.v`, iki CPU da reset'teyken UART'ı ve flash pinlerini yönetir.
     Uygulamayı programlar (CRC doğrulamalı), ancak ondan sonra core 0'ı bırakır.
 
     [:octicons-arrow-right-24: Sistem içi programlama](in-system-programming.md)
@@ -54,23 +54,20 @@ donanımdır**: boot kararı kesinleşene kadar hiçbir CPU boot'a karışmaz.
 
 ## Sisteme tek bakışta
 
-<div class="diagram" markdown="0">
---8<-- "docs/assets/diagrams/system.tr.svg"
-</div>
+![SoC blok diyagramı](assets/diagrams/system.tr.svg)
 
 ## Hızlı başlangıç
 
 ```bash
 make firmware       # her fw/examples/<ad> programı + trampoline ROM imajı
-make ossbit         # açık kaynak araçlarla bitstream  -> build/top_oss.bit
-make ossprogram     # JTAG ile yükle (geçici)          (ya da: make ossflash)
+make bit mcs        # Vivado ile bitstream  -> build/top.bit, build/top.mcs
+make program        # JTAG ile flash'a yaz
 make isp APP=blink  # UART ile uygulama yükle; istenince btnC'ye bas
 make simisp         # uçtan uca test (ayrıca simcache, simdual, simseg7, ...)
 ```
 
 Boş bir makineden mi başlıyorsun? [Başlarken](getting-started.md) sayfasını izle.
-Vivado akışı (`make bit mcs program`) açık kaynak akışına alternatiftir,
-bkz. [Derleme ve programlama](build.md).
+Bütün make hedefleri [Derleme ve programlama](build.md) sayfasında.
 
 ## Sonra neyi okumalı
 
@@ -85,7 +82,7 @@ bkz. [Derleme ve programlama](build.md).
 | tasarımın neleri yapmadığını bilmek | [Sınırlamalar](limitations.md) |
 
 !!! info "Kartta doğrulandı"
-    Beş özgün gereksinim, UART bootloader'ı, tüm tek çekirdekli örnekler ve iki
-    çekirdekli test imajları bir Basys 3 Rev D üzerinde çalıştırıldı. Neyin
+    Flash'tan açılış, UART bootloader'ı, örnekler (DAC gerektiren `audio_dac`
+    dışında) ve iki çekirdekli test imajları bir Basys 3 Rev D üzerinde çalıştırıldı. Neyin
     simülasyonda, neyin yalnızca donanımda test edildiği [Doğrulama durumu](verification.md)
     sayfasında.

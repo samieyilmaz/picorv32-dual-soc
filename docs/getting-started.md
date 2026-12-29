@@ -17,7 +17,7 @@ Each step points at the page that explains it.
   flash at power-on. (JTAG position makes the board wait for a programmer.)
 - The micro-USB port labelled PROG/UART is the only cable needed. It enumerates
   as one FT2232 with two serial-port-like channels: JTAG (used by
-  `openFPGALoader`) and the UART at `/dev/ttyUSB1` (used by `tools/isp.py`; pass
+  Vivado) and the UART at `/dev/ttyUSB1` (used by `tools/isp.py`; pass
   `PORT=...` to `make` if yours differs).
 - **btnC** is the reset button. A reset restarts the boot FSM and reopens its
   2 s window for `make isp`.
@@ -29,12 +29,8 @@ Each step points at the page that explains it.
 | firmware | an rv32im/ilp32 bare-metal GCC; CMake >= 3.20; make; Python 3 | `make firmware` ([Software](software.md#toolchain)) |
 | firmware with `printf`/`malloc` | newlib-nano built for the same target | `heap`, `slideshow`, `audio_dac` |
 | simulation | iverilog (12.0 tested), Verilator >= 5 (`--timing`; 5.046 tested) | `make sim*` |
-| bitstream | yosys, the openXC7 nextpnr, prjxray, a Python venv | `make ossbit` ([Open-source flow](open-source-flow.md#setting-it-up)) |
-| programming | openFPGALoader | `make ossprogram`, `make ossflash` |
+| bitstream, programming | Vivado (2026.1 tested), on `PATH` or given as `VIVADO_DIR=<install directory>` | `make bit mcs program` ([Build and program](build.md)) |
 | app upload | Python 3 with `pyserial` | `make isp` ([In-system programming](in-system-programming.md)) |
-
-Vivado is **optional**: `make bit mcs program` is an alternative flow that needs
-it (see [Build and program](build.md)); the default `make` does not.
 
 ## Order of steps
 
@@ -46,17 +42,14 @@ it (see [Build and program](build.md)); the default `make` does not.
    `python3 tools/isp.py --selftest` should print `PASS`. See
    [Verification status](verification.md).
 2. **Build.** `make` builds every firmware image under `build/fw/` and the
-   bitstream `build/top_oss.bit` (about 1.5 minutes for the bitstream).
-3. **First run, nothing persistent.** Plug in the board, switch it on, then
-   `make ossprogram`. This loads the bitstream into volatile configuration memory
-   and leaves the flash alone. With no app in the flash the bootloader stays a
-   programmer and **LD14 blinks**.
+   bitstream `build/top.bit` (3 to 4 minutes for the bitstream).
+3. **Write the bitstream to the flash.** Plug in the board, switch it on, then
+   `make mcs program`, and power-cycle it. With no app in the flash the
+   bootloader stays a programmer and **LD14 blinks**.
 4. **Upload an app.** `make isp APP=blink`, then press **btnC** when asked. A
    good run ends in `CRC OK` and the LEDs start walking (the output also
-   shows the flash's JEDEC ID, `0x1620c2` on the Rev D).
-5. **Make it persistent.** `make ossflash` writes the bitstream to the flash and
-   reads it back to verify. Power-cycle the board: it configures itself, runs the
-   bootloader for 2 s, then starts the app from the flash.
+   shows the flash's JEDEC ID, `0x1620c2` on the Rev D). From now on the board
+   starts this app by itself, 2 s after power-on.
 
 If a step fails, [Bring-up notes](bring-up.md) lists the board-level gotchas
 found so far, and [Boot and flash layout](boot-and-flash.md) explains the boot

@@ -15,9 +15,8 @@
  * SPI HAL, so it cannot see how the driver and the SPI block behave together with
  * a CPU that stalls (a flash cache miss costs hundreds of clocks while the engine
  * clocks a byte every 16): that is what once broke on the board, an RX FIFO that
- * overflowed and a block read that hung. (The image that exercised it, together
- * with the card-to-display stream, was removed; the host test and
- * sim/spi/tb_spi_stress.v cover the driver's sequencing and the FIFO's backpressure.)
+ * overflowed and a block read that hung. The host test and
+ * sim/spi/tb_spi_stress.v cover the driver's sequencing and the FIFO's backpressure.
  *
  * Byte-level state machine, bit-level wrapper:
  *   - the 8th rising SCK edge completes a byte: card_byte() consumes it and

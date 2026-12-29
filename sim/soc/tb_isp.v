@@ -19,8 +19,7 @@
  * behaviour, not about a real app executing afterward. This proves:
  *   - with an erased app region and no sync burst, the bootloader waits out
  *     BOOT_WINDOW_CYCLES and stays in its command loop without ever touching
- *     the memory-mapped flash window (rtl/soc/tile.v's flash_sel) -- see the
- *     plan's invariant
+ *     the memory-mapped flash window (rtl/soc/tile.v's flash_sel)
  *   - sync also works from inside the command loop (not just
  *     the boot window, S_WINDOW), matching a host that (re)connects after the board
  *     is already stuck as a programmer
@@ -42,7 +41,7 @@
  *     arbiter, no cache miss request, never granted by the flash arbiter --
  *     while tile 0's first line fill goes through that arbiter (check 12)
  *
- * Wire protocol reference: the plan's "Wire protocol" section, mirrored
+ * Wire protocol reference: docs/in-system-programming.md, mirrored
  * here, in rtl/boot/bootfsm.v and in tools/isp.py -- all three must agree.
  */
 
@@ -78,7 +77,7 @@ module tb_isp #(
      * ERASE_CHIP_MAGIC in tools/isp.py. */
     localparam [31:0] ERASE_ALL_MAGIC = 32'h5341_5245;
 
-    /* Per-reply timeouts, in clk cycles. Generous next to the plan's own
+    /* Per-reply timeouts, in clk cycles. Generous next to the
      * ~10^5 clocks/page bitbang-speed estimate. The 'C' read-back costs
      * ~700 clocks per byte (bitbang read plus bitwise CRC), and its first
      * reply byte only arrives once the whole range has been read. */

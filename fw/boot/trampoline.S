@@ -8,8 +8,7 @@
  * app's first window fetch lands in a cache that was inside a reset-held
  * tile the whole time (docs/boot-fsm-design.md).
  *
- * Core 1's stub below is the only copy since the C bootloader's
- * startup_boot.S was deleted: report `started`, then jump to IPC's
+ * Core 1's stub below reports `started`, then jumps to IPC's
  * CORE1_ENTRY. PROGADDR_RESET_C1 pins it at 0x1FFF1F00
  * (trampoline.ld, CORE1_STUB_ADDR in picorv_soc.h).
  */

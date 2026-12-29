@@ -30,7 +30,7 @@
  * table. Recording, on the other hand, stays here: BUSFAULT belongs to the
  * core that made the access (each tile has its own), and only the tile has
  * mem_instr, so the tile qualifies ext_unmapped with its own handshake and
- * feeds busfault.v exactly as before. Nothing in
+ * feeds busfault.v. Nothing in
  * the tile itself can miss -- every address it does not own is forwarded --
  * so ext_unmapped is the only source of a fault.
  *
@@ -210,9 +210,8 @@ module tile #(
      * is not mirrored in the other is the failure this design cannot
      * survive: the core would vector or stack into the unmapped catch-all
      * and read zeros forever. picorv_soc.ld asserts its own layout, but
-     * nothing on the firmware side ties PROGADDR_IRQ to the app ELF any more
-     * (that used to be a mechanical check-irq target); this elaboration-time
-     * guard is what still ties it to the region here. PROGADDR_RESET's
+     * nothing on the firmware side ties PROGADDR_IRQ to the app ELF; this
+     * elaboration-time guard is what ties it to the region here. PROGADDR_RESET's
      * counterpart is in rtl/soc/soc.v, next to the boot ROM region it checks. */
     initial begin
         if (!in_region(PROGADDR_IRQ, BRAM_BASE, BRAM_BITS))

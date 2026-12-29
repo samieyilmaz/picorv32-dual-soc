@@ -5,14 +5,19 @@ a time. Each step leaves the tree working: every existing test still passes and
 the single-core behaviour is unchanged unless the step says otherwise. Steps run
 **in order**; each depends on the RTL of the one before.
 
-Status: step 0 done (`rtl/soc.v` split into `rtl/tile.v` + uncore); step 1 done
-(heap 16 KB per tile, second tile held in reset, `rtl/arb_flash.v`, 46 RAMB36 + 2
-reserved); step 2 done (`rtl/arb2.v` in front of every shared slave, `rtl/ipc.v`,
+This page is the record of that work. The build and Fmax figures in it come from
+the open-source flow (yosys, nextpnr; `make ossbit`, `build/oss/`) the project
+used then; it has since been replaced by Vivado ([Build and program](build.md))
+and is in the git history (`flow/oss/`).
+
+Status: step 0 done (`rtl/soc/soc.v` split into `rtl/soc/tile.v` + uncore); step 1 done
+(heap 16 KB per tile, second tile held in reset, `rtl/bus/arb_flash.v`, 46 RAMB36 + 2
+reserved); step 2 done (`rtl/bus/arb2.v` in front of every shared slave, `rtl/soc/ipc.v`,
 `CORE1_RUN` drives tile 1's reset, IRQ 6/7 per core, still 46 RAMB36; no
 firmware writes `CORE1_RUN` until step 3's boot stub); step 3 done (mailbox RAM at
 `0x60000000` behind its own arbiter, core 1's stub at `0x1FFF1F00` in a now
 dual-ported boot ROM, `.shared`/`.shared_bss`, `core1_entry`, the lower API layer in
-`fw/sdk/hal/ipc/ipc.h`, `fw/examples/dualcore/`, `make simdual`, and the stop-mid-transfer
+`fw/sdk/hal/ipc/ipc.h`, `fw/dualcore/`, `make simdual`, and the stop-mid-transfer
 fix: `CORE1_RUN <- 0` waits until core 1 has no unfinished shared-slave access;
 48 RAMB36, Fmax 63.2 MHz); step 4 done (access mask enforced in the uncore: a refused access is acked
 unmapped-style and recorded in that core's BUSFAULT, decision from registers
@@ -30,7 +35,7 @@ configures from the flash, the single-core examples that need no extra hardware
 (`blink`, `seg7`, `switches`, `muldiv`, `heap`), the display example `st7789`,
 the SD-card example `slideshow` and both two-core test images (`dualcore`,
 `dualcore_sync`) and the two-core slideshow `dualslide` (removed later) pass on a Basys 3
-(158 ms per frame from the UART); `audio_dac` (needs the DAC), per-core cache
+(158 ms per frame from the UART); per-core cache
 counters and a re-run of `dualcore_sync` after the doorbell-wake fix remain.
 
 ## Rules for every step
@@ -41,7 +46,7 @@ counters and a re-run of `dualcore_sync` after the doorbell-wake fix remain.
   that adds tests adds them to this list. (`simarb`, step 1: the flash miss
   arbiter with two caches; `simisp` also checks, since step 1, that tile 1 makes
   no bus access while held in reset, and since step 2 that no shared-slave
-  arbiter serves it; `simipc`, step 2: the IPC block and `rtl/arb2.v` with two
+  arbiter serves it; `simipc`, step 2: the IPC block and `rtl/bus/arb2.v` with two
   bus-functional masters; `simdual`, step 3: both cores on the real SoC running the
   `dualcore`, `dualcore_stop`, and since step 4 the `dualcore_own` and since
   step 5 the `dualcore_sync` images.) Also `make firmware`, and from step 3 the
@@ -55,17 +60,17 @@ counters and a re-run of `dualcore_sync` after the doorbell-wake fix remain.
   names; the on-chip memory is "BRAM".
 - `fw/` keeps its CMake structure: each example standalone and nested through
   `add_subdirectory`.
-- One commit per step, ending with the attribution line; never pushed.
+- One commit per step.
 - If a step cannot meet its acceptance criteria, it stops and reports instead of
   weakening a test.
 
 ## Step 0: split `soc.v` into tile + uncore (still one core)
 
 - **Goal:** the structure the second core plugs into, with no behaviour change.
-- **Tile** (new `rtl/tile.v`): picorv32, private RAM, heap, `flash_cache`,
+- **Tile** (new `rtl/soc/tile.v`): picorv32, private RAM, heap, `flash_cache`,
   BUSFAULT, local address decode, a port to the uncore (a picorv32-style
   `valid/ready` bus) and a port from the cache to the flash controller.
-- **Uncore** (what remains of `rtl/soc.v`): boot ROM, peripherals, `spimemio`,
+- **Uncore** (what remains of `rtl/soc/soc.v`): boot ROM, peripherals, `spimemio`,
   `SPICFG`, the read mux for shared slaves.
 - **Acceptance:** regression passes; yosys cell counts (BRAM, DSP, FF) within a
   few percent of today's; nextpnr still meets 50 MHz.
@@ -88,16 +93,16 @@ counters and a re-run of `dualcore_sync` after the doorbell-wake fix remain.
 
 ## Step 2: shared-slave arbiters and the IPC block
 
-- **Generic 2:1 round-robin arbiter** (`rtl/arb2.v`) in front of every shared
+- **Generic 2:1 round-robin arbiter** (`rtl/bus/arb2.v`) in front of every shared
   slave: each peripheral, the IPC block, (later) the mailbox RAM. A waiting
   master sees `mem_ready` low.
-- **IPC block** (`rtl/ipc.v`) with the register map of the design document:
+- **IPC block** (`rtl/soc/ipc.v`) with the register map of the design document:
   `CORE_ID`, `LOCK[0..15]` + status/owner/error, two 32-word FIFOs + flags,
   doorbell, `CORE1_ENTRY`/`CORE1_RUN`/`C1_STATUS`, `IRQ_ROUTE`, `ACCESS` +
   `ACCESS_LOCK` (registers only; enforcement is step 4). IRQ 6 and 7 per core.
 - `CORE1_RUN` now drives tile 1's reset; core0-only registers ignore core1 and
   record the write in core1's BUSFAULT.
-- **New `sim/tb_ipc.v`:** two bus-functional masters: lock mutual exclusion under
+- **New `sim/soc/tb_ipc.v`:** two bus-functional masters: lock mutual exclusion under
   contention, FIFO empty/full/overflow/underflow and levels, IRQ levels, doorbell
   set/clear, the core0-only rule. Added to the regression as `make simipc`.
 
@@ -116,7 +121,7 @@ counters and a re-run of `dualcore_sync` after the doorbell-wake fix remain.
   ownership-table `ipc_setup` is step 4). `core1_start` sets `CORE1_ENTRY` to
   `core1_entry` and passes `fn` in `ipc_core1_fn`, one `.shared_bss` word that
   `core1_entry` reads, so no FIFO protocol is needed.
-- **Example `fw/examples/dualcore/`** and a Verilator test (`make simdual`): core1
+- **Example `fw/dualcore/`** and a Verilator test (`make simdual`): core1
   starts, writes the shared RAM and sends a FIFO word; core0 checks both.
 - **Stopping core1 mid-transfer** (from step 2's known issue): `CORE1_RUN <- 0` takes
   effect only once no shared arbiter is serving core1 an unfinished transaction
@@ -128,7 +133,7 @@ counters and a re-run of `dualcore_sync` after the doorbell-wake fix remain.
 
 - **Access mask enforcement:** a core not allowed by `ACCESS[d]` gets an
   unmapped-style acknowledgement and a BUSFAULT record; `ACCESS_LOCK` freezes it.
-  (Done in `rtl/soc.v`, "Peripheral ownership": the access never reaches the
+  (Done in `rtl/soc/soc.v`, "Peripheral ownership": the access never reaches the
   slave's arbiter, and a transaction core 1 already has in flight is let finish,
   the same rule as the stop handshake.)
 - **IRQ routing** for the switch and button interrupts.
@@ -171,14 +176,13 @@ counters and a re-run of `dualcore_sync` after the doorbell-wake fix remain.
 
 ## Step 6: on the board
 
-Not delegated: needs the Basys 3. **Done:** bitstream written to the flash and
+Needs the Basys 3. **Done:** bitstream written to the flash and
 configured from it, the five hardware-free single-core examples, and
 `dualcore` / `dualcore_sync` (both `0x600D` on the LEDs), `st7789` with a
 display on Pmod JA, `slideshow` with an SD card on Pmod JB, and the two-core
 slideshow `fw/examples/dualslide/` (removed later; core0 reads the SD card, core1 draws: the
 images appear, 158 ms per frame over 21 frames, no error line; it also passes in
-simulation, `make simdual` mode 4 of the time, mutation-checked). **Open:** `audio_dac` (the
-DAC), per-core cache hit/miss counters. (`dualcore_sync` was re-run on the board after
+simulation, `make simdual` mode 4 of the time, mutation-checked). **Open:** per-core cache hit/miss counters. (`dualcore_sync` was re-run on the board after
 the doorbell-wake fix, and `dualcore_stop`, `dualcore_own` and `dualcore_dma` were run
 too: all 0x600D.) The single-core `slideshow` (the CPU-path version of the time, since replaced by the
 card-to-display DMA one) now
@@ -215,7 +219,7 @@ display).
 ## Ideas not built yet
 
 * **Per-core flash-cache hit/miss counters.** Each tile has its own 8 KB, 4-way
-  read-only flash cache (`rtl/flash_cache.v`); nothing counts how it does. Two
+  read-only flash cache (`rtl/flash/flash_cache.v`); nothing counts how it does. Two
   32-bit counters per cache (hits, misses), readable from a small register block,
   would show the miss ratio per core (a miss costs about 300 clocks on the
   single-bit flash, and a stalled CPU is what once overflowed the SD driver's RX

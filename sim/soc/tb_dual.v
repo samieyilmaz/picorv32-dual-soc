@@ -33,9 +33,8 @@
  * ever syncs here) expires after BOOT_WINDOW_CYCLES -- a few hundred cycles,
  * see the parameter -- its bitbanged canary read finds the app's first word
  * programmed, and it releases the cores into the real trampoline, which
- * jumps to the app's entry, 0x08001000. The C-era shortcut this replaces
- * (patching a jump into ROM words 0-1) no longer works by construction: the
- * tiles stay in reset until the FSM decides, ROM patch or no ROM patch.
+ * jumps to the app's entry, 0x08001000. The
+ * tiles stay in reset until the FSM decides.
  * Core 0 then runs the real app's Reset_Handler from the real flash model
  * through its real cache, and everything core 1 executes -- its reset
  * vector, the stub at 0x1FFF1F00, the rest of the ROM image -- is the

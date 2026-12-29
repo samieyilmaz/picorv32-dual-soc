@@ -31,7 +31,7 @@ flashed the original bitstream. The erase takes tens of seconds on the real
 part; `isp.py` allows five minutes before giving up.
 
 **Boot sequence.** No CPU is involved in booting: the hardware ISP
-bootloader (`rtl/bootfsm.v`, [design](boot-fsm-design.md)) holds both tiles
+bootloader (`rtl/boot/bootfsm.v`, [design](boot-fsm-design.md)) holds both tiles
 in reset while it owns the UART and the flash bit-bang, and listens for 2 s
 with LD14 lit. The rate is the FSM's `UART_DIV=48` at 50 MHz — a bit is
 `DIV+2` clocks, so 1 Mbaud, the rate `isp.py` opens its port at:
@@ -67,9 +67,7 @@ drift out of sync with.
 
 **Wire protocol.** One upload, as the host and the board see it:
 
-<div class="diagram" markdown="0">
---8<-- "docs/assets/diagrams/isp.en.svg"
-</div>
+![One upload over the UART](assets/diagrams/isp.en.svg)
 
 The details: Integers are little-endian, ACK is `0x06`, NAK is `0x15`,
 CRCs are zlib CRC32, and offsets are relative to the app region

@@ -5,8 +5,8 @@
 
 Run it from anywhere:  python3 tools/docs/diagrams.py [name ...]
 
-The pages inline the files with the snippets extension, so the diagrams take the
-site's light/dark palette. Edit the drawing here, never the generated SVG.
+The pages show the files as images; on the site inline_svg.py inlines them, so they take the
+light/dark palette. Edit the drawing here, never the generated SVG.
 """
 
 import os
@@ -41,7 +41,7 @@ def system(lang):
     d.text(20, 80, "board/basys3/top.v", "n m", "start")
 
     # ---- the SoC ------------------------------------------------------------
-    d.group(20, 92, 890, 588, "rtl/soc.v", mono=True, side="bottom")
+    d.group(20, 92, 890, 588, "rtl/soc/soc.v", mono=True, side="bottom")
 
     # flash path along the top
     d.box(440, 112, 280, 40, "arb_flash", L("round robin between the two caches' misses",
@@ -311,7 +311,7 @@ def dma(lang):
     d.arrow([(210, 77), (300, 100)])
     d.arrow([(210, 157), (300, 150)])
     d.text(292, 122, "SRC DST CNT CTRL", "s m", "end")
-    d.group(300, 30, 310, 262, L("rtl/dma.v", "rtl/dma.v"), mono=True, side="right")
+    d.group(300, 30, 310, 262, L("rtl/dma/dma.v", "rtl/dma/dma.v"), mono=True, side="right")
     for i in range(4):
         d.box(320 + (i % 2) * 135, 62 + (i // 2) * 44, 125, 36, L(f"channel {i}", f"kanal {i}"), None, "dma")
     d.box(320, 156, 270, 50, L("one word at a time", "her seferinde bir kelime"),

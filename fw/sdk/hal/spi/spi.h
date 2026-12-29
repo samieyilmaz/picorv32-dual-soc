@@ -91,8 +91,7 @@ static inline uint8_t spi_transfer(SPI_TypeDef *spi, uint8_t tx)
 {
     /* The read-back pops the burst path's RX FIFO when it has a byte (it never
      * does on this path: the byte path's responses never enter the FIFO) and
-     * falls back to the just-shifted-in byte, so this behaves exactly as it
-     * always has. */
+     * falls back to the just-shifted-in byte. */
     spi->DATA = tx;
     return (uint8_t)spi->DATA;
 }

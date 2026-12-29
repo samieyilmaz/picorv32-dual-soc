@@ -1,30 +1,29 @@
 # Build
 
 ```
-make            # firmware + ossbit (no Vivado needed)
+make            # firmware + bit
 make firmware   # every fw/examples/<name> program, each its own
                 #                         -> build/fw/<name>.{elf,bin,hex,dis}
 make trampoline_image # the boot ROM image -> build/fw/trampoline.{elf,bin,hex,dis}
-                 # (the ISP protocol itself is rtl/bootfsm.v)
+                 # (the ISP protocol itself is rtl/boot/bootfsm.v)
 make simisp     # end-to-end UART programming test (hardware bootloader only;
                 #  the uploaded "app" is a synthetic byte pattern, not a
                 #  compiled program -- see [Verification status](verification.md))
-make simcache   # standalone rtl/flash_cache.v unit test
-make simarb     # flash miss arbiter, two caches (rtl/arb_flash.v)
-make simgpio    # standalone rtl/gpio.v unit test (OUT group, DIR, pad, edges, debounce)
-make simbusfault # standalone rtl/busfault.v unit test
-make simseg7    # standalone rtl/seg7.v unit test
-make simspi     # rtl/spi_master.v unit test + randomised RX burst stress
-make simi2c     # standalone rtl/i2c_master.v unit test
+make simcache   # standalone rtl/flash/flash_cache.v unit test
+make simarb     # flash miss arbiter, two caches (rtl/bus/arb_flash.v)
+make simgpio    # standalone rtl/gpio/gpio.v unit test (OUT group, DIR, pad, edges, debounce)
+make simbusfault # standalone rtl/soc/busfault.v unit test
+make simseg7    # standalone rtl/seg7/seg7.v unit test
+make simspi     # rtl/spi/spi_master.v unit test + randomised RX burst stress
+make simi2c     # standalone rtl/i2c/i2c_master.v unit test
 make simipc     # IPC block + its arb2, two bus-functional masters
-make simarb3    # standalone 3-master arbiter test (rtl/arb3.v)
+make simarb3    # standalone 3-master arbiter test (rtl/bus/arb3.v)
 make simdma     # standalone DMA engine test against a mock bus
 make simdual    # both cores on the real SoC, the two-core firmware images
 make simsd      # the real sdspi.c driver against a software SD card on the host
+make simbench   # CoreMark and Dhrystone on one core and on both, simulated
+make bench      # build one of them for the board -> build/bench/ (see below)
 make bit        # synth + impl, bootloader baked in -> build/top.bit
-make ossbit     # same bitstream with open-source tools -> build/top_oss.bit
-make ossprogram # load build/top_oss.bit over JTAG (volatile; flash untouched)
-make ossflash   # write build/top_oss.bit to flash over JTAG, read-back verified
 make mcs        # BITSTREAM ALONE   -> build/top.mcs
 make program    # write flash over JTAG (bitstream only -- never firmware)
 make isp        # upload the app over UART (PORT=/dev/ttyUSB1)
@@ -32,10 +31,9 @@ make ispclear   # erase the app region only over UART (no upload)
 make ispwipe    # erase the whole 4 MB flash chip over UART (bitstream included)
 ```
 
-The default `make` needs no Vivado: it builds the firmware and the open-source
-bitstream (see [Building without Vivado](#building-without-vivado)). The Vivado
-targets (`bit`, `mcs`, `program`) need Vivado; override `VIVADO_DIR` (top
-`Makefile`) if yours lives elsewhere. The RISC-V toolchain has no hardcoded
+The default `make` builds the firmware and the bitstream. The bitstream
+targets (`bit`, `mcs`, `program`) need Vivado, either on `PATH` or named by
+`VIVADO_DIR=<install directory>`. The RISC-V toolchain has no hardcoded
 path: set the `PICORV_TOOLCHAIN` environment variable to its `bin` dir (or
 pass `-DTOOLCHAIN_DIR=...` directly), or just have a `riscv64-unknown-elf-gcc`
 on `PATH` — configure fails with a clear message if none of the three is
@@ -44,7 +42,7 @@ found. **Whatever toolchain you point at must target `rv32im`/`ilp32`**
 `fw/sdk/cmake/picorv-sdk-toolchain.cmake`): 32-bit, integer multiply/divide, no
 compressed instructions, soft-float — picorv32's `COMPRESSED_ISA`
 and `ENABLE_FAST_MUL`/`ENABLE_DIV` are set to match this exactly (see
-`rtl/soc.v`), and there is no hardware float unit at all, so a toolchain
+`rtl/soc/tile.v`), and there is no hardware float unit at all, so a toolchain
 built for a different arch/abi (e.g. `rv32gc`/`ilp32d`) will produce code
 this core cannot run. Building `heap`/`slideshow` (or anything else that
 opts into `picorv_executable()`'s `LIBC` flag) additionally requires a
@@ -60,49 +58,15 @@ so e.g. `make isp APP=switches` uploads the switches demo without
 touching either Makefile. Every example builds its own
 `build/fw/<name>.bin/.hex/.dis` -- there is no shared
 `firmware.bin` for APP changes to clobber. `make simgpio` mirrors `make simcache` (above): a
-standalone testbench (`sim/tb_gpio.v`) that drives `rtl/gpio.v`
+standalone testbench (`sim/gpio/tb_gpio.v`) that drives `rtl/gpio/gpio.v`
 directly, independent of the full SoC and of any firmware build. `make
-simbusfault` is the same pattern again, for `rtl/busfault.v`
-(`sim/tb_busfault.v`), and `make simseg7` for `rtl/seg7.v`
-(`sim/tb_seg7.v`).
+simbusfault` is the same pattern again, for `rtl/soc/busfault.v`
+(`sim/soc/tb_busfault.v`), and `make simseg7` for `rtl/seg7/seg7.v`
+(`sim/seg7/tb_seg7.v`).
 
 **Every generated file lands in `build/`; the repository root and the source
 directories stay clean.** `make clean` removes the firmware and simulation
 output; `make distclean` removes it entirely.
-
-## Building without Vivado
-
-`make ossbit` runs yosys, nextpnr (himbaechel, xilinx uarch), prjxray and
-`xc7frames2bit` instead of `flow/vivado/build.tcl`; `flow/oss/oss.mk` lists the
-tool prefix it expects (`OXC7`, default `~/prog/openxc7`) and how each piece
-was built. `make ossprogram` loads the result over JTAG with openFPGALoader. The tool
-setup, the versions used and the bitstream compression are described in
-[Open-source flow](open-source-flow.md).
-
-Verified on a Basys 3 with this flow: the MMCM (100 → 50 MHz) and
-`STARTUPE2` (flash clock) both work, the UART bootloader syncs, the app
-region erases/writes/CRC-verifies, an app executes in place from flash, and
-the board configures itself from flash after a power cycle.
-
-`xc7frames2bit` does not compress, so its image is a fixed 2,191,964 bytes
-for this device -- ~94 KB past the 2 MB the flash layout reserves below the
-app region. `flow/oss/xc7compress.py` rewrites the frame transfer with
-multi-frame writes (the mechanism Vivado's `COMPRESS TRUE` uses), giving
-1,357,750 bytes in the current two-core build -- comfortably below the 2 MB
-app-region boundary, so a bitstream and an app coexist. It checks its own
-output against a model of the frame pipeline, and
-the packet shapes come from a Vivado-built image of the same device.
-
-One limit to know about: **no timing gate and no `CONFIG_*` properties.**
-nextpnr prints its own Fmax estimate (`build/oss/pnr.log`; 51.81 MHz in the
-current two-core build, against the 50 MHz target) instead of build.tcl's
-WNS/WHS check, and ignores
-`set_false_path` and the `CONFIG_MODE`/`CONFIGRATE`/`COMPRESS` lines in
-`board/basys3/basys3.xdc`, so the flash is read in the power-on default mode rather
-than SPIx4.
-
-`make ossflash` also writes the image to flash over JTAG and read-back
-verifies it.
 
 ## Programming the flash
 
@@ -136,3 +100,23 @@ held, to demonstrate the polled path alongside the interrupt-driven one.
 Press **btnC** to reset the CPU; the app restarts after the bootloader's 2 s
 window. LD15 doubles as the CPU trap indicator, so a steady LD15 means the core
 faulted rather than reached `main()`.
+
+## Benchmarks
+
+`fw/bench/` holds CoreMark and Dhrystone 2.1, both unmodified in `vendor/`, and
+their ports. They have a build script of their own (`fw/bench/build.sh`), because
+the compiler options are part of the result. Each runs on one core, or on both
+with a copy per core, and the measured code sits either in the flash, behind the
+cache, or in the heap RAM:
+
+```
+make bench BENCH=coremark BENCH_CPU=picorv32x2 BENCH_MEM=ram BENCH_OPT=O2
+python3 tools/isp.py --port /dev/ttyUSB1 build/bench/picorv32x2-coremark-ram-O2.bin
+```
+
+`BENCH` is `coremark` or `dhrystone`, `BENCH_CPU` is `picorv32` (one core) or
+`picorv32x2`, `BENCH_MEM` is `flash` or `ram`. The result is printed on the UART
+at 115200 baud, ten to twenty-five seconds after the program starts. The build needs
+`PICORV_TOOLCHAIN` to be set. `make simbench` runs every combination on the
+simulated SoC, for far shorter than CoreMark's rules ask. Measured results are in
+[Verification status](verification.md#benchmarks).

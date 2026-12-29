@@ -13,6 +13,8 @@
   height: auto;
 }
 
+.diagram .dg .bg { fill: none; }
+
 [data-md-color-scheme="slate"] .dg text            { fill: #e5e7eb; }
 [data-md-color-scheme="slate"] .dg .s              { fill: #9ca3af; }
 [data-md-color-scheme="slate"] .dg .l              { fill: #cbd5e1; }

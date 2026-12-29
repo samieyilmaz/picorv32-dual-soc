@@ -119,7 +119,7 @@ endfunction()
 # NEWLIB_NANO_LIBDIR in picorv-sdk-toolchain.cmake) -- there is
 # deliberately no fallback to the toolchain's bundled full newlib
 # (libc.a/libnosys.a, always present alongside the compiler -- see
-# TOOLCHAIN_DIR) any more: that fallback was tried, and its memcmp()
+# TOOLCHAIN_DIR): its memcmp()
 # hangs permanently on real hardware, calling it from a FatFs-based
 # program with a misaligned pointer (BS_FilSysType32's fixed byte offset 82,
 # not a multiple of 4) -- it optimizes with 4-byte lw/sw without ever
@@ -159,7 +159,7 @@ function(picorv_executable target)
     # objects that call malloc()/printf()/etc, which target_link_libraries
     # achieves).
     if(NOT EXISTS "${NEWLIB_NANO_LIBDIR}/libc_nano.a")
-      message(FATAL_ERROR "picorv_executable(${target} ... LIBC): newlib-nano not found (${NEWLIB_NANO_LIBDIR}/libc_nano.a) -- there is no fallback to the toolchain's full newlib any more (see the LIBC comment above for why). Set PICORV_NEWLIB_NANO (env) or -DNEWLIB_NANO_LIBDIR=... to a rv32im/ilp32 newlib-nano build's <prefix>/riscv32-unknown-elf/lib.")
+      message(FATAL_ERROR "picorv_executable(${target} ... LIBC): newlib-nano not found (${NEWLIB_NANO_LIBDIR}/libc_nano.a) -- there is no fallback to the toolchain's full newlib (see the LIBC comment above for why). Set PICORV_NEWLIB_NANO (env) or -DNEWLIB_NANO_LIBDIR=... to a rv32im/ilp32 newlib-nano build's <prefix>/riscv32-unknown-elf/lib.")
     endif()
     target_link_libraries(${target} PRIVATE
         "-L${NEWLIB_NANO_LIBDIR}" "-lc_nano" "-lnosys" "-lgcc")

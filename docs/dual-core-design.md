@@ -7,8 +7,8 @@ with core1's start-up stub, `.shared`/`.shared_bss`, `core1_entry`, both API
 layers in `fw/sdk/hal/ipc/ipc.h` (the lower one in steps 3-4, the upper one -- mutex,
 semaphore, queue, message pool, log ring -- in step 5), the peripheral access
 mask with IRQ routing and the GPIO aliases, and the two-core programs of
-`fw/examples/dualcore/` under `make simdual`. The IPC register map below is the
-one in `rtl/ipc.v`, and the section numbers that follow are the as-built ones.
+`fw/dualcore/` under `make simdual`. The IPC register map below is the
+one in `rtl/soc/ipc.v`, and the section numbers that follow are the as-built ones.
 
 ## Goals
 
@@ -28,9 +28,7 @@ cores.
 
 ## Overview
 
-<div class="diagram" markdown="0">
---8<-- "docs/assets/diagrams/system.en.svg"
-</div>
+![Block diagram of the SoC](assets/diagrams/system.en.svg)
 
 
 The two tiles are two instances of one module; the only differences are two
@@ -77,16 +75,14 @@ both cores run one firmware image with one linker script. Its consequence:
 
 ## Boot sequence
 
-<div class="diagram" markdown="0">
---8<-- "docs/assets/diagrams/corestart.en.svg"
-</div>
+![How core 1 is started](assets/diagrams/corestart.en.svg)
 
 
 - core0's reset vector is `0x1FFF0000` (the trampoline: the hardware bootloader,
-  `rtl/bootfsm.v`, holds both tiles in reset and releases core0 into it once it
+  `rtl/boot/bootfsm.v`, holds both tiles in reset and releases core0 into it once it
   has decided to boot the app); core1's is a 20-byte stub in the last 256 bytes
   of the same boot ROM, `0x1FFF1F00` (both in `fw/boot/trampoline.S`, pinned and
-  asserted by `fw/boot/trampoline.ld`). Both are fixed parameters of `rtl/soc.v`.
+  asserted by `fw/boot/trampoline.ld`). Both are fixed parameters of `rtl/soc/soc.v`.
   The stub uses registers only: no stack, no RAM, nothing core0 owns.
 - Which C function core1 runs is not an argument. `core1_start(fn)` stores `fn` in
   `ipc_core1_fn`, one word of `.shared_bss`, before releasing core1, and points
@@ -122,7 +118,7 @@ both cores run one firmware image with one linker script. Its consequence:
 - Each tile has its own 8 KB, 4-way, read-only `flash_cache`. Their misses meet
   at a round-robin arbiter in front of the single `spimemio`.
 - The caches never go stale: flash is not written while they hold data.
-- **Only writer:** the hardware bootloader (`rtl/bootfsm.v`), bit-banging through
+- **Only writer:** the hardware bootloader (`rtl/boot/bootfsm.v`), bit-banging through
   `SPICFG`, while both tiles are held in reset and the caches are empty.
 - Cost of private caches: hot lines of shared code sit in both caches, and both
   cores fetch at start-up. Enabling quad SPI later would shorten every miss for
@@ -406,7 +402,7 @@ if (m) { st7789_draw_line(m->y, m->data); msg_free(m); }
 ## IPC block
 
 Base `0x40030000`. Every register is reached through the IPC arbiter
-(implemented in step 2: `rtl/ipc.v` behind `rtl/arb2.v`).
+(implemented in step 2: `rtl/soc/ipc.v` behind `rtl/bus/arb2.v`).
 
 | Offset | Register | Access | Function |
 |---|---|---|---|
@@ -438,7 +434,7 @@ in all, and the flow's FIFOs are `ram_style = "distributed"`).
 
 Peripheral numbers d for `ACCESS[d]`: 0 UART, 1 LED, 2 SW, 3 BTN, 4 SEG7, 5 SPI
 (JA), 6 SPI1 (JB), 7 JA-GPIO, 8 I2C, 9 SPICFG. Step 4 enforces them in
-`rtl/soc.v`; a refused access never reaches the peripheral's arbiter.
+`rtl/soc/soc.v`; a refused access never reaches the peripheral's arbiter.
 
 Writes by core1 to the core0-only registers are ignored and recorded in core1's
 BUSFAULT. The IPC block refuses such an access, and the uncore acknowledges it
@@ -577,15 +573,14 @@ agreement in software. The routes freeze with the ownership table.
 | **total** | **38 / 50** (12 spare) |
 
 (The 8 KB boot ROM would add 2 blocks if inferred as block RAM; it holds a
-~40-word image now, and yosys keeps it in distributed logic.)
+~40-word image now, and synthesis keeps it in distributed logic.)
 
 The single core used 36 blocks (RAM 64 KB, heap 64 KB). The sizes are tile
-parameters (`CORE0_*`/`CORE1_*_BITS` in `rtl/soc.v`). Measured on every
+parameters (`CORE0_*`/`CORE1_*_BITS` in `rtl/soc/soc.v`). Measured on every
 example: at most ~10.5 KB of RAM (slideshow) and ~1.2 KB of heap (the `heap`
 example; no other example calls `malloc`). Step 1 shrank the heap to 16 KB and
 kept the RAM at 64 KB (48 blocks, which is what steps 1 to 5 built). The sizes
-are now 32 KB + 32 KB per tile (38 blocks, `RAMB36E1` 38 in
-`build/oss/pnr.log`): the RAM is still about three times the largest need,
+are now 32 KB + 32 KB per tile (38 blocks): the RAM is still about three times the largest need,
 the heap keeps being its own region so that a runaway allocator hits its own
 fault and never `.data`/`.bss`/the stack, and the eight freed blocks are
 headroom. `STACKADDR` is `0x20008000`. Both tiles get the same sizes: one firmware image
@@ -661,7 +656,7 @@ in short:
 ## Open items and risks
 
 Steps 0-5 ran in simulation and in the open-source bitstream flow; step 6, the
-board, has been started and is **partly done**.
+board, is **partly done**.
 
 - **Verified on a Basys 3** (the 40-RAMB36 bitstream, written to the flash with
   `make ossflash` and configured from it after a power cycle; each program
@@ -804,14 +799,14 @@ board, has been started and is **partly done**.
   (the DMA engine on both cores: copy, chain, interrupt routing to the starting
   core, a refused access for each core, 1 KB to the display while the CPU hammers
   the same mailbox RAM, an SD block compared with the CPU's own read of it).
-- **Not verified on the board:** `audio_dac` (the I2C DAC was not attached); per-core cache hit/miss counters (not
+- **Not verified on the board:** per-core cache hit/miss counters (not
   implemented); behaviour over a long run or across temperature; the UART
   output of `dualcore_sync`'s final log drain and of `slideshow`'s start-up
   lines (only the LED verdicts and what the display showed were observed).
 - **Quad SPI reads:** the flash caps the plain `0x03` opcode at 40 MHz and the
   50 MHz system clock keeps SCK at 25 MHz; enabling `spimemio`'s quad mode
   needs firmware that sets the flash's own Quad-Enable bit first (out of
-  scope, see the README). The miss arbiter in front of `spimemio` is
+  scope, see [Limitations](limitations.md)). The miss arbiter in front of `spimemio` is
   mode-agnostic.
 - **Timing:** Fmax went from 87 MHz (step 1) to 66 MHz (step 2), 63.2 MHz
   (step 3: the mailbox RAM, the second ROM port and the stop handshake),
@@ -829,7 +824,7 @@ board, has been started and is **partly done**.
 
 Resolved along the way: memory sizes (step 1: RAM 64 KB and heap 16 KB per
 core; now RAM 32 KB and heap 32 KB, [BRAM budget](#bram-budget)); the `soc.v` split (step 0, done first and
-on its own); the dual-port boot ROM (step 3: yosys maps the two read ports
+on its own); the dual-port boot ROM (step 3: synthesis mapped the two read ports
 onto the same two RAMB36E1 in true dual-port mode, the same 2 blocks as the
 single-port ROM, and `make simdual` checks every read through both ports
 against the array, including cycles where both cores read at once); LUT use

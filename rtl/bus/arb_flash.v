@@ -38,7 +38,7 @@
  * idle cycle either: the cycle the owner drops sp_valid, `hold` is already
  * false and the waiting master is granted.
  *
- * A master that is reset in the middle of a fill (step 2's CORE1_RUN going
+ * A master that is reset in the middle of a fill (CORE1_RUN going
  * low under core 1) just drops sp_valid, which ends its grant like a
  * finished fill; spimemio is left with a half-used prefetch it discards on
  * the next address that does not match (its `jump`).

@@ -11,9 +11,8 @@
  *   2. DIV/CTRL byte-wise write/read-back; CTRL bits above [2:0] read 0
  *      regardless of what is written; a CTRL write with we[0]=0 is a no-op.
  *   3. CTRL.CS toggles spi_cs_n combinationally, no shift side effect.
- *      (A display's DC/RST control pins used to live as extra CTRL bits
- *      here; they are plain GPIO now, exercised by sim/gpio/tb_gpio.v
- *      instead -- see rtl/gpio/gpio.v.)
+ *      (A display's DC/RST control pins are plain GPIO, exercised by
+ *      sim/gpio/tb_gpio.v.)
  *   4. A DATA write stalls (reg_data_wait) for exactly the 8-bit transfer
  *      (16 edges * (DIV+1) clocks each), never fewer, never more.
  *   5. Full-duplex transfer, all four {CPOL,CPHA} modes: a known TX byte's

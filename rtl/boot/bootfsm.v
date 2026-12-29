@@ -2,27 +2,21 @@
  * The UART in-system programmer at power-on, done by this block with both
  * CPU tiles held in reset until the boot decision is final -- no CPU is
  * involved in booting, and the flash cache inside the held tile is cold at
- * release by construction rather than by discipline. It replaced the
- * project's original C bootloader (fw/boot's boot.c + flash_spi.c, since
- * deleted): the wire protocol is byte-identical to what that program
- * implemented, which is why tools/isp.py never changed a byte. Behaviour
- * notes below that say "the C driver" or "boot.c" refer to that original,
- * kept because they explain where the timings come from.
+ * release by construction rather than by discipline. The PC side of the
+ * protocol is tools/isp.py.
  *
  * What it owns, in order:
  *
  *   reset -> flash_init (0xFF exit-continuous-read + 0xAB release from
- *            power-down, the two dummy commands the C driver sends)
+ *            power-down)
  *         -> the 2 s sync window, LD14 lit, a rolling 4-byte matcher on RX
  *         -> sync: one ACK, then the command loop -- I/E/F/W/C/G,
- *            byte-identical to boot.c's protocol, with the same 20 ms
- *            per-byte frame watchdog, the same NAK-then-drain, and the
- *            same always-on sync matcher inside the loop
+ *            with a 20 ms per-byte frame watchdog, NAK-then-drain, and
+ *            the sync matcher always on inside the loop
  *         -> no sync: canary read (bitbang READ of the app entry's first
  *            word); erased -> the LD14-blinking programmer, app present ->
  *            release
- *         -> release: restore spimemio's config register (the
- *            flash_release() equivalent: CFG_EN + dummy 8, the register's
+ *         -> release: restore spimemio's config register (CFG_EN + dummy 8, the register's
  *            reset values), publish BOOTENTRY then BOOTFLAG in BOOTSTS,
  *            raise cpu_release, drop boot_active, go dormant forever
  *
@@ -32,17 +26,17 @@
  *   first flash-window fetch is the app's own -- through a cache that was
  *   inside a reset-held tile the whole time.
  *
- * Flash access goes through spimemio's existing bitbang register, exactly
- * like the C driver: soc.v muxes this block's cfg_we/cfg_di ahead of the
+ * Flash access goes through spimemio's existing bitbang register:
+ * soc.v muxes this block's cfg_we/cfg_di ahead of the
  * SPICFG bus slave while boot_active is high, and cfg_do[1] is the live
  * IO1/MISO readback. No pad arbiter, no change to the vendor file, and the
  * memory-map read state machine stays inert because every cfgreg write
- * pulses spimemio's softreset -- the same property the C path relies on.
+ * pulses spimemio's softreset.
  *
  * The private UART is a second simpleuart fixed at DIV=48 (a bit
- * is DIV+2 clocks: 1 Mbaud at 50 MHz, the rate isp.py opens). TX pacing is the same trick the C bootloader gets for free
- * from the bus: hold the write strobe until simpleuart accepts it
- * (reg_dat_wait), one byte at a time, back to back.
+ * is DIV+2 clocks: 1 Mbaud at 50 MHz, the rate isp.py opens). TX
+ * holds the write strobe until simpleuart accepts it (reg_dat_wait), one
+ * byte at a time, back to back.
  */
 
 `default_nettype none
@@ -95,7 +89,7 @@ module bootfsm #(
     localparam [7:0]  PROTOCOL_VER     = 8'd2;
 
     /* 'G' waits 12 bit-times so the ACK's shift register drains before the
-     * flash takes the pads for the canary read -- boot.c's rule. */
+     * flash takes the pads for the canary read. */
     localparam [31:0] GO_MARGIN_CYCLES = 12 * (UART_DIV + 2);
 
     /* ---------------- the private UART ------------------------------------ */
@@ -132,8 +126,8 @@ module bootfsm #(
 
     /* The main FSM presents a byte with a one-cycle strobe; the engine holds
      * reg_dat_we high until simpleuart accepts it (reg_dat_wait low on a
-     * cycle the strobe is high) -- the level-held handshake the CPU's bus
-     * write gets for free, which is what lets boot.c's send_u32 burst. */
+     * cycle the strobe is high) -- the level-held handshake a CPU's bus
+     * write gets for free. */
     reg        tx_pending;
     reg  [7:0] tx_hold;
     reg        tx_we_r;
@@ -203,12 +197,11 @@ module bootfsm #(
 
     /* ---------------- the flash engine --------------------------------------
      * One op at a time, started by the main FSM with a strobe, running the
-     * bit-level script the C driver runs: CS assert, opcode MSB first,
+     * bit-level script: CS assert, opcode MSB first,
      * [address], [payload: N bytes out of pbuf / N bytes in], CS deassert.
      * Each bit is 4 cycles: drive the word with CLK low, drive CLK high
      * (the flash samples MOSI and starts driving MISO), a settle cycle,
-     * then the sample -- the C driver's effective timing (its MISO read
-     * happens a bus transaction after the CLK-high store), at a comfortable
+     * then the sample, at a comfortable
      * ~12 MHz SCK, far inside every command's rating. */
 
     localparam [3:0] FOP_INIT_A  = 4'd0,  /* 0xFF: exit continuous-read    */
@@ -289,7 +282,7 @@ module bootfsm #(
     end
 
     /* the next outbound byte, by stage; a read's payload drives the 0x00
-     * dummy, exactly like the C driver's xfer(0x00) */
+     * dummy */
     reg  [7:0]  e_next_byte;
     always @* begin
         case (e_stage)
@@ -375,8 +368,7 @@ module bootfsm #(
                             e_txbyte <= {e_txbyte[6:0], 1'b0};
                             if (e_bit == 3'd0) begin
                                 /* byte boundary: CLK back low, ready for
-                                 * the next byte (the C driver's trailing
-                                 * store) */
+                                 * the next byte */
                                 cfg_word <= 32'h0000_0100;
                                 cfg_we   <= 4'b1111;
                                 e_bit    <= 3'd7;
@@ -532,8 +524,8 @@ module bootfsm #(
     reg         initb_done;
     reg         prog_mode;                /* "no app": the blinking programmer */
 
-    /* the W page loop's chunk: 256 - (addr & 0xFF), clamped to the rest --
-     * boot.c's page split, never crossing a 256 B page */
+    /* the W page loop's chunk: 256 - (addr & 0xFF), clamped to the rest,
+     * never crossing a 256 B page */
     wire [31:0] w_chunk_raw = 32'd256 - (w_addr & 32'h0000_00FF);
     wire [31:0] w_chunk     = (w_chunk_raw > w_rem) ? w_rem : w_chunk_raw;
 
@@ -789,7 +781,7 @@ module bootfsm #(
 
                 /* ---------------- 'E' ---------------- */
                 S_E_CHK: begin
-                    /* the range first, boot.c's overflow-safe form; then the
+                    /* the range first, in an overflow-safe form; then the
                      * status op for the BP bits */
                     if (len_reg > APP_SIZE || off_reg > APP_SIZE - len_reg) begin
                         rbuf[0] <= NAK;
@@ -864,8 +856,7 @@ module bootfsm #(
                     if (f_done) begin
                         if (!wip_polling) begin
                             /* the sector erase itself finished: start
-                             * polling WIP, like the C driver's
-                             * flash_wait_wip() -- the part is still busy
+                             * polling WIP -- the part is still busy
                              * and ignores commands until SR[0] clears */
                             wip_polling <= 1'b1;
                             f_cmd_op     <= FOP_STATUS;
@@ -1001,7 +992,7 @@ module bootfsm #(
                         /* drain exactly len bytes; only the first 256 land in
                          * the buffer -- the range check below NAKs anything
                          * longer, keeping the trailing CRC aligned on the
-                         * wire exactly as boot.c does */
+                         * wire */
                         if (data_cnt < 32'd256)
                             pbuf[data_cnt[7:0]] <= rx_byte;
                         crc <= crc32_step(crc, rx_byte);
@@ -1027,7 +1018,7 @@ module bootfsm #(
                 end
 
                 S_W_CHK: begin
-                    /* len 1..256 and the range, boot.c's order */
+                    /* len 1..256 and the range */
                     if (len_reg == 32'd0 || len_reg > 32'd256 ||
                         off_reg > APP_SIZE || len_reg > APP_SIZE - off_reg) begin
                         rbuf[0] <= NAK;
@@ -1142,7 +1133,7 @@ module bootfsm #(
                         tx_ret  <= S_NAK_DRAIN;
                         state   <= S_TX_PUMP;
                     end else begin
-                        /* the ACK first, then the stream -- boot.c's order */
+                        /* the ACK first, then the stream */
                         rbuf[0]         <= ACK;
                         rlen            <= 4'd1;
                         ridx            <= 4'd0;
@@ -1201,8 +1192,7 @@ module bootfsm #(
                     end
                     if (f_done) begin
                         if (canary_shift == 32'hFFFFFFFF) begin
-                            /* erased: the blinking programmer, exactly
-                             * boot.c's command_loop(1) -- the core is NOT
+                            /* erased: the blinking programmer -- the core is NOT
                              * released into erased flash */
                             prog_mode <= 1'b1;
                             state     <= S_DISPATCH;

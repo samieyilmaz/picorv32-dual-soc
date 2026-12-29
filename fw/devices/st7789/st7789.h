@@ -70,7 +70,7 @@ void st7789_image_write(const uint8_t *chunk, uint32_t len);
  * memory (the mailbox RAM, __SHARED_BSS: the DMA engine reaches it) goes to the
  * display by a DMA channel, DMA channel 2 unless ST7789_DMA_CH says otherwise,
  * with the core free while it runs; anything else -- a chunk in the core's
- * private RAM, in flash, or not word aligned -- is sent by the CPU as before. A
+ * private RAM, in flash, or not word aligned -- is sent by the CPU. A
  * DMA transfer that fails (refused, aborted, timed out) is finished by the CPU.
  * The display's SPI block and a channel's pacing agree on whose FIFO it is: do not
  * mix CPU writes into the same CS window.

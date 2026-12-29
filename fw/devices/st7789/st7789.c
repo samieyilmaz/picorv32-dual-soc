@@ -521,7 +521,7 @@ void st7789_print_styled(const char *text, st7789_style_t style)
             /* Wrap: the glyphs drawn so far belong to the line being
              * wrapped, so flush them at THAT line's band before the
              * buffer starts collecting the next one -- flushing once at
-             * the end (as an earlier version did) sent the pre-wrap text
+             * the end would send the pre-wrap text
              * to the final band's window, merged with or overwritten by
              * whatever was drawn after the wrap. */
             st7789_flush_row();

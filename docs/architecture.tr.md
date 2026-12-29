@@ -8,9 +8,7 @@ sayfasında.
 
 ## Blok diyagramı
 
-<div class="diagram" markdown="0">
---8<-- "docs/assets/diagrams/system.tr.svg"
-</div>
+![SoC blok diyagramı](assets/diagrams/system.tr.svg)
 
 CPU'nun erişebildiği her şey tek bir 32 bit bus üzerindedir; neyin arbitre edilip neyin
 edilmediği çift çekirdek çalışmasıyla değişti ([Çift çekirdek tasarımı](dual-core-design.md)):
@@ -21,7 +19,7 @@ cache'in miss'leri `spimemio`'nun önündeki bir round-robin arbiter'da buluşur
 farklı paylaşımlı slave'lere erişirse paralel ilerler; aynısına erişirse biri bekler
 (`mem_ready` düşük). Flash'a iki yoldan erişilir: bellek-eşlemeli (`flash_cache` ve
 `spimemio` üzerinden, yerinde çalıştırma için) ve `SPICFG` register'ı üzerinden SPI
-pinlerini bit-bang ile sürerek (yalnızca donanım bootloader'ı, `rtl/bootfsm.v`, kullanır;
+pinlerini bit-bang ile sürerek (yalnızca donanım bootloader'ı, `rtl/boot/bootfsm.v`, kullanır;
 bkz. [Sistem içi programlama](in-system-programming.md)).
 
 Bir tile'ın içinde CPU, kendi RAM, heap, flash cache ve BUSFAULT'unu yerel olarak decode
@@ -35,25 +33,25 @@ bloğu iki çekirdeğin buluştuğu parçalardır. Gerekçe ve erişim kurallar�
 | Dosya | Rolü |
 |---|---|
 | `board/basys3/top.v` | Kart üst seviyesi: MMCM, reset, STARTUPE2, QSPI IOBUF'ları, tüm pin portları |
-| `rtl/soc.v` | Uncore: `bootfsm`, boot ROM, çevre birimleri, `spimemio`/`SPICFG`, paylaşımlı slave'ler için decode ve okuma verisi mux'ı, erişim maskesinin uygulanması ve aşağıdaki iki arbiter; iki tile'ı örnekler |
-| `rtl/tile.v` | CPU tile'ı: picorv32, ana ve heap BRAM, `flash_cache`, BUSFAULT, tile-yerel decode; diğer her adresi uncore'a iletir |
-| `rtl/arb2.v` | 2:1 round-robin arbiter, aşağıdaki üçü (`arb3`) dışındaki her paylaşımlı slave'in önünde; her seferinde bir işlem sunar ve hiçbir çekirdeğin diğerini aç bırakmasına izin vermez |
-| `rtl/arb3.v` | 3:1 round-robin arbiter, DMA motorunu üçüncü master olarak ekleyen `arb2`; iki SPI bloğunun ve mailbox RAM'in önünde, motorun erişebildiği tek slave'ler |
-| `rtl/dma.v` | DMA motoru: dört kanal, tek bus-master portu, SPI FIFO'larının veri istekleriyle hızlandırılır; bkz. [DMA motoru](dma-design.md) |
-| `rtl/arb_flash.v` | İki tile'ın `flash_cache` miss'leri arasında round-robin arbiter, `spimemio`'nun önünde |
-| `rtl/ipc.v` | IPC bloğu: `CORE_ID`, 16 donanım kilidi, iki 32 kelimelik FIFO, doorbell, durdurma el sıkışmalı core1 run/entry, `IRQ_ROUTE`, `ACCESS`; bkz. [Çift çekirdek tasarımı](dual-core-design.md) ve [Çevre birimleri](peripherals.md#ipc-block) |
+| `rtl/soc/soc.v` | Uncore: `bootfsm`, boot ROM, çevre birimleri, `spimemio`/`SPICFG`, paylaşımlı slave'ler için decode ve okuma verisi mux'ı, erişim maskesinin uygulanması ve aşağıdaki iki arbiter; iki tile'ı örnekler |
+| `rtl/soc/tile.v` | CPU tile'ı: picorv32, ana ve heap BRAM, `flash_cache`, BUSFAULT, tile-yerel decode; diğer her adresi uncore'a iletir |
+| `rtl/bus/arb2.v` | 2:1 round-robin arbiter, aşağıdaki üçü (`arb3`) dışındaki her paylaşımlı slave'in önünde; her seferinde bir işlem sunar ve hiçbir çekirdeğin diğerini aç bırakmasına izin vermez |
+| `rtl/bus/arb3.v` | 3:1 round-robin arbiter, DMA motorunu üçüncü master olarak ekleyen `arb2`; iki SPI bloğunun ve mailbox RAM'in önünde, motorun erişebildiği tek slave'ler |
+| `rtl/dma/dma.v` | DMA motoru: dört kanal, tek bus-master portu, SPI FIFO'larının veri istekleriyle hızlandırılır; bkz. [DMA motoru](dma-design.md) |
+| `rtl/bus/arb_flash.v` | İki tile'ın `flash_cache` miss'leri arasında round-robin arbiter, `spimemio`'nun önünde |
+| `rtl/soc/ipc.v` | IPC bloğu: `CORE_ID`, 16 donanım kilidi, iki 32 kelimelik FIFO, doorbell, durdurma el sıkışmalı core1 run/entry, `IRQ_ROUTE`, `ACCESS`; bkz. [Çift çekirdek tasarımı](dual-core-design.md) ve [Çevre birimleri](peripherals.md#ipc-block) |
 | `rtl/vendor/picorv32.v` | CPU (upstream, değiştirilmemiş, ISC) |
 | `rtl/vendor/spimemio.v` | QSPI flash denetleyicisi: bellek-eşlemeli okumalar artı bit-bang modu (upstream, değiştirilmemiş) |
 | `rtl/vendor/simpleuart.v` | UART (upstream, değiştirilmemiş) |
-| `rtl/flash_cache.v` | `spimemio`'nun önünde salt-okunur 8 KB 4 yollu cache; bkz. [Flash cache](flash-cache.md) |
-| `rtl/bram.v` | bayt-yazma etkinleştirmeli block RAM; tile başına iki kez örneklenir (ana RAM 32 KB, heap 32 KB) |
-| `rtl/bootfsm.v` | Donanım ISP bootloader'ı: iki tile'ı reset'te tutar, UART'ı ve `SPICFG` üzerinden flash bit-bang'i yönetir, boot kararı verildiğinde core 0'ı trampoline'e bırakır; bkz. [Donanım bootloader'ı](boot-fsm-design.md) |
-| `rtl/bootrom.v` | 8 KB salt-okunur ROM, sentezde `build/fw/trampoline.hex`'ten başlatılır (trampoline ve core 1 stub'ı, yaklaşık 40 kelime); çift portlu, tile başına bir okuma portu |
-| `rtl/gpio.v` | Genel amaçlı G/Ç bloğu: pin başına yön, atomik çıkış set/clear/toggle, isteğe bağlı debounce, pin başına kenar kesmeleri. LED'ler, anahtarlar, butonlar, ekranın DC/RST pinleri için tek blok; bkz. [Çevre birimleri](peripherals.md#gpio) |
-| `rtl/seg7.v` | 4 basamaklı çoklanmış 7 segment tarayıcısı: basamak başına ham segment baytı, font yazılımdadır |
-| `rtl/spi_master.v` | SPI master; iki kez örneklenir (Pmod JA ve Pmod JB) |
-| `rtl/i2c_master.v` | I2C master, açık-drain (Pmod JB üst sırası) |
-| `rtl/busfault.v` | Eşlenmemiş bir adrese ilk erişimi yakalar ve IRQ 5 yükseltir |
+| `rtl/flash/flash_cache.v` | `spimemio`'nun önünde salt-okunur 8 KB 4 yollu cache; bkz. [Flash cache](flash-cache.md) |
+| `rtl/mem/bram.v` | bayt-yazma etkinleştirmeli block RAM; tile başına iki kez örneklenir (ana RAM 32 KB, heap 32 KB) |
+| `rtl/boot/bootfsm.v` | Donanım ISP bootloader'ı: iki tile'ı reset'te tutar, UART'ı ve `SPICFG` üzerinden flash bit-bang'i yönetir, boot kararı verildiğinde core 0'ı trampoline'e bırakır; bkz. [Donanım bootloader'ı](boot-fsm-design.md) |
+| `rtl/soc/bootrom.v` | 8 KB salt-okunur ROM, sentezde `build/fw/trampoline.hex`'ten başlatılır (trampoline ve core 1 stub'ı, yaklaşık 40 kelime); çift portlu, tile başına bir okuma portu |
+| `rtl/gpio/gpio.v` | Genel amaçlı G/Ç bloğu: pin başına yön, atomik çıkış set/clear/toggle, isteğe bağlı debounce, pin başına kenar kesmeleri. LED'ler, anahtarlar, butonlar, ekranın DC/RST pinleri için tek blok; bkz. [Çevre birimleri](peripherals.md#gpio) |
+| `rtl/seg7/seg7.v` | 4 basamaklı çoklanmış 7 segment tarayıcısı: basamak başına ham segment baytı, font yazılımdadır |
+| `rtl/spi/spi_master.v` | SPI master; iki kez örneklenir (Pmod JA ve Pmod JB) |
+| `rtl/i2c/i2c_master.v` | I2C master, açık-drain (Pmod JB üst sırası) |
+| `rtl/soc/busfault.v` | Eşlenmemiş bir adrese ilk erişimi yakalar ve IRQ 5 yükseltir |
 
 ## Bus protokolü
 
@@ -66,7 +64,7 @@ CPU'nun yerel bellek arayüzü, değişmeden:
   Hiçbirine uymayan adres `unmapped_sel`'e düşer.
 - **Her erişim her zaman onaylanır.** Eşlenmemiş okumalar sıfır döndürür, eşlenmemiş
   yazmalar atılır, ama `mem_ready` yine yükselir; bu yüzden hatalı bir işaretçi çekirdeği
-  kilitleyemez. Bunun yerine `rtl/busfault.v` ilk böyle adresi kaydeder ve IRQ 5 yükseltir
+  kilitleyemez. Bunun yerine `rtl/soc/busfault.v` ilk böyle adresi kaydeder ve IRQ 5 yükseltir
   ([NULL koruma bandı](memory-map.md#the-null-guard-band)). Salt-okunur boot ROM'a ve
   flash penceresine yazmalar da aynı şekilde atılır ama onaylanır.
 - BRAM, heap BRAM ve boot ROM (okumalar), seçimden bir clock sonra kayıtlı bir `ready` ile
@@ -93,15 +91,13 @@ CPU'nun yerel bellek arayüzü, değişmeden:
   fetch'ini yapmadan önce saat kararlıdır. `btnC` bu yüzden tam bir reset'tir:
   `bootfsm` baştan başlar ve 2 sn'lik senkron penceresini yeniden açar.
 - **Flash saati:** 7-series'te CCLK pini sıradan G/Ç olarak sürülemez; `STARTUPE2`
-  `flash_clk`'yı ona yönlendirir (`USRCCLKO`, `USRCCLKTS` 0'a bağlı). Bu primitive
-  ayrıca açık kaynak akışın neden openXC7 fork'u nextpnr'a ihtiyaç duyduğunun sebebidir,
-  bkz. [Açık kaynak akış](open-source-flow.md).
+  `flash_clk`'yı ona yönlendirir (`USRCCLKO`, `USRCCLKTS` 0'a bağlı).
 - **QSPI veri hatları:** dört `IOBUF`, `spimemio`'nun `oe`/`do`/`di` üçlülerini çift
   yönlü `QspiDB[3:0]` pinlerine çevirir; chip select düz bir çıkıştır.
 
 ## CPU yapılandırması
 
-`rtl/soc.v`'de örneklendiği haliyle picorv32:
+`rtl/soc/tile.v`'de örneklendiği haliyle picorv32:
 
 | Parametre | Değer | Neden |
 |---|---|---|

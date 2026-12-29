@@ -79,7 +79,7 @@
  * localparams win. The firmware side of that
  * agreement (fw/sdk/picorv_soc/picorv_soc.h) is a hand-copy of these
  * values and must be kept in sync by hand; there is no mechanical check for
- * it any more.
+ * it.
  *
  * Peripheral bases are spaced 1 KB apart, but each peripheral still decodes
  * only its real registers (4 B for a single register, 16 B for a register
@@ -92,8 +92,7 @@
  * flash forever, they are never copied into BRAM.
  *
  * Nothing at all is decoded below the flash window, so the bottom 128 MB is a
- * NULL guard band. The vector table used to live at address 0, which made a
- * null store silently overwrite it; now a null store is dropped by
+ * NULL guard band. A null store is dropped by
  * unmapped_sel, a null read returns 0, and a call through a null function
  * pointer fetches 0x00000000 -- an illegal instruction, caught by
  * CATCH_ILLINSN below and reported as IRQ 1 (or as `trap` if IRQs are still
@@ -114,7 +113,7 @@
  * to agree with it (the top-level Makefile's FLASH_OFFSET, the fw hex images,
  * this file's own FLASH_BASE localparam vs. the linker script's FLASH
  * origin) must be kept in sync by hand -- there is no mechanical check for
- * it any more.
+ * it.
  */
 
 module soc #(
@@ -128,11 +127,10 @@ module soc #(
      * apps through the real boot path; everything real uses the default. */
     parameter [31:0]  BOOT_WINDOW_CYCLES = 32'd100_000_000,
     /* Physical flash offset the CPU's 2 MB flash window (FLASH_BASE below)
-     * is biased to -- see the file header comment. Named here (rather than
-     * left as the bare {3'b001, ...} concatenation this replaces) so the
+     * is biased to -- see the file header comment. Named here so the
      * value has one Verilog-side home; it must be kept in sync by hand
      * against the top-level Makefile's FLASH_OFFSET and the linker script
-     * (no mechanical check for it any more). Left at its default everywhere real:
+     * (no mechanical check for it). Left at its default everywhere real:
      * flow/vivado/build.tcl instantiates `top`/`soc` with no generics for this,
      * so it only ever gets the value below.
      */
@@ -361,14 +359,12 @@ module soc #(
      * IRQ stack, slideshow being the largest, + well under 1 KB of main
      * stack), and at most ~1.2 KB of heap (the heap example: newlib-nano's
      * 1 KB stdout buffer plus its list nodes; no other example calls
-     * malloc). The single core had 64 KB + 64 KB (36 blocks); two such tiles
-     * would be 68 + 4 = 72 blocks, so something had to shrink. Step 1 of the
-     * dual-core work cut the heap to 16 KB (the memory nothing used) and kept
-     * the BRAM at 64 KB, 48 of 50 blocks. Now both are 32 KB: each is still
+     * malloc). Two tiles with 64 KB + 64 KB each would need 72 of the 50
+     * blocks, so both memories are 32 KB: each is still
      * about three times the largest measured need (BRAM) or more than twenty
      * times it (heap), a runaway allocator still hits its own region's fault
-     * and never .data/.bss/stack, and the eight blocks freed are headroom
-     * (12 spare). STACKADDR moved to 0x20008000 with it.
+     * and never .data/.bss/stack, and some blocks stay
+     * free. STACKADDR is 0x20008000.
      *
      * Both tiles get the same sizes on purpose, although the parameters
      * allow core0 to be larger: both cores run one firmware image linked
@@ -422,8 +418,7 @@ module soc #(
      * one level (|PEND), and with both cores selected each sees the same
      * level, so who clears PEND is software's business (an interrupt is
      * shared only by agreement; docs/dual-core-design.md, "Interrupts (per
-     * core)"). The reset default routes both to core 0, as before there
-     * were two cores. A route that changes while the source is pending just
+     * core)"). The reset default routes both to core 0. A route that changes while the source is pending just
      * changes who sees the level: software that cares sets it once, before
      * the lock (ipc_setup). Bits [31:8] are tied off, the hook for future
      * sources. */
@@ -507,12 +502,7 @@ module soc #(
     /* boot_release: the hardware bootloader's gate on both tiles. */
     wire core1_resetn = resetn && core1_run && boot_release;
 
-    /* tile1_trap is left unused: the board's trap output stays core0's.
-     *
-     * tile1 used to carry keep_hierarchy: while its reset was a constant 0
-     * it was dead logic that a flattening synthesis deleted. With CORE1_RUN
-     * a register core 0 can write, the tile is live logic and synthesis
-     * keeps it on its own. */
+    /* tile1_trap is left unused: the board's trap output stays core0's. */
     wire tile1_trap;
 
     tile #(
@@ -1072,9 +1062,8 @@ module soc #(
      * the tiles are held (boot_release below), it drives the UART and the
      * SPICFG bitbang through the muxes its boot_active selects, and it
      * releases core 0 into the trampoline only after the boot decision --
-     * a valid canary or a window timeout with a programmed app. There is
-     * no firmware bootloader any more; the ROM holds only the trampoline
-     * and core 1's stub (fw/boot/trampoline.S). */
+     * a valid canary or a window timeout with a programmed app. The ROM
+     * holds only the trampoline and core 1's stub (fw/boot/trampoline.S). */
     wire        boot_active;
     wire        boot_release;
     wire        boot_flag;
@@ -1145,7 +1134,7 @@ module soc #(
      * conditions that make "+" and "|" interchangeable just below. Elaborated
      * once, so a hand-edited default here is still caught at elaboration
      * time even though nothing cross-checks it against the Makefile/linker
-     * script any more. */
+     * script. */
     initial begin
         if (FLASH_PHYS_BASE[20:0] != 21'b0)
             $error("soc: FLASH_PHYS_BASE (0x%08h) is not 2MB-aligned", FLASH_PHYS_BASE);
@@ -1159,9 +1148,8 @@ module soc #(
      * not mirrored in the other is the failure this design cannot survive:
      * the core would reset into the unmapped catch-all and read zeros
      * forever. picorv_soc.ld asserts its own layout, but nothing on the
-     * firmware side ties PROGADDR_RESET to the bootloader ELF any more (that
-     * used to be a mechanical check-irq target); this elaboration-time guard
-     * is what still ties it to the region here. Elaborated once, alongside
+     * firmware side ties PROGADDR_RESET to the boot ROM image; this
+     * elaboration-time guard is what ties it to the region here. Elaborated once, alongside
      * the flash guards above. PROGADDR_IRQ and STACKADDR are guarded the
      * same way in rtl/soc/tile.v, against the tile's BRAM. */
     initial begin

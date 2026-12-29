@@ -30,6 +30,8 @@ out = swap(r"^use_directory_urls: true$", "use_directory_urls: false", out, re.M
 out = swap(r"  font:\n    text: Roboto\n    code: Roboto Mono\n", "  font: false\n", out)
 out = swap(r"^plugins:\n  - search\n", "plugins:\n  - search\n  - offline\n", out, re.M)
 
+out = swap(r"^  - tools/docs/inline_svg\.py$", f"  - {root}/tools/docs/inline_svg.py", out, re.M)
+
 dest = os.path.join(root, "build", "mkdocs-offline.yml")
 os.makedirs(os.path.dirname(dest), exist_ok=True)
 open(dest, "w", encoding="utf-8").write(out)

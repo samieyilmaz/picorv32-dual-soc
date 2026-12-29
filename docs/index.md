@@ -36,7 +36,7 @@ not software**: no CPU is involved in booting until the boot decision is final.
 
     ---
 
-    `rtl/bootfsm.v` owns the UART and the flash pins while both CPUs are held in
+    `rtl/boot/bootfsm.v` owns the UART and the flash pins while both CPUs are held in
     reset. It programs the app (CRC-verified) and only then releases core 0.
 
     [:octicons-arrow-right-24: In-system programming](in-system-programming.md)
@@ -54,23 +54,20 @@ not software**: no CPU is involved in booting until the boot decision is final.
 
 ## The system at a glance
 
-<div class="diagram" markdown="0">
---8<-- "docs/assets/diagrams/system.en.svg"
-</div>
+![Block diagram of the SoC](assets/diagrams/system.en.svg)
 
 ## Quick start
 
 ```bash
 make firmware       # every fw/examples/<name> program + the trampoline ROM image
-make ossbit         # bitstream with open-source tools  -> build/top_oss.bit
-make ossprogram     # load it over JTAG (volatile)      (or: make ossflash)
+make bit mcs        # bitstream with Vivado  -> build/top.bit, build/top.mcs
+make program        # write it to the flash over JTAG
 make isp APP=blink  # upload an app over UART; press btnC when prompted
 make simisp         # end-to-end test (plus simcache, simdual, simseg7, ...)
 ```
 
-Starting from a blank machine? Follow [Getting started](getting-started.md). The
-Vivado flow (`make bit mcs program`) is an alternative to the open-source one, see
-[Build and program](build.md).
+Starting from a blank machine? Follow [Getting started](getting-started.md). All
+make targets are in [Build and program](build.md).
 
 ## Where to read next
 
@@ -85,6 +82,6 @@ Vivado flow (`make bit mcs program`) is an alternative to the open-source one, s
 | know what the design does not do | [Limitations](limitations.md) |
 
 !!! info "Verified on the board"
-    The five original requirements, the UART bootloader, every single-core example
-    and the two-core test images have run on a Basys 3 Rev D. What is tested in
+    Booting from the flash, the UART bootloader, the examples (except `audio_dac`,
+    which needs a DAC) and the two-core test images have run on a Basys 3 Rev D. What is tested in
     simulation and what only on hardware is listed in [Verification status](verification.md).

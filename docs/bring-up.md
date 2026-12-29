@@ -34,7 +34,7 @@ revisions shipped a Spansion S25FL032P. Check the marking on the chip rather
 than assuming either.
 
 **The ISP's UART rate is fixed in the RTL, and it is not the console rate.**
-`rtl/bootfsm.v` runs its own `simpleuart` at `UART_DIV = 48` (DIV+2 clocks per
+`rtl/boot/bootfsm.v` runs its own `simpleuart` at `UART_DIV = 48` (DIV+2 clocks per
 bit: 1 Mbaud at 50 MHz), the rate `tools/isp.py` opens. A program's own console is a
 different thing: `uart_init()` (`fw/sdk/hal/uart/uart.h`) programs 115200 baud,
 and every example that prints calls it first. So a terminal that works for an

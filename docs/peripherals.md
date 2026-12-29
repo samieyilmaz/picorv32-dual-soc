@@ -4,7 +4,7 @@ Everything below the CPU address decode: each block's registers, pins and quirks
 
 ## Heap BRAM
 
-`0x30000000`–`0x30007FFF` is a second, independent `rtl/bram.v` instance
+`0x30000000`–`0x30007FFF` is a second, independent `rtl/mem/bram.v` instance
 (32 KB, the same module as the main BRAM in the [Memory map](memory-map.md), just instantiated again with its
 own `sel`/`ready`), dedicated to the heap and nothing else — no code,
 `.data`, `.bss` or stack is ever placed here. It is a separate block rather
@@ -12,10 +12,10 @@ than space carved out of the existing BRAM specifically so a runaway
 allocator can only run into its own region's unmapped catch-all (and get
 recorded by `BUSFAULT`), never corrupt `.data`/`.bss`/the stack.
 
-`fw/sdk/picorv_soc/linker/picorv_soc.ld` bounds the whole region with
+`fw/sdk/picorv32/picorv_soc.ld` bounds the whole region with
 `_heap_start`/`_heap_end` (asserted at link time to match `HEAP_BASE` in the [Memory map](memory-map.md))
 and defines no output section there — there is nothing to place at link
-time, only runtime allocations. `fw/sdk/picorv_soc/syscalls/syscalls.c`
+time, only runtime allocations. `fw/sdk/picorv_soc/syscalls.c`
 implements newlib-nano's `_sbrk()` as a bump allocator between those two
 symbols, plus `_write()` routed to the UART driver so `printf()` works
 too; both are opt-in per program via `picorv_executable()`'s `LIBC` flag
@@ -80,7 +80,7 @@ meson/ninja dependency), newlib-nano was kept as the simpler choice.
 
 ## GPIO
 
-Every plain pin on the board is one block, `rtl/gpio.v`: the LEDs, the slide
+Every plain pin on the board is one block, `rtl/gpio/gpio.v`: the LEDs, the slide
 switches, the buttons and the display's DC/RST pins. Each
 pin has a direction, an output latch, a sampled input and an optional edge
 interrupt, the way a microcontroller's GPIO port does. The instances differ only
@@ -124,7 +124,7 @@ changing different bits of one block in the same cycle lose neither change,
 because the block's arbiter serves them one after the other.
 
 **Direction is enforced in hardware.** Each instance names the pins that can ever
-drive (`OE_MASK` in `rtl/soc.v`), and `DIR` cannot set any other bit: a pad that
+drive (`OE_MASK` in `rtl/soc/soc.v`), and `DIR` cannot set any other bit: a pad that
 is input-only on the board, a switch, cannot be turned into an output by a stray
 write. The LED and display pins are outputs from reset, since their pads can only
 be outputs. A block whose pins may all drive (the generic case, `DIR_RESET` 0) comes
@@ -151,7 +151,7 @@ T3 T2 R3 W2 U1 T1 R2; `btnU btnL btnR btnD` → T18 W19 T17 U17.
 clears it. picorv32's external IRQ lines latch by default (`LATCHED_IRQ`): the core
 clears the serviced bits on entry and then immediately ORs the live `irq` input
 back in, so a level that is still high at that instant is re-latched before the
-handler ever runs, producing one spurious dispatch per real event. `rtl/soc.v` sets
+handler ever runs, producing one spurious dispatch per real event. `rtl/soc/tile.v` sets
 `.LATCHED_IRQ(32'h0000_0007)` so only the core-internal bits 0–2 (timer/ebreak/bus
 error, genuinely one-cycle events) keep that latching behaviour; bits 3–31,
 including `SWITCH` (3), `BUTTON` (4), `BUSFAULT` (5, below),
@@ -174,7 +174,7 @@ compound literal (`picorv_soc.h`), not a constant expression, so a pin built fro
 
 ## 7-segment display
 
-`SEG7` (`0x40020C00`, `rtl/seg7.v`) drives the Basys 3's built-in 4-digit
+`SEG7` (`0x40020C00`, `rtl/seg7/seg7.v`) drives the Basys 3's built-in 4-digit
 display — the common-anode multiplexed kind: all four digits share the 8
 segment cathode pins (A–G + DP, active low) and each digit has its own
 anode pin (active low, driven on the board through PNP transistors). Only
@@ -189,16 +189,14 @@ font is firmware's business (`fw/devices/seg7/`).
 |---|---|---|---|
 | `+0x0` | `DATA` | RW | one byte per digit, byte *n* = digit *n*, digit 0 = rightmost: bits `[8n+6:8n]` = segments A…G (bit 0 = A), bit `8n+7` = decimal point, 1 = lit. Reset value 0 = every digit dark |
 
-<div class="diagram" markdown="0">
---8<-- "docs/assets/diagrams/seg7.en.svg"
-</div>
+![7-segment scan timing](assets/diagrams/seg7.en.svg)
 
 Outputs are registered and reload only on a scan-strobe edge, so the
 anode/cathode pair hits the pins cleanly and a `DATA` store shows up at the
 next digit boundary (at most 1 ms later). The pads are active low, the
 register is active high: the inversion is in the block. The bus side is
 combinational and always ready, the same contract as the GPIO blocks
-(`rtl/gpio.v`). Pins
+(`rtl/gpio/gpio.v`). Pins
 (Basys 3 master XDC, all LVCMOS33): `seg_n[0]`…`seg_n[7]` (CA…CG, DP) →
 W7 W6 U8 V8 U5 V5 U7 V7; `an_n[0]`…`an_n[3]` (AN0…AN3) → U2 U4 V4 W4.
 
@@ -212,7 +210,7 @@ own symbols built from `SEG7_SEG_A`…`SEG7_SEG_DP`, and `seg7_clear()`; the
 
 ## SPI master (Pmod JA)
 
-`SPI` (`0x40021000`, `rtl/spi_master.v`) is a memory-mapped SPI master wired
+`SPI` (`0x40021000`, `rtl/spi/spi_master.v`) is a memory-mapped SPI master wired
 out to Pmod JA — unrelated to `spimemio` below, which is wired dedicated to
 the onboard boot flash and its own XIP/bitbang modes. It talks to whatever
 external SPI device (sensor, ADC, display, …) is plugged into JA. It only
@@ -285,10 +283,10 @@ bitbang mode uses via `SPIMEM_CFG_CSB`), so a multi-byte transfer is
 `CTRL |= CS; DATA = b0; rx0 = DATA; DATA = b1; rx1 = DATA; …; CTRL &= ~CS`.
 Since the byte-path write itself blocks, there is no busy flag to poll for
 it and no IRQ anywhere in this block. Internally, an
-`IDLE → SHIFT → DONE → IDLE` state machine (see `rtl/spi_master.v`'s header
+`IDLE → SHIFT → DONE → IDLE` state machine (see `rtl/spi/spi_master.v`'s header
 comment) latches the outgoing byte exactly once per transfer and asserts
 `mem_ready` for exactly the one cycle `DONE` is reached, the same
-one-cycle-transfer reasoning `rtl/soc.v`'s `BUSFAULT` section relies on;
+one-cycle-transfer reasoning `rtl/soc/soc.v`'s `BUSFAULT` section relies on;
 FIFO- and `RXN`-sourced bytes skip `DONE` entirely and reload the shift
 register on the previous byte's last edge.
 
@@ -303,7 +301,7 @@ already uses for `SWITCH`/`BUTTON`.
 ## SPI master #2 (Pmod JB)
 
 `SPI1` (`0x40021400`) is a second, independent instance of the exact same
-`rtl/spi_master.v` block as `SPI` above — same register layout, same
+`rtl/spi/spi_master.v` block as `SPI` above — same register layout, same
 `IDLE → SHIFT → DONE` shift engine, its own bus and its own CS bit —
 wired out to Pmod JB instead of JA. Pins (Pmod JB bottom row, same
 Digilent Pmod SPI / Type 2A order as JA, all LVCMOS33): `spi1_cs_n` → A14
@@ -317,7 +315,7 @@ below instead of being left free; JB9/JB10 are the only pins still free.
 
 ## I2C master (Pmod JB top row)
 
-`I2C` (`0x40022000`, `rtl/i2c_master.v`) is a memory-mapped I2C master
+`I2C` (`0x40022000`, `rtl/i2c/i2c_master.v`) is a memory-mapped I2C master
 wired out to Pmod JB's top row — unrelated to `SPI1` above, which owns
 JB's bottom row for the SD card. It is a from-scratch port of the
 *protocol* implemented by
@@ -334,9 +332,9 @@ is complete, so firmware never polls a busy flag.
 | `+0x0` | `DIV` | RW | clock divider: each internal phase lasts `DIV+1` clk cycles; a bit period is 2 phases, so `SCL ≈ SYS_CLK_HZ / (2*(DIV+1))` while shifting |
 | `+0x4` | `CTRL` | RW | bit0 `START` (self-clearing pulse: issues a START, or a repeated START if a transaction is already open — the write blocks until it's on the bus), bit1 `STOP` (same shape, issues a STOP), bit2 `NACK` (plain level — set before the *last* `DATA` read of a multi-byte read), bit3 `RXACK` (read-only — latched after every `DATA` *write*: 0 = the slave ACKed, 1 = it NACKed) |
 | `+0x8` | `DATA` | RW | write: transmit a byte MSB-first, then sample the slave's ACK/NACK into `CTRL.RXACK`. Read: receive a byte MSB-first, driving ACK (or NACK if `CTRL.NACK` is set) on the 9th clock. **Either direction blocks the bus** for the whole 9-clock exchange — the one register here where a plain bus *read* has a hardware side effect, the same shape `UART`'s `DATA` already has for receive |
-| `+0xC` | — | — | **Unmapped** — reserved for a future `STATUS`/IRQ register, deliberately not decoded (same convention as `SPI` `+0xC` above) |
+| `+0xC` | — | — | **Unmapped** — reserved for a future `STATUS`/IRQ register, deliberately not decoded (same convention as `UART` `+0x8`) |
 
-SCL and SDA are true open-drain (`rtl/i2c_master.v` only ever drives a
+SCL and SDA are true open-drain (`rtl/i2c/i2c_master.v` only ever drives a
 line low or releases it, relying on an external pull-up to bring it
 high) — there is no clock-stretching support, matching the ported
 reference. A write transaction to an 8-bit-sub-address device is:
@@ -387,7 +385,7 @@ exists for the display's non-SPI control pins that ride on the JA header, i.e. a
 ST7789 display's DC (data/command select) and RST (hardware reset) lines: **not**
 part of the SPI protocol `SPI` shifts, so they were pulled out of `spi_master.v`'s
 `CTRL` register into their own block instead of overloading it. `SPI` and
-`JA_GPIO` stay two separate hardware blocks at their own bases in `rtl/soc.v`, but
+`JA_GPIO` stay two separate hardware blocks at their own bases in `rtl/soc/soc.v`, but
 `picorv_soc.h` bundles both pointers as one `JA` handle (`JA.spi`, `JA.gpio`) since
 Pmod JA is fully committed to this one display and there is no reason to thread the
 two peripherals through software separately. Bit 0 is `DC`, bit 1 is `RST`: direct
@@ -399,7 +397,7 @@ Pins: `JA_GPIO`'s `OUT` drives JA's top row, `ja_gpio_dc` → H1 (JA7),
 (`K_DC`, `K_RST`) and calls `gpio_pin_set()`/`gpio_pin_clear()`.
 
 `fw/examples/st7789/` drives a 240×240 ST7789 panel through
-`fw/devices/st7789/st7789.h` — a plain-C port of a reference C++ driver (init
+`fw/devices/st7789/st7789.h` — a plain-C port of an earlier C++ driver of the same author (init
 sequence, font table and row-buffer/flush strategy kept as-is; the `ISPI`/
 `IGPIO`/`IClock` interfaces it used are dropped, since this driver only
 ever talks to the one display hardwired to `JA.spi`/`JA.gpio` (Pmod JA), so
@@ -412,8 +410,7 @@ clock.
 
 `st7789_draw_image()` streams a full-screen 240×240 RGB565 frame (115200
 bytes) straight to the panel via RAMWR's own auto-increment addressing,
-but it needs the whole frame already sitting in memory — fine for the
-example's own demo image, small enough to live in flash. A source that
+but it needs the whole frame already sitting in memory, for example in flash. A source that
 can't hand over all 115200 bytes at once (see
 [SD card slideshow](#sd-card-slideshow-pmod-ja--pmod-jb) below, reading
 one off an SD card in small chunks) instead uses the lower-level pair
@@ -479,7 +476,7 @@ here before `LIBC` was changed to require nano outright — has a
 pointer alignment first, on the general RISC-V assumption that a
 misaligned load either works or gets transparently emulated. Neither is
 true on this bare picorv32 core: `CATCH_MISALIGN` traps it as a bus error
-(see `BusError_IRQn` above) instead, and with no OS-level emulation and
+(IRQ 2, `BusError`) instead, and with no OS-level emulation and
 no `IRQ_EnableIRQ()` call in this example, that trap just stalls the CPU
 forever with nothing reported over UART — indistinguishable from a dead
 SPI bus except that it reproduced 100% of the time at that exact call,
@@ -547,7 +544,7 @@ interleaved with the flash config register):
 | `+0x4` | `DATA` | RW | write: transmit one byte; read: received byte, or `0xFFFFFFFF` if none is waiting |
 | `+0x8` | — | — | **reserved for a future `STATUS` register — deliberately not decoded** |
 
-`+0x8` is left out of `rtl/soc.v`'s decode on purpose: `reg_div_sel` and
+`+0x8` is left out of `rtl/soc/soc.v`'s decode on purpose: `reg_div_sel` and
 `reg_dat_sel` only claim `+0x0` and `+0x4`, so an access to `+0x8` — like
 every other offset inside UART's 1 KB slot — falls through to `unmapped_sel`
 and is caught by `BUSFAULT` (IRQ 5, see [Bus fault recorder](#bus-fault-recorder)) instead of quietly reading zero.
@@ -559,7 +556,7 @@ silent, always-zero one that looks like a real value.
 
 ## Bus fault recorder
 
-`BUSFAULT` (`0xE000ED00`, IRQ 5, `rtl/busfault.v`) is not a GPIO
+`BUSFAULT` (`0xE000ED00`, IRQ 5, `rtl/soc/busfault.v`) is not a GPIO
 instance — it has no debounce and nothing to sample — but it is decoded like
 every other peripheral: a 16-byte exact-size window at the top of the map:
 
@@ -578,24 +575,24 @@ clear is not lost.
 
 The one thing this block depends on that the GPIO blocks do not: its `fault`
 input must be asserted for **exactly one clock per faulting transaction**, or
-a single stray access could be double-counted as an overflow. `rtl/soc.v`
+a single stray access could be double-counted as an overflow. `rtl/soc/tile.v`
 guarantees this by deriving the strobe from its own `mem_ready`
 (`unmapped_sel && mem_ready`) rather than the raw address decode — see the
 comment beside that wire for why picorv32's registered `mem_valid` makes that
-exactly one cycle. `sim/tb_busfault.v` (`make simbusfault`) proves the
+exactly one cycle. `sim/soc/tb_busfault.v` (`make simbusfault`) proves the
 consequence directly: a single fault leaves the overflow bit clear.
 
 `BUSFAULT->PEND` is sticky across the bootloader-to-app jump and is
 deliberately **not** cleared by `SystemInit()` — see the comment there
-(`fw/sdk/picorv_soc/system/system.c`): a fault the boot ROM
+(`fw/sdk/picorv32/system.c`): a fault the boot ROM
 caused is real information an app should see, not something to paper over.
 `make simisp` confirms the bootloader itself causes zero unmapped accesses,
 so this never fires in practice.
 
 ## IPC block
 
-The inter-core block (`0x40030000`, `rtl/ipc.v`, IRQ 6 and 7, shared by both
-cores behind its own `rtl/arb2.v`) is what the two tiles talk through; the
+The inter-core block (`0x40030000`, `rtl/soc/ipc.v`, IRQ 6 and 7, shared by both
+cores behind its own `rtl/bus/arb2.v`) is what the two tiles talk through; the
 design rationale, the two API layers built on it and the ownership model are
 in [Dual-core design](dual-core-design.md), and the drivers in
 `fw/sdk/hal/ipc/ipc.h`. Its registers, as built:
@@ -628,7 +625,7 @@ writes `ACCESS[d]` for each peripheral (UART 0, LED 1, switches 2, buttons 3,
 values in `ipc.h`), locks the assignment, and starts core1. After reset every
 peripheral is core0's, so a program that never calls `ipc_setup()` behaves
 exactly like the single-core SoC. The mask is **enforced in the uncore,
-before the peripheral's arbiter** (`rtl/soc.v`, "Peripheral ownership"): an
+before the peripheral's arbiter** (`rtl/soc/soc.v`, "Peripheral ownership"): an
 access by a core the mask does not allow never touches the peripheral and
 never waits for the other core — it is acknowledged like an unmapped access
 (reads return 0, writes are dropped) and recorded in that core's own
@@ -638,7 +635,7 @@ core1's bit takes effect for its next access to that peripheral — one already
 in flight is let finish, the same rule as the stop handshake below.
 
 **Refusals inside the block.** The IPC block refuses with `err` (which
-`rtl/soc.v` ORs into that tile's `ext_unmapped`, so the access is acknowledged
+`rtl/soc/soc.v` ORs into that tile's `ext_unmapped`, so the access is acknowledged
 and the requesting core's BUSFAULT records it): a write by core1 to any of the
 core0-only registers, a write by core0 to `C1_STATUS`, and any offset in the
 4 KB window that is no register (an unimplemented IPC offset faults like an
@@ -666,7 +663,7 @@ is held survive until it runs.
 
 ## DMA engine
 
-`0x40040000` (`rtl/dma.v`, 256 bytes, open to both cores, `IRQ 8`). Four
+`0x40040000` (`rtl/dma/dma.v`, 256 bytes, open to both cores, `IRQ 8`). Four
 channels; the design, the rules a user must keep and the verification are in
 [DMA engine](dma-design.md), the driver in `fw/sdk/hal/dma/dma.h`. Word accesses
 only (a write without all four byte strobes is ignored). Channel *n* at

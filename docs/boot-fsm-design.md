@@ -3,7 +3,7 @@
 Status: **the bootloader.** There is no firmware bootloader any more: the
 C program (fw/boot's boot.c + flash_spi.c + its startup and linker script)
 is deleted, the `HW_BOOT` selector with it, and every build -- sim, Vivado,
-open-source -- boots through `rtl/bootfsm.v`. From power-on the FSM owns
+open-source -- boots through `rtl/boot/bootfsm.v`. From power-on the FSM owns
 the board with both tiles held in reset, drives the UART and the flash
 bit-bang through spimemio's CFG register, and releases core 0 into the
 trampoline (`fw/boot/trampoline.S`, ~40 words, the whole ROM image) only
@@ -39,7 +39,8 @@ serialises the observation, so the mutation list was reframed to the
 variant that has teeth (entry never published), which is caught.
 
 The page below is kept as the design record of how and why, including the
-rollout history and the measured cost (+~3,150 LUTs, -2 RAMB36E1: with a
+rollout history (`ossbit` in it is the open-source yosys/nextpnr build used at
+the time, since replaced by `make bit`) and the measured cost (+~3,150 LUTs, -2 RAMB36E1: with a
 ~40-word ROM image yosys maps the boot ROM to distributed logic; Fmax
 66.7 MHz, compressed bitstream 1,406,460 bytes).
 
@@ -49,7 +50,7 @@ Move the UART in-system programmer out of firmware and into its own RTL block,
 so that at power-on **no CPU is involved in booting until the boot decision is
 final**:
 
-- `rtl/bootfsm.v` owns the 2 s sync window, the ISP wire protocol
+- `rtl/boot/bootfsm.v` owns the 2 s sync window, the ISP wire protocol
   (sync/`I`/`E`/`F`/`W`/`C`/`G`), CRC32, the flash operations and the
   canary check -- the whole of today's `fw/boot/boot.c` + `flash_spi.c`.
 - Both tiles are held in reset while the FSM works; the FSM releases core 0
@@ -119,10 +120,10 @@ power-on -> CPU out of reset           power-on -> tiles HELD in reset
    100 MHz osc -> MMCM -> 50 MHz clk ; btnC -> resetn
         |
  +------v---------------------------------------------------------------+
- | rtl/soc.v                                                            |
+ | rtl/soc/soc.v                                                            |
  |                                                                      |
  |  +-------------------+        muxes while boot_active is high:      |
- |  | rtl/bootfsm.v     |  ser_tx  <---- FSM's private simpleuart      |
+ |  | rtl/boot/bootfsm.v     |  ser_tx  <---- FSM's private simpleuart      |
  |  |  (new)            |  SPICFG  <---- FSM drives spimemio's bitbang  |
  |  |                   |  LEDs    <---- LD14 blink (programmer mode)   |
  |  |  window/sync FSM  |                                                |
@@ -205,7 +206,7 @@ later; harmless.
   `flash_release()`, so the app's first window fetch meets the controller in
   its normal state.
 
-## `rtl/bootfsm.v` -- module breakdown
+## `rtl/boot/bootfsm.v` -- module breakdown
 
 One clock (50 MHz), one reset domain (resetn). All counters are plain cycle
 counters; nothing is timing-critical against the wire.
@@ -276,7 +277,7 @@ ACK `0x06`, NAK `0x15`.
     to be a hazard at all: `cpu_release` rises only after both registers
     hold their final values, so the trampoline can never observe the
     intermediate order -- the mutation was reframed accordingly.
-- **`sim/tb_isp.v` is mostly reusable** -- its harness (the bit-banged UART
+- **`sim/soc/tb_isp.v` is mostly reusable** -- its harness (the bit-banged UART
   host, `spiflash_rw.v`, the check discipline) drives wires, not bootloader
   internals. Check list changes:
   - check1 becomes: through the whole window, tile 0 never left reset and no

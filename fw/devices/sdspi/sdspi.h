@@ -77,7 +77,7 @@ sdspi_status_t sdspi_stream_end(void);
 /* Where a block goes decides who moves it. A buffer in shared memory (the
  * mailbox RAM: __SHARED_BSS, or any array placed there) is filled by the DMA
  * engine, the CPU free while it runs; a buffer anywhere else (a core's private
- * RAM, an unaligned pointer) is filled by the CPU, as before. FatFs passes the
+ * RAM, an unaligned pointer) is filled by the CPU. FatFs passes the
  * caller's buffer straight through for a sector-aligned read, so a program that
  * reads a file into a shared buffer gets the DMA path with no change.
  *

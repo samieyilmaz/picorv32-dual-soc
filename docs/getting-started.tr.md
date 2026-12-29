@@ -16,7 +16,7 @@ kontrol listesi. Her adım, onu açıklayan sayfaya bağlanır.
 - **JP1 atlama teli QSPI konumunda** olmalı; böylece FPGA açılışta kendini flash'tan
   yapılandırır. (JTAG konumunda kart bir programcı bekler.)
 - PROG/UART yazılı micro-USB portu gereken tek kablodur. İki seri-port benzeri kanallı
-  tek bir FT2232 olarak görünür: JTAG (`openFPGALoader` kullanır) ve
+  tek bir FT2232 olarak görünür: JTAG (Vivado kullanır) ve
   `/dev/ttyUSB1` üzerindeki UART (`tools/isp.py` kullanır; seninki farklıysa
   `make`'e `PORT=...` ver).
 - **btnC** reset düğmesidir. Reset, boot FSM'ini yeniden başlatır ve `make isp` için
@@ -29,12 +29,8 @@ kontrol listesi. Her adım, onu açıklayan sayfaya bağlanır.
 | yazılım | rv32im/ilp32 bare-metal GCC; CMake >= 3.20; make; Python 3 | `make firmware` ([Yazılım](software.md#toolchain)) |
 | `printf`/`malloc` ile yazılım | aynı hedef için derlenmiş newlib-nano | `heap`, `slideshow`, `audio_dac` |
 | simülasyon | iverilog (12.0 denendi), Verilator >= 5 (`--timing`; 5.046 denendi) | `make sim*` |
-| bitstream | yosys, openXC7 nextpnr, prjxray, bir Python venv | `make ossbit` ([Açık kaynak akış](open-source-flow.md#setting-it-up)) |
-| programlama | openFPGALoader | `make ossprogram`, `make ossflash` |
+| bitstream, programlama | Vivado (2026.1 denendi), `PATH`'te ya da `VIVADO_DIR=<kurulum dizini>` ile | `make bit mcs program` ([Derleme ve programlama](build.md)) |
 | uygulama yükleme | `pyserial` kurulu Python 3 | `make isp` ([Sistem içi programlama](in-system-programming.md)) |
-
-Vivado **isteğe bağlıdır**: `make bit mcs program` ona ihtiyaç duyan alternatif bir
-akıştır ([Derleme ve programlama](build.md)); varsayılan `make` onu kullanmaz.
 
 ## Adımların sırası
 
@@ -46,16 +42,14 @@ akıştır ([Derleme ve programlama](build.md)); varsayılan `make` onu kullanma
    `python3 tools/isp.py --selftest` `PASS` yazdırmalı. Bkz.
    [Doğrulama durumu](verification.md).
 2. **Derle.** `make`, `build/fw/` altındaki tüm yazılım imajlarını ve
-   `build/top_oss.bit` bitstream'ini üretir (bitstream için yaklaşık 1,5 dakika).
-3. **İlk çalıştırma, kalıcı bir şey yok.** Kartı tak, aç, sonra `make ossprogram`.
-   Bu, bitstream'i uçucu yapılandırma belleğine yükler ve flash'a dokunmaz. Flash'ta
-   uygulama yoksa bootloader programcı olarak kalır ve **LD14 yanıp söner**.
+   `build/top.bit` bitstream'ini üretir (bitstream için 3-4 dakika).
+3. **Bitstream'i flash'a yaz.** Kartı tak, aç, `make mcs program` çalıştır, sonra kartı
+   kapatıp aç. Flash'ta uygulama yoksa bootloader programcı olarak kalır ve **LD14
+   yanıp söner**.
 4. **Uygulama yükle.** `make isp APP=blink`, sonra istenince **btnC**'ye bas. İyi bir
    çalıştırma `CRC OK` ile biter ve LED'ler yürümeye başlar (çıktı ayrıca flash'ın JEDEC
-   ID'sini de gösterir, Rev D'de `0x1620c2`).
-5. **Kalıcı yap.** `make ossflash` bitstream'i flash'a yazar ve doğrulamak için geri
-   okur. Kartın gücünü kapatıp aç: kendini yapılandırır, 2 sn bootloader çalıştırır,
-   sonra uygulamayı flash'tan başlatır.
+   ID'sini de gösterir, Rev D'de `0x1620c2`). Bundan sonra kart, açıldıktan 2 sn sonra bu
+   uygulamayı kendisi başlatır.
 
 Bir adım başarısız olursa, [Bring-up notları](bring-up.md) şimdiye kadar bulunan kart
 seviyesindeki tuzakları listeler, [Boot ve flash düzeni](boot-and-flash.md) boot

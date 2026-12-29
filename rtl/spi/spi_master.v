@@ -23,8 +23,8 @@
  *   +0x4  CTRL   RW  bit0 CPOL, bit1 CPHA (standard SPI mode 0-3), bit2 CS
  *                    (1 = assert chip select -- drives spi_cs_n low). Bits
  *                    31:3 reserved, read 0. Reset 0 (mode 0, CS deasserted).
- *                    An attached display's DC/RST control pins are NOT here
- *                    any more -- they are plain GPIO, unrelated to the SPI
+ *                    An attached display's DC/RST control pins are NOT
+ *                    here -- they are plain GPIO, unrelated to the SPI
  *                    protocol this block shifts, and live in rtl/gpio/gpio.v
  *                    instead (JA_GPIO in rtl/soc/soc.v).
  *   +0x8  DATA   RW  write: shift wdata[7:0] out MSB-first while shifting a
@@ -39,10 +39,7 @@
  *                    ever hits (see "two paths" below).
  *   +0xC  STATUS RO  bit0 busy (engine shifting, or TX FIFO nonempty, or an
  *                    RXN count outstanding), bits[12:7] TX FIFO byte count,
- *                    bits[21:16] RX FIFO byte count, the rest read 0. This
- *                    is the slot the original design reserved -- it was
- *                    deliberately undecoded (BUSFAULT) until this FIFO/burst
- *                    revision filled it, exactly like UART_BASE+0x8 still is.
+ *                    bits[21:16] RX FIFO byte count, the rest read 0.
  *   +0x10 TXW    W   write: push 4 bytes into the TX FIFO, wdata[7:0] first
  *                    (memory order of a little-endian lw, so firmware copies
  *                    a word straight out of a buffer). The bus stalls
@@ -75,8 +72,8 @@
  * the same shift engine, and each received byte lands in exactly one place:
  *
  *   - a byte started by a DATA write sends its response to rx_sr only (the
- *     DATA read then returns it, no FIFO involvement) -- command/token
- *     traffic stays byte-for-byte identical to the pre-FIFO block;
+ *     DATA read then returns it, no FIFO involvement), for
+ *     command/token traffic;
  *   - a byte started by the FIFO engine (TXW queued, or an RXN dummy)
  *     sends its response to the RX FIFO.
  *

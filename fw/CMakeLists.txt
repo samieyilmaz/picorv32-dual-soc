@@ -25,7 +25,7 @@
 # The actual build-a-program-and-turn-it-into-images recipe
 # (picorv_executable()/picorv_image()) lives in sdk/cmake/picorv-sdk.cmake, not
 # here. boot/, dualcore/ and examples/ include() it themselves, same as an external
-# consumer would -- this file only holds what's genuinely specific to *our*
+# consumer would -- this file only holds what's genuinely specific to this
 # build: the five subdirectories and the convenience target the outer
 # Makefile drives.
 #

@@ -1,7 +1,6 @@
 /* UART output helpers for the simpleuart in rtl/soc/soc.v. No '/' or '%'
  * anywhere in the printers: they are repeated subtraction against a
- * power-of-ten table, not a divide-hardware limitation any more (this build
- * is rv32im) -- it stays that way so these helpers keep working from any
+ * power-of-ten table, although the core has a divider (rv32im), so that these helpers keep working from any
  * context, including one where hardware div's variable latency or a libgcc
  * call would be unwelcome. */
 
@@ -9,10 +8,8 @@
 #include "hal/clock/clock.h"
 
 /* The DIV register value uart_init() programs. A build that needs another
- * rate defines UART_DIV_VAL for this file (the old firmware bootloader did,
- * with -DUART_DIV_VAL=48u: 1 Mbaud at 50 MHz, since the UART runs DIV+2
- * clocks per bit). The default is resolved at
- * compile time, so the divide is constant-folded (no libgcc divide). */
+ * rate defines UART_DIV_VAL for this file (48 is 1 Mbaud at
+ * 50 MHz: a bit is DIV+2 clocks). The default is resolved at compile time, so the divide is constant-folded (no libgcc divide). */
 #ifndef UART_DIV_VAL
 #define UART_DIV_VAL CLOCK_UART_DIV(SYS_CLK_HZ, UART_BAUD)
 #endif

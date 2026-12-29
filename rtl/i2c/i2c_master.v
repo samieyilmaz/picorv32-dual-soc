@@ -41,7 +41,7 @@
  *                   byte). A CTRL write that sets neither bit0 nor bit1
  *                   (e.g. only touching NACK) never engages the state
  *                   machine at all and is a plain single-cycle write, same
- *                   as spi_master.v's CTRL always was. Bits 31:4 reserved,
+ *                   as spi_master.v's CTRL. Bits 31:4 reserved,
  *                   read 0.
  *   +0x8  DATA  RW  write: transmit wdata[7:0] MSB-first (an address byte
  *                   formed by the caller as (addr7<<1)|rw, or a data
@@ -107,8 +107,8 @@
  * repeated START from a parked bus: SDA is released while SCL is still
  * held low (START_A), SCL is released only once SDA has had its phase to
  * rise (START_B), and only then does SDA fall while SCL is high (START_C,
- * the edge). Releasing both from the parked state in one clock, as an
- * earlier version did, let the two pull-ups race: a slave whose SCL
+ * the edge). Releasing both from the parked state in one clock
+ * would let the two pull-ups race: a slave whose SCL
  * crosses VIH first observes SDA rising while SCL is high -- a STOP -- in
  * the middle of what was meant to be a repeated START.
  *

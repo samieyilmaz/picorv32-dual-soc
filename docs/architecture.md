@@ -8,9 +8,7 @@ flash layout are in [Boot and flash layout](boot-and-flash.md).
 
 ## Block diagram
 
-<div class="diagram" markdown="0">
---8<-- "docs/assets/diagrams/system.en.svg"
-</div>
+![Block diagram of the SoC](assets/diagrams/system.en.svg)
 
 Everything the CPU can reach is on one 32-bit bus; what is arbitrated and what
 is not changed with the dual-core work (see
@@ -23,7 +21,7 @@ cores reaching different shared slaves proceed in parallel; reaching the same
 one, one waits (`mem_ready` low). The flash is reached two ways: memory-mapped
 (through `flash_cache` and `spimemio`, used for execute-in-place) and by
 bit-banging the SPI pins through the `SPICFG` register (used only by the
-hardware bootloader, `rtl/bootfsm.v`, see [In-system programming](in-system-programming.md)).
+hardware bootloader, `rtl/boot/bootfsm.v`, see [In-system programming](in-system-programming.md)).
 
 Inside a tile the CPU decodes its own RAM, heap, flash cache and BUSFAULT locally
 (exact-size regions, `unmapped_sel` for the rest) and forwards every other address
@@ -36,25 +34,25 @@ has the rationale and the access rules.
 | File | Role |
 |---|---|
 | `board/basys3/top.v` | Board top level: MMCM, reset, STARTUPE2, QSPI IOBUFs, all pin ports |
-| `rtl/soc.v` | Uncore: `bootfsm`, boot ROM, peripherals, `spimemio`/`SPICFG`, decode and read-data mux for the shared slaves, the access-mask enforcement and the two arbiters below; instantiates the two tiles |
-| `rtl/tile.v` | CPU tile: picorv32, main and heap BRAM, `flash_cache`, BUSFAULT, the tile-local decode; forwards every other address to the uncore |
-| `rtl/arb2.v` | 2:1 round-robin arbiter, one in front of every shared slave but the three below (`arb3`); serves one transaction at a time and never lets either core starve the other |
-| `rtl/arb3.v` | 3:1 round-robin arbiter, `arb2` with the DMA engine as a third master; in front of the two SPI blocks and the mailbox RAM, the only slaves the engine reaches |
-| `rtl/dma.v` | DMA engine: four channels, one bus-master port, paced by the SPI FIFOs' data requests; see [DMA engine](dma-design.md) |
-| `rtl/arb_flash.v` | Round-robin arbiter between the two tiles' `flash_cache` misses, in front of `spimemio` |
-| `rtl/ipc.v` | IPC block: `CORE_ID`, 16 hardware locks, two 32-word FIFOs, doorbell, core1 run/entry with the stop handshake, `IRQ_ROUTE`, `ACCESS`; see [Dual-core design](dual-core-design.md) and [Peripherals](peripherals.md#ipc-block) |
+| `rtl/soc/soc.v` | Uncore: `bootfsm`, boot ROM, peripherals, `spimemio`/`SPICFG`, decode and read-data mux for the shared slaves, the access-mask enforcement and the two arbiters below; instantiates the two tiles |
+| `rtl/soc/tile.v` | CPU tile: picorv32, main and heap BRAM, `flash_cache`, BUSFAULT, the tile-local decode; forwards every other address to the uncore |
+| `rtl/bus/arb2.v` | 2:1 round-robin arbiter, one in front of every shared slave but the three below (`arb3`); serves one transaction at a time and never lets either core starve the other |
+| `rtl/bus/arb3.v` | 3:1 round-robin arbiter, `arb2` with the DMA engine as a third master; in front of the two SPI blocks and the mailbox RAM, the only slaves the engine reaches |
+| `rtl/dma/dma.v` | DMA engine: four channels, one bus-master port, paced by the SPI FIFOs' data requests; see [DMA engine](dma-design.md) |
+| `rtl/bus/arb_flash.v` | Round-robin arbiter between the two tiles' `flash_cache` misses, in front of `spimemio` |
+| `rtl/soc/ipc.v` | IPC block: `CORE_ID`, 16 hardware locks, two 32-word FIFOs, doorbell, core1 run/entry with the stop handshake, `IRQ_ROUTE`, `ACCESS`; see [Dual-core design](dual-core-design.md) and [Peripherals](peripherals.md#ipc-block) |
 | `rtl/vendor/picorv32.v` | The CPU (unmodified upstream, ISC) |
 | `rtl/vendor/spimemio.v` | QSPI flash controller: memory-mapped reads plus a bit-bang mode (unmodified upstream) |
 | `rtl/vendor/simpleuart.v` | UART (unmodified upstream) |
-| `rtl/flash_cache.v` | Read-only 8 KB 4-way cache in front of `spimemio`; see [Flash cache](flash-cache.md) |
-| `rtl/bram.v` | byte-write-enabled block RAM; instantiated twice per tile (main RAM 32 KB, heap 32 KB) |
-| `rtl/bootfsm.v` | The hardware ISP bootloader: holds both tiles in reset, owns the UART and the flash bit-bang through `SPICFG`, releases core 0 into the trampoline once the boot decision is made; see [Hardware bootloader](boot-fsm-design.md) |
-| `rtl/bootrom.v` | 8 KB read-only ROM, initialised from `build/fw/trampoline.hex` at synthesis (the trampoline and core 1's stub, about 40 words); dual-ported, one read port per tile |
-| `rtl/gpio.v` | General-purpose I/O block: per-pin direction, atomic output set/clear/toggle, optional debounce, per-pin edge interrupts. One block for the LEDs, switches, buttons, the display's DC/RST pins; see [Peripherals](peripherals.md#gpio) |
-| `rtl/seg7.v` | 4-digit multiplexed 7-segment scanner: raw segment byte per digit, the font is firmware |
-| `rtl/spi_master.v` | SPI master; instantiated twice (Pmod JA and Pmod JB) |
-| `rtl/i2c_master.v` | I2C master, open-drain (Pmod JB top row) |
-| `rtl/busfault.v` | Latches the first access to an unmapped address and raises IRQ 5 |
+| `rtl/flash/flash_cache.v` | Read-only 8 KB 4-way cache in front of `spimemio`; see [Flash cache](flash-cache.md) |
+| `rtl/mem/bram.v` | byte-write-enabled block RAM; instantiated twice per tile (main RAM 32 KB, heap 32 KB) |
+| `rtl/boot/bootfsm.v` | The hardware ISP bootloader: holds both tiles in reset, owns the UART and the flash bit-bang through `SPICFG`, releases core 0 into the trampoline once the boot decision is made; see [Hardware bootloader](boot-fsm-design.md) |
+| `rtl/soc/bootrom.v` | 8 KB read-only ROM, initialised from `build/fw/trampoline.hex` at synthesis (the trampoline and core 1's stub, about 40 words); dual-ported, one read port per tile |
+| `rtl/gpio/gpio.v` | General-purpose I/O block: per-pin direction, atomic output set/clear/toggle, optional debounce, per-pin edge interrupts. One block for the LEDs, switches, buttons, the display's DC/RST pins; see [Peripherals](peripherals.md#gpio) |
+| `rtl/seg7/seg7.v` | 4-digit multiplexed 7-segment scanner: raw segment byte per digit, the font is firmware |
+| `rtl/spi/spi_master.v` | SPI master; instantiated twice (Pmod JA and Pmod JB) |
+| `rtl/i2c/i2c_master.v` | I2C master, open-drain (Pmod JB top row) |
+| `rtl/soc/busfault.v` | Latches the first access to an unmapped address and raises IRQ 5 |
 
 ## Bus protocol
 
@@ -67,7 +65,7 @@ The CPU's native memory interface, unchanged:
   SoC. An address that matches nothing hits `unmapped_sel`.
 - **Every access is acknowledged, always.** Unmapped reads return zero and
   unmapped writes are dropped, but `mem_ready` still rises, so a stray pointer
-  cannot hang the core; `rtl/busfault.v` records the first such address and
+  cannot hang the core; `rtl/soc/busfault.v` records the first such address and
   raises IRQ 5 instead (see [The NULL guard band](memory-map.md#the-null-guard-band)).
   Writes into the read-only boot ROM and flash window are likewise dropped but
   acknowledged.
@@ -96,15 +94,13 @@ The CPU's native memory interface, unchanged:
   clock is stable before the CPU first fetches. `btnC` is therefore a full
   reset: `bootfsm` starts over and reopens its 2 s sync window.
 - **Flash clock:** on 7-series the CCLK pin cannot be driven as ordinary I/O;
-  `STARTUPE2` routes `flash_clk` to it (`USRCCLKO`, `USRCCLKTS` tied 0). This
-  primitive is also why the open-source flow needs the openXC7 fork of nextpnr,
-  see [Open-source flow](open-source-flow.md).
+  `STARTUPE2` routes `flash_clk` to it (`USRCCLKO`, `USRCCLKTS` tied 0).
 - **QSPI data lines:** four `IOBUF`s turn `spimemio`'s `oe`/`do`/`di` triplets
   into the bidirectional pins `QspiDB[3:0]`; chip select is a plain output.
 
 ## CPU configuration
 
-picorv32 as instantiated in `rtl/soc.v`:
+picorv32 as instantiated in `rtl/soc/tile.v`:
 
 | Parameter | Value | Why |
 |---|---|---|

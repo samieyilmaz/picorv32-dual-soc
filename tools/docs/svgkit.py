@@ -32,6 +32,7 @@ PALETTE = {
 
 def _style():
     rules = [
+        ".dg .bg{fill:#fff}",   # as an image; extra.css clears it on the site
         ".dg text{font-family:Roboto,'Segoe UI',system-ui,sans-serif;fill:#1f2937}",
         ".dg .t{font-size:13.5px;font-weight:600}",
         ".dg .s{font-size:10.5px;fill:#4b5563}",
@@ -134,5 +135,6 @@ class Svg:
             '<path class="mk" d="M0,0 L10,5 L0,10 z"/></marker>'
             '<marker id="dg-ms" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">'
             '<path class="mk" d="M0,0 L10,5 L0,10 z"/></marker>'
-            '</defs>')
+            '</defs>'
+            f'<rect class="bg" width="{self.w}" height="{self.h}"/>')
         return head + "".join(self.parts) + "</svg>"
