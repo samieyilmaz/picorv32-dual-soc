@@ -76,7 +76,7 @@ static inline uint32_t dma_addr(const void *p)
 {
     /* A function rather than a cast at the call sites so that the host-side
      * tests, where a pointer is 64 bits and the "mailbox" is an array, can say
-     * otherwise (sim/host/hal/dma/dma.h). */
+     * otherwise (sim/sdcard/host/hal/dma/dma.h). */
     return (uint32_t)(uintptr_t)p;
 }
 

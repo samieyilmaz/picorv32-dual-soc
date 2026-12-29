@@ -8,25 +8,25 @@ set outdir $root/build
 file mkdir $outdir
 
 read_verilog [list \
-    $root/rtl/vendor/picorv32.v   \
-    $root/rtl/vendor/spimemio.v   \
-    $root/rtl/vendor/simpleuart.v \
-    $root/rtl/bram.v              \
-    $root/rtl/bootrom.v           \
-    $root/rtl/flash_cache.v       \
-    $root/rtl/arb_flash.v         \
-    $root/rtl/arb2.v              \
-    $root/rtl/arb3.v              \
-    $root/rtl/dma.v               \
-    $root/rtl/ipc.v               \
-    $root/rtl/gpio.v              \
-    $root/rtl/busfault.v          \
-    $root/rtl/seg7.v              \
-    $root/rtl/spi_master.v        \
-    $root/rtl/i2c_master.v        \
-    $root/rtl/tile.v              \
-    $root/rtl/bootfsm.v           \
-    $root/rtl/soc.v               \
+    $root/rtl/vendor/picorv32.v          \
+    $root/rtl/vendor/spimemio.v          \
+    $root/rtl/vendor/simpleuart.v        \
+    $root/rtl/mem/bram.v          \
+    $root/rtl/soc/bootrom.v         \
+    $root/rtl/flash/flash_cache.v \
+    $root/rtl/bus/arb_flash.v       \
+    $root/rtl/bus/arb2.v          \
+    $root/rtl/bus/arb3.v            \
+    $root/rtl/dma/dma.v           \
+    $root/rtl/soc/ipc.v             \
+    $root/rtl/gpio/gpio.v         \
+    $root/rtl/soc/busfault.v        \
+    $root/rtl/seg7/seg7.v         \
+    $root/rtl/spi/spi_master.v    \
+    $root/rtl/i2c/i2c_master.v    \
+    $root/rtl/soc/tile.v            \
+    $root/rtl/boot/bootfsm.v      \
+    $root/rtl/soc/soc.v             \
     $root/board/basys3/top.v    ]
 
 read_xdc $root/board/basys3/basys3.xdc
@@ -35,7 +35,7 @@ read_xdc $root/board/basys3/basys3.xdc
 # from a plain NAME=value; adding literal quote characters around the path
 # here would put them IN the string and break $readmemh in synthesis.
 # The image is the trampoline ROM (fw/boot/trampoline.S): the ISP protocol
-# itself lives in rtl/bootfsm.v (docs/boot-fsm-design.md).
+# itself lives in rtl/boot/bootfsm.v (docs/boot-fsm-design.md).
 set bootrom_hex $outdir/fw/trampoline.hex
 if {![file exists $bootrom_hex]} {
     puts "ERROR: $bootrom_hex not found -- run 'make trampoline_image' first"

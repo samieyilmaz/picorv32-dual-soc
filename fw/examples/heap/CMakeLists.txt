@@ -1,4 +1,4 @@
-# heap: malloc()/free() against the dedicated HEAP BRAM (rtl/soc.v
+# heap: malloc()/free() against the dedicated HEAP BRAM (rtl/soc/soc.v
 # HEAP_BASE), printf() over the UART console. The only example that opts
 # into picorv_executable()'s LIBC flag -- see picorv-sdk.cmake for what that
 # links in.

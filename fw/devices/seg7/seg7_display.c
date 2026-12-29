@@ -1,11 +1,11 @@
 /* The font and number formatting for the Basys 3's 4-digit 7-segment
- * display, on top of the raw scanner in hal/seg7/. The block in rtl/seg7.v
+ * display, on top of the raw scanner in hal/seg7/. The block in rtl/seg7/seg7.v
  * takes one raw byte per digit and scans them; everything about what a
  * digit looks like is decided here, so a new symbol or a different panel
  * needs no hardware change.
  *
  * Pattern byte: bit 0..6 = segments A..G, bit 7 = decimal point, 1 = lit,
- * the layout rtl/seg7.v documents. Digit 0 is the rightmost byte of the
+ * the layout rtl/seg7/seg7.v documents. Digit 0 is the rightmost byte of the
  * word the hardware takes.
  */
 

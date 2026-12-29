@@ -3,7 +3,7 @@
  * @brief Device header for the PicoRV32 SoC: the one header a program includes.
  *
  * Memory map, peripheral register layouts, bit definitions and interrupt
- * numbers. The memory map decoded in `rtl/soc.v` is the authority; this file
+ * numbers. The memory map decoded in `rtl/soc/soc.v` is the authority; this file
  * is kept in sync with it by hand (see docs/memory-map.md for the full table).
  *
  * Peripherals are normally used through the drivers in `hal/`. Use the
@@ -75,7 +75,9 @@
 #include <stddef.h>
 
 /** System clock in Hz. */
+#ifndef SYS_CLK_HZ
 #define SYS_CLK_HZ    50000000u
+#endif
 
 /**
  * @brief Interrupt numbers, which are also bit positions in the interrupt
@@ -134,7 +136,7 @@ typedef struct {
 } SPIMEM_TypeDef;
 
 /* +0x8 (STATUS) is reserved but intentionally not part of this struct: it is
- * not decoded in rtl/soc.v, so a read or write there raises BusFault_IRQn
+ * not decoded in rtl/soc/soc.v, so a read or write there raises BusFault_IRQn
  * (IRQ 5) rather than silently returning zero. Add it here only once soc.v
  * actually decodes it. */
 /** UART registers. Driver: uart.h. */
@@ -359,11 +361,11 @@ typedef struct {
 #define DMA_STATUS_OWNER  (1u << 8)    /**< 1 = started by core 1. */
 /** @} */
 
-_Static_assert(sizeof(DMA_Channel_TypeDef) == 0x20, "DMA channels are 0x20 apart (rtl/dma.v)");
-_Static_assert(offsetof(DMA_TypeDef, INTR)   == 0x80, "DMA INTR offset (rtl/dma.v)");
-_Static_assert(offsetof(DMA_TypeDef, ACTIVE) == 0x84, "DMA ACTIVE offset (rtl/dma.v)");
+_Static_assert(sizeof(DMA_Channel_TypeDef) == 0x20, "DMA channels are 0x20 apart (rtl/dma/dma.v)");
+_Static_assert(offsetof(DMA_TypeDef, INTR)   == 0x80, "DMA INTR offset (rtl/dma/dma.v)");
+_Static_assert(offsetof(DMA_TypeDef, ACTIVE) == 0x84, "DMA ACTIVE offset (rtl/dma/dma.v)");
 _Static_assert(offsetof(SPI_TypeDef, TXW) == 0x10 && offsetof(SPI_TypeDef, RXW) == 0x18,
-               "SPI TXW/RXW offsets: the DMA addresses them directly (rtl/soc.v)");
+               "SPI TXW/RXW offsets: the DMA addresses them directly (rtl/soc/soc.v)");
 
 /** @name FIFO register addresses for DMA
  *  The addresses a channel is pointed at to move data through an SPI block's
@@ -522,11 +524,11 @@ typedef struct {
 
 #endif /* !__ASSEMBLER__ */
 
-#include "core/core_picorv32.h"
+#include "picorv32/core_picorv32.h"
 
 #ifndef __ASSEMBLER__
-#include "picorv_soc/irq/irq.h"
-#include "picorv_soc/system/system.h"
+#include "picorv_soc/irq.h"
+#include "picorv_soc/system.h"
 #endif
 
 #endif /* PICORV_SOC_H */

@@ -1,5 +1,5 @@
 /* See st7789.h. Ported from
- * ST7789DisplayDevice.cpp -- same command
+ * an earlier C++ class, ST7789DisplayDevice -- same command
  * bytes, same init sequence values, same row-buffer/flush/font-draw logic;
  * only the language and the hardware binding underneath changed:
  *
@@ -114,7 +114,7 @@ static void st7789_send_data_byte(uint8_t data)
 }
 
 /* The hot loop of every frame (115,200 bytes of an image). It runs on the
- * burst path (rtl/spi_master.v's TXW/RXN/RXW FIFOs), not the byte path:
+ * burst path (rtl/spi/spi_master.v's TXW/RXN/RXW FIFOs), not the byte path:
  * a DATA store blocks the core for the whole 8-bit shift, so the wire
  * gapped for as long as the CPU took to come back with the next byte
  * (~18 clocks/byte after the byte-loop cleanup); with spi_write_word()

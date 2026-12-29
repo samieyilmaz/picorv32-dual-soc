@@ -1,4 +1,4 @@
-/* UART output helpers for the simpleuart in rtl/soc.v. No '/' or '%'
+/* UART output helpers for the simpleuart in rtl/soc/soc.v. No '/' or '%'
  * anywhere in the printers: they are repeated subtraction against a
  * power-of-ten table, not a divide-hardware limitation any more (this build
  * is rv32im) -- it stays that way so these helpers keep working from any

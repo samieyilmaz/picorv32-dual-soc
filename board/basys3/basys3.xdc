@@ -44,7 +44,7 @@ set_property -dict { PACKAGE_PIN U1  IOSTANDARD LVCMOS33 } [get_ports {sw[13]}]
 set_property -dict { PACKAGE_PIN T1  IOSTANDARD LVCMOS33 } [get_ports {sw[14]}]
 set_property -dict { PACKAGE_PIN R2  IOSTANDARD LVCMOS33 } [get_ports {sw[15]}]
 
-## switches are debounced/synchronised in rtl/gpio.v; do not time them.
+## switches are debounced/synchronised in rtl/gpio/gpio.v; do not time them.
 set_false_path -from [get_ports {sw[*]}]
 
 ## ---------------- push buttons (btnU/L/R/D; btnC above is the reset) ----------------
@@ -53,14 +53,14 @@ set_property -dict { PACKAGE_PIN W19 IOSTANDARD LVCMOS33 } [get_ports btnL]
 set_property -dict { PACKAGE_PIN T17 IOSTANDARD LVCMOS33 } [get_ports btnR]
 set_property -dict { PACKAGE_PIN U17 IOSTANDARD LVCMOS33 } [get_ports btnD]
 
-## mechanical buttons, debounced/synchronised in rtl/gpio.v; do not time them.
+## mechanical buttons, debounced/synchronised in rtl/gpio/gpio.v; do not time them.
 set_false_path -from [get_ports {btnU btnL btnR btnD}]
 
 ## ---------------- 7-segment display ----------------
 ## Common-anode multiplexed panel: the 8 segment pins are shared cathodes
 ## (active low) and each digit has its own anode, driven on the Basys 3
 ## through PNP transistors (active low). Only one anode is asserted at a
-## time -- rtl/seg7.v scans the four digits at 1 ms each.
+## time -- rtl/seg7/seg7.v scans the four digits at 1 ms each.
 set_property -dict { PACKAGE_PIN W7  IOSTANDARD LVCMOS33 } [get_ports {seg_n[0]}]
 set_property -dict { PACKAGE_PIN W6  IOSTANDARD LVCMOS33 } [get_ports {seg_n[1]}]
 set_property -dict { PACKAGE_PIN U8  IOSTANDARD LVCMOS33 } [get_ports {seg_n[2]}]
@@ -75,7 +75,7 @@ set_property -dict { PACKAGE_PIN V4  IOSTANDARD LVCMOS33 } [get_ports {an_n[2]}]
 set_property -dict { PACKAGE_PIN W4  IOSTANDARD LVCMOS33 } [get_ports {an_n[3]}]
 
 ## ---------------- SPI master (Pmod JA) ----------------
-## rtl/spi_master.v, decoded at SPI_BASE (rtl/soc.v). Bottom row of JA only,
+## rtl/spi/spi_master.v, decoded at SPI_BASE (rtl/soc/soc.v). Bottom row of JA only,
 ## in the Digilent Pmod SPI / Type 2A order (~CS, MOSI, MISO, SCK); the top
 ## row (JA[4:7], pins 7-10) is left free for a future second device. Pin
 ## letters below are JA1/JA2/JA3/JA4 from Digilent's Basys-3-Master.xdc --
@@ -86,7 +86,7 @@ set_property -dict { PACKAGE_PIN L2  IOSTANDARD LVCMOS33 } [get_ports spi_mosi]
 set_property -dict { PACKAGE_PIN J2  IOSTANDARD LVCMOS33 } [get_ports spi_miso]
 set_property -dict { PACKAGE_PIN G2  IOSTANDARD LVCMOS33 } [get_ports spi_sck]
 
-## Top row (JA7/JA8): rtl/gpio.v's JA_GPIO instance, plain GPIO for an
+## Top row (JA7/JA8): rtl/gpio/gpio.v's JA_GPIO instance, plain GPIO for an
 ## attached display's DC/RST (e.g. ST7789) -- not part of the SPI protocol
 ## itself, just riding on the same header. JA9/JA10 (pins 9/10) are left
 ## free.
@@ -94,8 +94,8 @@ set_property -dict { PACKAGE_PIN H1  IOSTANDARD LVCMOS33 } [get_ports ja_gpio_dc
 set_property -dict { PACKAGE_PIN K2  IOSTANDARD LVCMOS33 } [get_ports ja_gpio_rst]
 
 ## ---------------- SPI master #2 (Pmod JB) ----------------
-## Second, independent instance of rtl/spi_master.v, decoded at SPI1_BASE
-## (rtl/soc.v). Same layout as JA above: bottom row in Digilent Pmod SPI /
+## Second, independent instance of rtl/spi/spi_master.v, decoded at SPI1_BASE
+## (rtl/soc/soc.v). Same layout as JA above: bottom row in Digilent Pmod SPI /
 ## Type 2A order (~CS, MOSI, MISO, SCK). Pin letters below are JB1/JB2/JB3/
 ## JB4 from Digilent's Basys-3-Master.xdc -- cross-check against that
 ## file/the board reference manual before relying on real hardware, same
@@ -106,7 +106,7 @@ set_property -dict { PACKAGE_PIN B15 IOSTANDARD LVCMOS33 } [get_ports spi1_miso]
 set_property -dict { PACKAGE_PIN B16 IOSTANDARD LVCMOS33 } [get_ports spi1_sck]
 
 ## ---------------- I2C master (Pmod JB top row) ----------------
-## rtl/i2c_master.v, decoded at I2C_BASE (rtl/soc.v). Top row of JB only
+## rtl/i2c/i2c_master.v, decoded at I2C_BASE (rtl/soc/soc.v). Top row of JB only
 ## (pins 7/8) -- never JB1-JB6 (pins 1-6), which SPI1 above already owns.
 ## True open-drain, both pins need an external pull-up (not provided on
 ## the Basys 3 board itself -- an external Pmod/breakout with its own

@@ -1,7 +1,7 @@
-/* heap: malloc()/free() against the dedicated HEAP BRAM (rtl/tile.v
+/* heap: malloc()/free() against the dedicated HEAP BRAM (rtl/soc/tile.v
  * HEAP_BASE, 0x30000000, 32 KB) and printf() over the UART console -- both
  * wired up by picorv_executable()'s LIBC flag (fw/sdk/cmake/picorv-sdk.cmake) and
- * fw/sdk/picorv_soc/syscalls/syscalls.c's _sbrk()/_write().
+ * fw/sdk/picorv_soc/syscalls.c's _sbrk()/_write().
  */
 
 #include <stdio.h>

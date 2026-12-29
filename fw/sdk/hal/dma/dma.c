@@ -1,4 +1,4 @@
-/* Driver for the DMA engine (rtl/dma.v, docs/dma-design.md): four channels
+/* Driver for the DMA engine (rtl/dma/dma.v, docs/dma-design.md): four channels
  * that move 32-bit words between memory and the SPI blocks' FIFOs while the
  * core does something else. Thin wrappers over DMA_TypeDef (picorv_soc.h),
  * the same shape as spi.c.

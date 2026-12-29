@@ -1,6 +1,6 @@
-/* Driver for the GPIO blocks in rtl/gpio.v -- LED, SWITCH, BUTTON, JA.gpio and
+/* Driver for the GPIO blocks in rtl/gpio/gpio.v -- LED, SWITCH, BUTTON, JA.gpio and
  * in picorv_soc.h are all instances of the one block, so there is one
- * driver. The register map and the reasons behind it are in rtl/gpio.v's
+ * driver. The register map and the reasons behind it are in rtl/gpio/gpio.v's
  * header; the hot operations (read, write, set, clear, toggle, the pending
  * flags) are single register accesses and live in gpio.h as inline functions.
  * What is here is configuration, which runs once.
@@ -10,7 +10,7 @@
 
 /* DIR_SET / DIR_CLR are atomic like OUT_SET / OUT_CLR: two cores changing the
  * direction of different pins of one block never undo each other. A pin the
- * block cannot drive (OE_MASK in rtl/gpio.v) ignores DIR_SET, so asking for an
+ * block cannot drive (OE_MASK in rtl/gpio/gpio.v) ignores DIR_SET, so asking for an
  * output on a switch is harmless. */
 void gpio_port_dir(GPIO_TypeDef *p, uint32_t mask, gpio_dir_t dir)
 {

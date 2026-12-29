@@ -14,7 +14,7 @@ add_library(picorv-sdk-headers INTERFACE)
 target_include_directories(picorv-sdk-headers INTERFACE
     ${CMAKE_CURRENT_SOURCE_DIR})
 
-# hal/ = on-chip peripheral drivers, one per block decoded in rtl/soc.v
+# hal/ = on-chip peripheral drivers, one per block decoded in rtl/soc/soc.v
 # (register-level, nothing beyond the SoC's own bus) -- this is the whole
 # platform's idea of "hardware", with no notion of what, if anything, is
 # plugged into a Pmod. Drivers for external chips (an SPI display, an I2C
@@ -41,16 +41,16 @@ target_link_libraries(picorv-sdk-drivers PUBLIC picorv-sdk-headers)
 # SystemInit. fw/boot/ has its own trampoline.S/layout and never links
 # this -- it doesn't have the app's IRQ handlers to dispatch to.
 add_library(picorv-sdk-startup OBJECT
-    picorv_soc/startup/startup.S
-    picorv_soc/irq/irq.c
-    picorv_soc/system/system.c)
+    picorv32/startup.S
+    picorv32/irq.c
+    picorv32/system.c)
 target_link_libraries(picorv-sdk-startup PUBLIC picorv-sdk-headers)
 
 # newlib-nano syscall stubs (_sbrk/_write) for programs that opt into LIBC
 # (picorv_executable()'s LIBC flag) -- kept out of picorv-sdk-startup/the
 # picorv-sdk aggregate below so every other program stays freestanding by
 # default; picorv_executable() adds this object only when LIBC is passed.
-add_library(picorv-sdk-libc OBJECT picorv_soc/syscalls/syscalls.c)
+add_library(picorv-sdk-libc OBJECT picorv_soc/syscalls.c)
 target_link_libraries(picorv-sdk-libc PUBLIC picorv-sdk-headers)
 
 # The full platform, for fw/examples/<name> programs: an INTERFACE

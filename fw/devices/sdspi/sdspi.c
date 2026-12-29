@@ -242,7 +242,7 @@ static int read_data_dma(uint8_t *dst)
 }
 
 /* Shifts one 512-byte data block into dst, then consumes its trailing
- * 2-byte CRC, on the burst path (rtl/spi_master.v's RXN/RXW). Where the
+ * 2-byte CRC, on the burst path (rtl/spi/spi_master.v's RXN/RXW). Where the
  * block goes decides who moves it:
  *
  *   - dst in shared memory (the mailbox RAM, which the DMA engine reaches):
@@ -258,7 +258,7 @@ static int read_data_dma(uint8_t *dst)
  *     instruction ADD to the shift time. The RXW loads' blocking is the
  *     pacing: when the FIFO is empty the bus stalls until the engine has
  *     produced, and when the CPU falls behind the engine stops clocking
- *     (rtl/spi_master.v, RXN backpressure).
+ *     (rtl/spi/spi_master.v, RXN backpressure).
  *
  * The CRC is NOT another spi_read_word(): the block is 514 bytes, so a
  * fourth word would block forever against an engine that stops at 514

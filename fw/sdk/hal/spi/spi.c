@@ -1,4 +1,4 @@
-/* Driver for the SPI master blocks in rtl/spi_master.v -- JA.spi (Pmod JA)
+/* Driver for the SPI master blocks in rtl/spi/spi_master.v -- JA.spi (Pmod JA)
  * and SPI1 (Pmod JB) in picorv_soc.h are the two instances, same struct
  * layout, each function takes the instance to operate on (same p-pointer
  * shape as gpio.c's SWITCH/BUTTON). CPOL/CPHA/CS only -- an attached
@@ -7,7 +7,7 @@
  *
  * The hardware does the blocking for you: spi_transfer()'s store into
  * DATA doesn't return until the 8-bit transfer is done (see picorv_soc.h
- * and rtl/spi_master.v), so there is no busy flag to poll for the byte
+ * and rtl/spi/spi_master.v), so there is no busy flag to poll for the byte
  * path. CS is entirely software-managed.
  *
  * ---------------- the burst path ----------------

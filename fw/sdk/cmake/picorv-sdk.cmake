@@ -28,7 +28,7 @@
 include_guard(DIRECTORY)
 
 # picorv_image()'s "byte" mode needs the flash physical offset -- a fixed
-# property of this SoC's memory map (rtl/soc.v's FLASH_PHYS_BASE), not
+# property of this SoC's memory map (rtl/soc/soc.v's FLASH_PHYS_BASE), not
 # something each consumer should have to restate, so it defaults here the
 # same way LDSCRIPT does below. Our own fw/CMakeLists.txt already defines
 # this as a CACHE variable before any subdirectory runs, so this default
@@ -112,8 +112,8 @@ endfunction()
 #
 # LIBC (opt-in, default off): links this target against newlib-nano so
 # malloc()/free() and printf() work against the HEAP BRAM region
-# (rtl/soc.v HEAP_BASE, picorv_soc.ld's _heap_start/_heap_end), plus
-# picorv-sdk-libc's _sbrk()/_write() stubs (fw/sdk/picorv_soc/syscalls/
+# (rtl/soc/soc.v HEAP_BASE, picorv_soc.ld's _heap_start/_heap_end), plus
+# picorv-sdk-libc's _sbrk()/_write() stubs (fw/sdk/picorv_soc/
 # syscalls.c). Requires newlib-nano (libc_nano.a/libnosys.a, built
 # separately for this project's exact rv32im/ilp32 target -- see
 # NEWLIB_NANO_LIBDIR in picorv-sdk-toolchain.cmake) -- there is
@@ -141,7 +141,7 @@ endfunction()
 function(picorv_executable target)
   cmake_parse_arguments(PA "LIBC" "LDSCRIPT;OUTPUT_NAME" "SOURCES;LIBS;DEFS" ${ARGN})
   if(NOT PA_LDSCRIPT)
-    set(PA_LDSCRIPT "${PICORV_SDK_DIR}/picorv_soc/linker/picorv_soc.ld")
+    set(PA_LDSCRIPT "${PICORV_SDK_DIR}/picorv32/picorv_soc.ld")
   endif()
   add_executable(${target} ${PA_SOURCES})
   target_link_libraries(${target} PRIVATE ${PA_LIBS})

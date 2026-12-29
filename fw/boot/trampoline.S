@@ -1,5 +1,5 @@
 /* The boot ROM image: core 0's trampoline plus core 1's start-up
- * stub, and nothing else. The hardware bootloader (rtl/bootfsm.v) owns
+ * stub, and nothing else. The hardware bootloader (rtl/boot/bootfsm.v) owns
  * the whole ISP boot; when it releases the tiles, core 0 enters here at
  * PROGADDR_RESET (0x1FFF0000) and this is all the "bootloader firmware"
  * there is: read the FSM's decision register and jump, or park. Every

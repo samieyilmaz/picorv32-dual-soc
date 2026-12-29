@@ -1,6 +1,5 @@
 /* 8x8 bitmap font -- public domain (based on font8x8_basic, CC0). Ported
- * from Font8x8.hpp (a std::array there) to a
- * plain C array; the data itself is untouched.
+ * from a C++ std::array to a plain C array; the data itself is untouched.
  *
  * Encoding: each byte is one row (top to bottom). Bit 0 (LSB) = leftmost
  * pixel, bit 7 (MSB) = rightmost pixel. Glyphs defined for ASCII 0x20-0x7E;

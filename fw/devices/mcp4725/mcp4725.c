@@ -8,14 +8,14 @@
  * This writes only the DAC's volatile output register -- the on-chip
  * EEPROM (the power-on default value) is untouched, so every write here
  * takes effect immediately on VOUT and is lost at power-down. Built on
- * hal/i2c; see that driver (and rtl/i2c_master.v) for the underlying I2C
+ * hal/i2c; see that driver (and rtl/i2c/i2c_master.v) for the underlying I2C
  * master's blocking contract.
  */
 
 #include "mcp4725.h"
 
 /* One open transaction, START to STOP: the address byte, then both data
- * bytes (rtl/i2c_master.v allows several bytes between one START and STOP).
+ * bytes (rtl/i2c/i2c_master.v allows several bytes between one START and STOP).
  * The data bytes are only sent if the address was ACKed. */
 int mcp4725_write(I2C_TypeDef *i2c, uint8_t addr, uint16_t value, mcp4725_pd_t pd)
 {

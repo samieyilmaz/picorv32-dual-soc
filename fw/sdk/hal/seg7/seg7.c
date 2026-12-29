@@ -1,4 +1,4 @@
-/* Driver for the 4-digit 7-segment scanner block in rtl/seg7.v.
+/* Driver for the 4-digit 7-segment scanner block in rtl/seg7/seg7.v.
  *
  * The hardware owns the multiplexing: one store to DATA is the entire
  * display update -- no refresh loop, no timer tick, no racing the scan.

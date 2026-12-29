@@ -1,10 +1,10 @@
 # The boot ROM image (docs/boot-fsm-design.md): the trampoline
 # (fw/boot/trampoline.S) plus core 1's start-up stub, ~40 words, no C, no RAM,
 # no startup file -- the whole bootloader-side firmware there is. The ISP
-# wire protocol itself lives in rtl/bootfsm.v; this directory builds only
+# wire protocol itself lives in rtl/boot/bootfsm.v; this directory builds only
 # the ROM image the released core enters through.
 #
-# Standalone: `cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=../sdk/cmake/picorv-sdk-toolchain.cmake`
+# Standalone: `cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=../../sdk/cmake/picorv-sdk-toolchain.cmake`
 # builds it alone. Nested inside fw/'s own build (the normal case, via
 # fw/CMakeLists.txt's add_subdirectory()), the project() and
 # add_subdirectory(sdk) below are skipped/guarded since fw/CMakeLists.txt
@@ -14,7 +14,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   project(picorv_boot LANGUAGES C ASM)
 endif()
 
-set(PICORV_SDK_PATH "${CMAKE_CURRENT_LIST_DIR}/../sdk" CACHE PATH
+set(PICORV_SDK_PATH "${CMAKE_CURRENT_LIST_DIR}/../../sdk" CACHE PATH
     "Location of the picorv SDK (fw/sdk)")
 if(NOT TARGET picorv-sdk)
   add_subdirectory("${PICORV_SDK_PATH}" "${CMAKE_BINARY_DIR}/sdk")

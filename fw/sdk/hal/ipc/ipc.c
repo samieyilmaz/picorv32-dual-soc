@@ -1,12 +1,12 @@
-/* Driver for the inter-core block (rtl/ipc.v, IPC in picorv_soc.h): both
+/* Driver for the inter-core block (rtl/soc/ipc.v, IPC in picorv_soc.h): both
  * layers of the dual-core API (docs/dual-core-design.md, "User API"). The
  * lower one, first below, is thin wrappers over the registers, for code that
  * wants deterministic timing and no overhead; the upper one, further down,
  * is mutex/semaphore/queue/message-pool/log-ring built on it. The one piece
  * of assembly it needs (core1_entry, and the shared word it reads) is in
- * fw/sdk/picorv_soc/startup/startup.S.
+ * fw/sdk/picorv32/startup.S.
  *
- * What the hardware gives (rtl/ipc.v): 16 hardware locks (a read acquires,
+ * What the hardware gives (rtl/soc/ipc.v): 16 hardware locks (a read acquires,
  * a write releases -- the one atomic operation a CPU without atomic
  * instructions has), two 32-word FIFOs (one per direction, IRQ 6 when yours
  * is not empty), a doorbell (IRQ 7), and core 1's run control. Every access
@@ -26,7 +26,7 @@
  * and ipc_setup() hands some to core 1 (or to both) before it starts it. A
  * core that touches a peripheral it does not own gets what an unmapped
  * address gives (a read returns 0, a write changes nothing) and its own
- * BUSFAULT records the access (rtl/soc.v, "Peripheral ownership"). Once
+ * BUSFAULT records the access (rtl/soc/soc.v, "Peripheral ownership"). Once
  * ipc_setup() has run the table is locked until reset. Without ipc_setup()
  * core 1 never runs.
  *
@@ -87,7 +87,7 @@ extern void (*volatile ipc_core1_fn)(void);
 
 /* The stop takes effect once core 1 has no peripheral access in flight (a
  * UART/SPI/I2C data write waiting for its byte is let finish, and core 1
- * starts no new one meanwhile -- rtl/ipc.v, "Stopping core 1"), which this
+ * starts no new one meanwhile -- rtl/soc/ipc.v, "Stopping core 1"), which this
  * waits for, up to IPC_STOP_TIMEOUT_MS. Stopping core 1 also releases its
  * locks and empties its RX FIFO and doorbell bits; anything it left in the
  * mailbox RAM stays -- including the UPPER layer's objects: a mutex_t core 1

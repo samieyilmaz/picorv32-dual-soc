@@ -2,7 +2,7 @@
  * the timer interrupt drive a 0..9999 decimal counter on the 4-digit
  * display. The demo point is what is NOT here: no refresh loop, no scan
  * timer of our own -- one seg7_show_dec() per tick is the whole display
- * update, because the multiplexing lives in rtl/seg7.v and the font in
+ * update, because the multiplexing lives in rtl/seg7/seg7.v and the font in
  * fw/devices/seg7/.
  */
 

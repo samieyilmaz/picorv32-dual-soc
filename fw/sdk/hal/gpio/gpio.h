@@ -4,7 +4,7 @@
  *        and the display's DC/RST pins.
  *
  * One driver for all of them, because the hardware is one block
- * (rtl/gpio.v): `LED`, `SWITCH`, `BUTTON` and `JA.gpio` (picorv_soc.h) are all a
+ * (rtl/gpio/gpio.v): `LED`, `SWITCH`, `BUTTON` and `JA.gpio` (picorv_soc.h) are all a
  * `GPIO_TypeDef *`. They differ only in what the pins can do: an LED or a
  * display pin can only be an output, a switch or a button only an input (and
  * both are debounced). The block lets a pin be either, chosen at run time with

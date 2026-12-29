@@ -3,12 +3,12 @@
 mutation at a time against simisp. Each mutation must turn at least one
 check red; the script restores the file after each run. Usage:
 python3 tools/bootfsm_mutations.py  (from the repo root; needs git-clean
-rtl/bootfsm.v and sim/spiflash_rw.v to start)."""
+rtl/boot/bootfsm.v and sim/flash/spiflash_rw.v to start)."""
 import subprocess, sys, pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-FSM = ROOT / "rtl" / "bootfsm.v"
-MODEL = ROOT / "sim" / "spiflash_rw.v"
+FSM = ROOT / "rtl/boot/bootfsm.v"
+MODEL = ROOT / "sim/flash/spiflash_rw.v"
 
 def run_sim():
     r = subprocess.run(["make", "simisp"], cwd=ROOT,
@@ -102,10 +102,10 @@ MUTATIONS = [
 ]
 
 def main():
-    dirty = subprocess.run(["git", "status", "--porcelain", "rtl/bootfsm.v", "sim/spiflash_rw.v"],
+    dirty = subprocess.run(["git", "status", "--porcelain", "rtl/boot/bootfsm.v", "sim/flash/spiflash_rw.v"],
                             cwd=ROOT, capture_output=True, text=True).stdout.strip()
     if dirty:
-        print("refusing: rtl/bootfsm.v / sim/spiflash_rw.v not clean -- commit or stash first")
+        print("refusing: rtl/boot/bootfsm.v / sim/flash/spiflash_rw.v not clean -- commit or stash first")
         sys.exit(1)
     all_ok = True
     for name, patches, expect in MUTATIONS:

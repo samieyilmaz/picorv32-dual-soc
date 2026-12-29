@@ -12,7 +12,7 @@ Two modes:
 
   --words mode: one 32-bit little-endian word per line, no address
     directive, padded with zero words out to a fixed line count. This is
-    the format $readmemh wants for rtl/bootrom.v -- a plain reg [31:0]
+    the format $readmemh wants for rtl/soc/bootrom.v -- a plain reg [31:0]
     array with no offset of its own. Used only for
     fw/boot/bootloader.{elf,hex}: 2048 words is exactly the 8 KB boot ROM.
 

@@ -9,7 +9,7 @@
 `default_nettype none
 
 module top #(
-    parameter BOOTROM_INIT = "",        /* rtl/bootrom.v $readmemh image; the
+    parameter BOOTROM_INIT = ""         /* rtl/soc/bootrom.v $readmemh image; the
                                          * trampoline (fw/boot/trampoline.S) -- see
                                          * docs/boot-fsm-design.md */
 ) (
@@ -31,14 +31,14 @@ module top #(
     output wire        RsTx,            /* A18 */
     input  wire        RsRx,            /* B18 */
 
-    /* SPI master (rtl/spi_master.v), Pmod JA bottom row: pin1 CS, pin2
+    /* SPI master (rtl/spi/spi_master.v), Pmod JA bottom row: pin1 CS, pin2
      * MOSI, pin3 MISO, pin4 SCK (Digilent Pmod SPI / Type 2A pinout). */
     output wire        spi_sck,
     output wire        spi_mosi,
     input  wire        spi_miso,
     output wire        spi_cs_n,
 
-    /* SPI master #2 (rtl/spi_master.v), a second independent instance on
+    /* SPI master #2 (rtl/spi/spi_master.v), a second independent instance on
      * Pmod JB, same pinout convention as SPI above: bottom row pin1 CS,
      * pin2 MOSI, pin3 MISO, pin4 SCK. */
     output wire        spi1_sck,
@@ -46,13 +46,13 @@ module top #(
     input  wire        spi1_miso,
     output wire        spi1_cs_n,
 
-    /* GPIO (rtl/gpio.v), a 2-bit instance for Pmod JA's
+    /* GPIO (rtl/gpio/gpio.v), a 2-bit instance for Pmod JA's
      * display: plain GPIO riding on JA's pins 7/8, not part of the SPI
      * protocol itself. */
     output wire        ja_gpio_dc,
     output wire        ja_gpio_rst,
 
-    /* I2C master (rtl/i2c_master.v), Pmod JB top row: pin7 SCL, pin8 SDA.
+    /* I2C master (rtl/i2c/i2c_master.v), Pmod JB top row: pin7 SCL, pin8 SDA.
      * True open-drain, so these are plain bidirectional pads -- no IOBUF
      * primitive needed (unlike the QSPI lines below, which go through
      * spimemio's own oe/do/di split); a continuous tri-state assign is
@@ -179,7 +179,7 @@ module top #(
      * core -- which is indistinguishable from a hang unless it is visible. */
     assign led = {soc_leds[15] | trap, soc_leds[14:0]};
 
-    /* 4-digit 7-segment display: the scan lives in rtl/seg7.v inside the
+    /* 4-digit 7-segment display: the scan lives in rtl/seg7/seg7.v inside the
      * SoC, so the pads are a straight feed of its registered outputs. */
     assign seg_n = soc_seg_n;
     assign an_n  = soc_an_n;

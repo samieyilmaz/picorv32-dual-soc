@@ -1,11 +1,11 @@
-/* Driver for the I2C master block in rtl/i2c_master.v -- Pmod JB's top row
+/* Driver for the I2C master block in rtl/i2c/i2c_master.v -- Pmod JB's top row
  * (JB7 SCL, JB8 SDA), reached as I2C (picorv_soc.h). Thin wrappers over the
  * registers, the same shape as spi.c/gpio.c.
  *
  * The hardware does the blocking for you, the same contract spi.h
  * documents for SPI: i2c_start()/i2c_stop()/i2c_write()/i2c_read() don't
  * return until the requested START/STOP condition or 9-clock byte
- * exchange is actually done (see picorv_soc.h and rtl/i2c_master.v), so
+ * exchange is actually done (see picorv_soc.h and rtl/i2c/i2c_master.v), so
  * there is no busy flag to poll.
  */
 
@@ -15,7 +15,7 @@
  * DIV+1 clk cycles -- a bit period is 2 phases (1 low, 1 high), so SCL
  * runs at roughly SYS_CLK_HZ / (2*(DIV+1)) while shifting, the same
  * halfperiod shape as spi's DIV. There is no clock-stretching support (see
- * rtl/i2c_master.v), so the divider has to be picked generously for the
+ * rtl/i2c/i2c_master.v), so the divider has to be picked generously for the
  * slowest device on the bus and the board's actual pull-up rise time.
  * CTRL starts cleared (NACK deasserted). */
 void i2c_init(I2C_TypeDef *i2c, uint32_t div)

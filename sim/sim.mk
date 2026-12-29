@@ -1,77 +1,77 @@
 # ---- simulation -----------------------------------------------------------------
 
-RTL     := $(ROOT)/rtl/vendor/picorv32.v   \
-           $(ROOT)/rtl/vendor/spimemio.v   \
-           $(ROOT)/rtl/vendor/simpleuart.v \
-           $(ROOT)/rtl/bram.v              \
-           $(ROOT)/rtl/bootrom.v           \
-           $(ROOT)/rtl/flash_cache.v       \
-           $(ROOT)/rtl/arb_flash.v         \
-           $(ROOT)/rtl/arb2.v              \
-           $(ROOT)/rtl/arb3.v              \
-           $(ROOT)/rtl/dma.v               \
-           $(ROOT)/rtl/ipc.v               \
-           $(ROOT)/rtl/gpio.v              \
-           $(ROOT)/rtl/busfault.v          \
-           $(ROOT)/rtl/seg7.v              \
-           $(ROOT)/rtl/spi_master.v        \
-           $(ROOT)/rtl/i2c_master.v        \
-           $(ROOT)/rtl/tile.v              \
-           $(ROOT)/rtl/bootfsm.v           \
-           $(ROOT)/rtl/soc.v
+RTL     := $(ROOT)/rtl/vendor/picorv32.v          \
+           $(ROOT)/rtl/vendor/spimemio.v          \
+           $(ROOT)/rtl/vendor/simpleuart.v        \
+           $(ROOT)/rtl/mem/bram.v          \
+           $(ROOT)/rtl/soc/bootrom.v         \
+           $(ROOT)/rtl/flash/flash_cache.v \
+           $(ROOT)/rtl/bus/arb_flash.v       \
+           $(ROOT)/rtl/bus/arb2.v          \
+           $(ROOT)/rtl/bus/arb3.v            \
+           $(ROOT)/rtl/dma/dma.v           \
+           $(ROOT)/rtl/soc/ipc.v             \
+           $(ROOT)/rtl/gpio/gpio.v         \
+           $(ROOT)/rtl/soc/busfault.v        \
+           $(ROOT)/rtl/seg7/seg7.v         \
+           $(ROOT)/rtl/spi/spi_master.v    \
+           $(ROOT)/rtl/i2c/i2c_master.v    \
+           $(ROOT)/rtl/soc/tile.v            \
+           $(ROOT)/rtl/boot/bootfsm.v      \
+           $(ROOT)/rtl/soc/soc.v
 
 # End-to-end UART ISP test: the real RTL plus the bitbang-SPI flash model
 # (NOT the vendor spiflash, which only supports spimemio's own sequencing)
 # and its testbench.
-ISPSRC  := $(RTL) $(ROOT)/sim/spiflash_rw.v $(ROOT)/sim/tb_isp.v
+ISPSRC  := $(RTL) $(ROOT)/sim/flash/spiflash_rw.v $(ROOT)/sim/soc/tb_isp.v
 
 # Standalone testbench for the flash cache alone, against a trivial
 # behavioural stand-in for spimemio (built into the testbench) -- no soc.v,
 # no firmware build.
-CACHESRC := $(ROOT)/rtl/flash_cache.v $(ROOT)/sim/tb_flash_cache.v
+CACHESRC := $(ROOT)/rtl/flash/flash_cache.v $(ROOT)/sim/flash/tb_flash_cache.v
 
 # Standalone testbench for the flash miss arbiter: two real flash_caches
 # sharing a behavioural spimemio stand-in (built into the testbench) through
-# rtl/arb_flash.v -- no soc.v, no firmware build.
-ARBSRC := $(ROOT)/rtl/flash_cache.v $(ROOT)/rtl/arb_flash.v $(ROOT)/sim/tb_arb_flash.v
+# rtl/bus/arb_flash.v -- no soc.v, no firmware build.
+ARBSRC := $(ROOT)/rtl/flash/flash_cache.v $(ROOT)/rtl/bus/arb_flash.v $(ROOT)/sim/bus/tb_arb_flash.v
 
-# Standalone testbench for the generic GPIO block (rtl/gpio.v) alone -- no
+# Standalone testbench for the generic GPIO block (rtl/gpio/gpio.v) alone -- no
 # soc.v, no firmware build.
-GPIOSRC := $(ROOT)/rtl/gpio.v $(ROOT)/sim/tb_gpio.v
+GPIOSRC := $(ROOT)/rtl/gpio/gpio.v $(ROOT)/sim/gpio/tb_gpio.v
 
 # Standalone testbench for the bus-fault recorder alone -- no soc.v, no
 # firmware build.
-BUSFAULTSRC := $(ROOT)/rtl/busfault.v $(ROOT)/sim/tb_busfault.v
+BUSFAULTSRC := $(ROOT)/rtl/soc/busfault.v $(ROOT)/sim/soc/tb_busfault.v
 
 # Standalone testbench for the 7-segment display block alone -- no soc.v,
 # no firmware build.
-SEG7SRC := $(ROOT)/rtl/seg7.v $(ROOT)/sim/tb_seg7.v
+SEG7SRC := $(ROOT)/rtl/seg7/seg7.v $(ROOT)/sim/seg7/tb_seg7.v
 
 # Standalone testbench for the SPI master alone -- no soc.v, no firmware
 # build.
-SPISRC := $(ROOT)/rtl/spi_master.v $(ROOT)/sim/tb_spi_master.v
+SPISRC := $(ROOT)/rtl/spi/spi_master.v $(ROOT)/sim/spi/tb_spi_master.v
 
 # Randomised stress for the same block's RX burst path (see its header).
-SPISTRESSSRC := $(ROOT)/rtl/spi_master.v $(ROOT)/sim/tb_spi_stress.v
+SPISTRESSSRC := $(ROOT)/rtl/spi/spi_master.v $(ROOT)/sim/spi/tb_spi_stress.v
 
 # Standalone testbenches for the 3-master arbiter and the DMA engine -- no
 # soc.v, no firmware build.
-ARB3SRC := $(ROOT)/rtl/arb3.v $(ROOT)/sim/tb_arb3.v
-DMASRC  := $(ROOT)/rtl/dma.v $(ROOT)/sim/tb_dma.v
+ARB3SRC := $(ROOT)/rtl/bus/arb3.v $(ROOT)/sim/bus/tb_arb3.v
+DMASRC  := $(ROOT)/rtl/dma/dma.v $(ROOT)/sim/dma/tb_dma.v
 
 # Standalone testbench for the I2C master alone -- no soc.v, no firmware
 # build.
-I2CSRC := $(ROOT)/rtl/i2c_master.v $(ROOT)/sim/tb_i2c_master.v
+I2CSRC := $(ROOT)/rtl/i2c/i2c_master.v $(ROOT)/sim/i2c/tb_i2c_master.v
 
 # Standalone testbench for the IPC block and the shared-slave arbiter: two
-# bus-functional masters through rtl/arb2.v into rtl/ipc.v, plus a second
-# arb2 in front of a stalling slave model and a third in front of rtl/gpio.v
+# bus-functional masters through rtl/bus/arb2.v into rtl/soc/ipc.v, plus a second
+# arb2 in front of a stalling slave model and a third in front of rtl/gpio/gpio.v
 # -- no soc.v, no firmware build.
-IPCSRC := $(ROOT)/rtl/arb2.v $(ROOT)/rtl/ipc.v $(ROOT)/rtl/gpio.v $(ROOT)/sim/tb_ipc.v
+IPCSRC := $(ROOT)/rtl/bus/arb2.v $(ROOT)/rtl/soc/ipc.v $(ROOT)/rtl/gpio/gpio.v $(ROOT)/sim/soc/tb_ipc.v
 
 # Two-core test on the real SoC (the dualcore example images, see
-# sim/tb_dual.v): the same RTL as simisp plus the flash model.
-DUALSRC := $(RTL) $(ROOT)/sim/spiflash_rw.v $(ROOT)/sim/sdcard_model.v $(ROOT)/sim/tb_dual.v
+# sim/soc/tb_dual.v): the same RTL as simisp plus the flash model.
+DUALSRC := $(RTL) $(ROOT)/sim/flash/spiflash_rw.v $(ROOT)/sim/sdcard/sdcard_model.v $(ROOT)/sim/soc/tb_dual.v
 
 # One iverilog compile + vvp run per testbench. $(1) = top module, $(2) = source
 # list, $(3) = extra iverilog flags. IVFLAGS (Makefile) picks the language level; the testbenches use
@@ -85,10 +85,10 @@ define run_sim
 endef
 
 # End-to-end UART ISP test: sync, identify, erase, program, verify, jump --
-# see sim/tb_isp.v. The uploaded "app" is a synthetic byte pattern generated
+# see sim/soc/tb_isp.v. The uploaded "app" is a synthetic byte pattern generated
 # inside the testbench itself, not a compiled program, so this needs no
 # firmware build beyond the one trampoline ROM image (real hardware timing
-# -- the ISP protocol itself is rtl/bootfsm.v's, running on the real SoC at
+# -- the ISP protocol itself is rtl/boot/bootfsm.v's, running on the real SoC at
 # 1 Mbaud) it boots through.
 #
 # Run under Verilator, not iverilog: this test simulates ~200 ms of the whole
@@ -108,7 +108,7 @@ simisp:
 	cd $(SIMDIR) && ./tb_isp_vl/tb_isp
 
 # Two-core test: boots the real SoC straight into the app (the app image goes
-# into the flash model, the first ROM words jump to it -- sim/tb_dual.v says
+# into the flash model, the first ROM words jump to it -- sim/soc/tb_dual.v says
 # why) and runs five images on one Verilator build: dualcore (core 1 writes
 # the mailbox RAM and sends a FIFO word, and uses the peripheral it was given),
 # dualcore_stop (core 1 stopped in the middle of an SPI byte), dualcore_own
@@ -174,15 +174,15 @@ simipc:
 
 # Host-side test of the REAL fw/devices/sdspi/sdspi.c (no RISC-V toolchain,
 # no Verilator): the driver is compiled unmodified with the host gcc against
-# the mock headers in sim/host/, which shadow the SDK headers and wire SPI1
-# to a software SD card in SPI mode (sim/sdspi_host_test.c). It checks the
+# the mock headers in sim/sdcard/host/, which shadow the SDK headers and wire SPI1
+# to a software SD card in SPI mode (sim/sdcard/sdspi_host_test.c). It checks the
 # sequential-read stream -- the open CMD18 -- against a card that enforces
 # the host-side rules, because the RTL simulation has no SD model.
 simsd:
 	mkdir -p $(SIMDIR)
-	gcc -std=c11 -Wall -Wextra -Werror -O1 -I$(ROOT)/sim/host \
+	gcc -std=c11 -Wall -Wextra -Werror -O1 -I$(ROOT)/sim/sdcard/host \
 	    -I$(ROOT)/fw/devices/sdspi -o $(SIMDIR)/sdspi_host_test \
-	    $(ROOT)/sim/sdspi_host_test.c $(ROOT)/fw/devices/sdspi/sdspi.c
+	    $(ROOT)/sim/sdcard/sdspi_host_test.c $(ROOT)/fw/devices/sdspi/sdspi.c
 	$(SIMDIR)/sdspi_host_test
 
 .PHONY: simisp simdual simcache simarb simarb3 simdma simgpio simbusfault simseg7 simspi simi2c simipc simsd

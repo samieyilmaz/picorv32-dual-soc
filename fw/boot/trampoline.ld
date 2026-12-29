@@ -35,8 +35,8 @@ SECTIONS
   /DISCARD/ : { *(.comment) *(.note) *(.note.*) *(.eh_frame) *(.eh_frame_hdr) }
 }
 
-ASSERT(_start == 0x1FFF0000,                 "ERROR: trampoline entry != PROGADDR_RESET (rtl/soc.v)")
-ASSERT(core1_stub == 0x1FFF1F00,             "ERROR: core 1 stub != PROGADDR_RESET_C1 (rtl/soc.v, CORE1_STUB_ADDR in picorv_soc.h)")
+ASSERT(_start == 0x1FFF0000,                 "ERROR: trampoline entry != PROGADDR_RESET (rtl/soc/soc.v)")
+ASSERT(core1_stub == 0x1FFF1F00,             "ERROR: core 1 stub != PROGADDR_RESET_C1 (rtl/soc/soc.v, CORE1_STUB_ADDR in picorv_soc.h)")
 ASSERT(SIZEOF(.core1_stub) <= 0x100,         "ERROR: core 1 stub overflows its 256 bytes")
 ASSERT(LOADADDR(.text) + SIZEOF(.text) <= ORIGIN(ROM) + LENGTH(ROM),
                                               "ERROR: trampoline overflows the boot ROM below core 1's stub (7.75K)")

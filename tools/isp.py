@@ -10,7 +10,7 @@ Opens the serial port at 1,000,000 baud 8N1, sends a sync burst and waits for
 the board to be reset (btnC or PROG), then runs the wire protocol below to
 erase, program and CRC-verify the app region before jumping to it with 'G'.
 
-Wire protocol (must match rtl/bootfsm.v and sim/tb_isp.v exactly):
+Wire protocol (must match rtl/boot/bootfsm.v and sim/soc/tb_isp.v exactly):
   ACK = 0x06, NAK = 0x15. Sync = bytes A5 5A C3 3C, repeated until ACK'd.
   All integers little-endian. CRC32 is zlib's. Offsets are relative to the
   2 MB app region (physical = 0x200000 + off).
@@ -36,7 +36,7 @@ NAK = 0x15
 CHUNK = 256
 
 # Confirmation payload for 'F', as the 4 wire bytes it is sent as. Must
-# match ERASE_ALL_MAGIC in rtl/bootfsm.v and sim/tb_isp.v.
+# match ERASE_ALL_MAGIC in rtl/boot/bootfsm.v and sim/soc/tb_isp.v.
 ERASE_CHIP_MAGIC = 0x53415245  # b"ERAS"
 
 # Chip erase on a real part takes tens of seconds (typ ~10 s, data-sheet
@@ -48,7 +48,7 @@ ERASE_CHIP_TIMEOUT = 300.0
 # below), which upload() checks the image against once connected; nothing on
 # the real upload path uses this constant. It exists so --selftest's FakeBoard
 # has a region SIZE to work with without a real board to ask. It mirrors
-# rtl/bootfsm.v's APP_SIZE (a SIZE) -- and is numerically equal to
+# rtl/boot/bootfsm.v's APP_SIZE (a SIZE) -- and is numerically equal to
 # FLASH_PHYS_BASE there (a BASE) purely by coincidence; see the comment on
 # that pair in bootfsm.v, and on FakeBoard._handle's synthetic 'I' reply below,
 # before assuming the two are related.
@@ -261,7 +261,7 @@ def erase_chip(ser, sync_timeout=30, out=sys.stdout):
 # --- self-test: an in-process fake board implementing the protocol ---------
 
 class FakeBoard:
-    """Emulates rtl/bootfsm.v's command loop over a byte-at-a-time feed()."""
+    """Emulates rtl/boot/bootfsm.v's command loop over a byte-at-a-time feed()."""
 
     def __init__(self, size=MAX_IMAGE):  # SIZE: see MAX_IMAGE's comment above
         self.size = size
@@ -323,12 +323,12 @@ class FakeBoard:
         cmd = frame[0:1]
         if cmd == b"I":
             self.out.append(ACK)
-            # 0x00200000 here is a BASE (mirrors rtl/soc.v's FLASH_PHYS_BASE
+            # 0x00200000 here is a BASE (mirrors rtl/soc/soc.v's FLASH_PHYS_BASE
             # default) -- it is numerically equal to MAX_IMAGE (a SIZE)
             # purely by coincidence, exactly like FLASH_PHYS_BASE and
-            # APP_SIZE in rtl/bootfsm.v. This synthetic reply is
+            # APP_SIZE in rtl/boot/bootfsm.v. This synthetic reply is
             # test scaffolding, not a real board, so it is not tied to
-            # rtl/soc.v's value by anything mechanical.
+            # rtl/soc/soc.v's value by anything mechanical.
             self.out += struct.pack("<IIIB", 0x00C22016, 0x00200000, self.size, 2)
         elif cmd == b"E":
             off, length = struct.unpack("<II", frame[1:9])
