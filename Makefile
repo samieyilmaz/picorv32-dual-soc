@@ -17,6 +17,8 @@
 #   make simdma     run the standalone DMA engine unit test
 #   make simdual    run both cores on the real SoC (the dualcore example images)
 #   make simsd      run the real sdspi.c driver against a software SD card on the host
+#   make simbench   CoreMark and Dhrystone on one core and on both, simulated
+#   make bench      build one of them for the board (fw/bench/bench.mk)
 #   make bit        synthesise, implement, write build/top.bit
 #   make mcs        pack the BITSTREAM ALONE into build/top.mcs
 #   make program    write the flash over JTAG (JP1 must be set to QSPI) --
@@ -33,7 +35,7 @@
 # invocations shared with sim/sim.mk -- plus the firmware targets,
 # the default goal and the utility rules (clean/distclean) below. Rule
 # bodies and source inventories for the other domains live in fragments
-# alongside the sources they orchestrate: sim/sim.mk,
+# alongside the sources they orchestrate: sim/sim.mk, fw/bench/bench.mk,
 # flow/vivado/vivado.mk and tools/isp.mk, each of which owns its own .PHONY
 # list.
 # Making "all" the first rule here keeps it the default goal even though the
@@ -113,6 +115,7 @@ trampoline_image:
 # ---- rule fragments ---------------------------------------------------------
 
 include sim/sim.mk
+include fw/bench/bench.mk
 include flow/vivado/vivado.mk
 include tools/isp.mk
 
